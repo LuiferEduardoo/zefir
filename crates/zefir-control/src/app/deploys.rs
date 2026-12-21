@@ -2,6 +2,7 @@
 
 use tracing::{error, info, warn};
 use zefir_agent::DeployRequest;
+use zefir_domain::monitor::ServiceRef;
 use zefir_domain::{
     DeployTrigger, Deployment, DeploymentEvent, DeploymentId, DeploymentStatus, DesiredState,
     ImageRef, Project, Release, ReleaseId, Service,
@@ -149,10 +150,30 @@ impl ControlPlane {
             release,
             definition,
         };
+        // A failure rolls back to the live release, if there is one.
+        let rolled_back = !self
+            .repos
+            .releases
+            .list_deployed(service.id, 1)
+            .await?
+            .is_empty();
+        let service_ref = ServiceRef {
+            id: service.id,
+            project: request.definition.project.name.clone(),
+            name: service.name.clone(),
+        };
+        let hub = self.monitoring.clone();
         self.spawn(async move {
             let id = request.deployment.id;
             match agent.deploy(request).await {
-                Ok(done) => info!(deployment = %id, status = %done.status, "deployment finished"),
+                Ok(done) => {
+                    info!(deployment = %id, status = %done.status, "deployment finished");
+                    if done.status == DeploymentStatus::Failed
+                        && let Some(hub) = hub
+                    {
+                        hub.deploy_failed(&service_ref, &done, rolled_back).await;
+                    }
+                }
                 Err(err) => error!(deployment = %id, error = %err, "deployment could not run"),
             }
         });
@@ -255,8 +276,19 @@ impl ControlPlane {
                     .get(service.project_id)
                     .await?
                     .ok_or_else(|| AppError::NotFound(format!("project of deployment {id}")))?;
+                let service_ref = ServiceRef {
+                    id: service.id,
+                    project: project.name.clone(),
+                    name: service.name.clone(),
+                };
                 let definition = self.definition(project, service).await?;
-                Ok::<_, AppError>(agent.recover(deployment, definition).await?)
+                let done = agent.recover(deployment, definition).await?;
+                if done.status == DeploymentStatus::Failed
+                    && let Some(hub) = &self.monitoring
+                {
+                    hub.deploy_failed(&service_ref, &done, true).await;
+                }
+                Ok::<_, AppError>(done)
             }
             .await;
             match result {

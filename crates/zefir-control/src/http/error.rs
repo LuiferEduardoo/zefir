@@ -29,6 +29,10 @@ impl IntoResponse for ApiError {
             AppError::NotFound(what) => (StatusCode::NOT_FOUND, format!("{what} not found")),
             AppError::Conflict(message) => (StatusCode::CONFLICT, message.clone()),
             AppError::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),
+            AppError::Upstream(message) => {
+                warn!(error = %message, "upstream failure");
+                (StatusCode::BAD_GATEWAY, message.clone())
+            }
             AppError::Internal(details) => {
                 error!(error = %details, "internal error");
                 (

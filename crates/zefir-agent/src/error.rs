@@ -41,4 +41,7 @@ pub enum AgentError {
     /// A deployment step failed (migration, readiness...).
     #[error("{0}")]
     Step(String),
+    /// The agent cannot serve this request (for example monitoring is disabled).
+    #[error("{0}")]
+    Unavailable(String),
 }

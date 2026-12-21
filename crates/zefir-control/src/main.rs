@@ -12,22 +12,29 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 use zefir_adapters::caddy::{CaddyConfig, CaddyGateway};
 use zefir_adapters::clock::SystemClock;
 use zefir_adapters::crypto::{MasterKey, XChaChaCipher};
 use zefir_adapters::docker::DockerRuntime;
+use zefir_adapters::host::ProcHostMetrics;
+use zefir_adapters::notify::{HttpHeartbeatPinger, HttpNotifier};
 use zefir_adapters::probe::NetworkProber;
 use zefir_adapters::sqlite::{
-    self, Schema, SqliteApiTokenRepository, SqliteDeploymentRepository, SqliteDomainRepository,
-    SqliteInstanceRepository, SqlitePool, SqliteProjectRepository, SqliteReleaseRepository,
+    self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
+    SqliteDeploymentRepository, SqliteDomainRepository, SqliteInstanceRepository,
+    SqliteMetricRollupRepository, SqlitePool, SqliteProjectRepository, SqliteReleaseRepository,
     SqliteSecretRepository, SqliteServiceRepository, SqliteWebhookRepository,
 };
+use zefir_agent::monitor::{ExternalHeartbeat, Monitor, MonitorPorts};
 use zefir_agent::{DeployPorts, Deployer, ServiceManager};
 use zefir_control::agent::{InProcessAgent, NodeAgent};
-use zefir_control::app::{ControlOptions, ControlPlane, Repositories};
+use zefir_control::app::{ControlOptions, ControlPlane, Repositories, RepositoryWorkloads};
 use zefir_control::config::Config;
+use zefir_control::monitoring::{HubPorts, MonitoringHub};
 use zefir_domain::naming::ResourceNaming;
 use zefir_domain::ports::ProxyGateway;
 
@@ -100,7 +107,7 @@ async fn main() -> Result<()> {
         } => {
             let config = Config::load(cli.config.as_deref())?;
             let pool = open_control_db(&config).await?;
-            let app = control_plane(&config, pool, master_key(&config)?, None);
+            let app = control_plane(&config, &pool, master_key(&config)?, None);
             let ttl = ttl_days.map(|days| Duration::from_secs(days * 86_400));
             let (token, plaintext) = app.create_token(&name, ttl).await?;
             info!(token = %token.id, "token created");
@@ -145,13 +152,9 @@ async fn open_control_db(config: &Config) -> Result<SqlitePool> {
     Ok(sqlite::open(&config.control_db(), Schema::Control, 8).await?)
 }
 
-fn control_plane(
-    config: &Config,
-    pool: SqlitePool,
-    key: MasterKey,
-    agent: Option<Arc<dyn NodeAgent>>,
-) -> ControlPlane {
-    let repos = Repositories {
+fn repositories(pool: &SqlitePool) -> Repositories {
+    let pool = pool.clone();
+    Repositories {
         projects: Arc::new(SqliteProjectRepository::new(pool.clone())),
         services: Arc::new(SqliteServiceRepository::new(pool.clone())),
         domains: Arc::new(SqliteDomainRepository::new(pool.clone())),
@@ -160,10 +163,18 @@ fn control_plane(
         deployments: Arc::new(SqliteDeploymentRepository::new(pool.clone())),
         tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),
         webhooks: Arc::new(SqliteWebhookRepository::new(pool)),
-    };
+    }
+}
+
+fn control_plane(
+    config: &Config,
+    pool: &SqlitePool,
+    key: MasterKey,
+    agent: Option<Arc<dyn NodeAgent>>,
+) -> ControlPlane {
     info!(key_id = key.id(), "master key loaded");
     ControlPlane::new(
-        repos,
+        repositories(pool),
         Arc::new(XChaChaCipher::new(key)),
         Arc::new(SystemClock),
         agent,
@@ -174,12 +185,14 @@ fn control_plane(
 }
 
 /// Builds the embedded agent: Docker, Caddy, prober and the agent database. The
-/// deployer shares the Control Plane's release and deployment history.
+/// deployer shares the Control Plane's release and deployment history; the
+/// monitor reports to `hub` in-process.
 async fn embedded_agent(
     config: &Config,
     control: SqlitePool,
     key: MasterKey,
-) -> Result<Arc<dyn NodeAgent>> {
+    hub: Arc<MonitoringHub>,
+) -> Result<(Arc<dyn NodeAgent>, Arc<Monitor>)> {
     let naming = ResourceNaming::new(config.naming_prefix.as_str())?;
     let runtime = DockerRuntime::connect_local()?;
     runtime
@@ -199,33 +212,108 @@ async fn embedded_agent(
     let manager = ServiceManager::new(
         Arc::new(runtime),
         Arc::new(gateway),
-        Arc::new(SqliteInstanceRepository::new(agent_db)),
+        Arc::new(SqliteInstanceRepository::new(agent_db.clone())),
         naming,
     );
+    let prober = Arc::new(NetworkProber::new()?);
     let deployer = Deployer::new(
         manager.clone(),
         DeployPorts {
-            prober: Arc::new(NetworkProber::new()?),
+            prober: prober.clone(),
             cipher: Arc::new(XChaChaCipher::new(key)),
             releases: Arc::new(SqliteReleaseRepository::new(control.clone())),
-            deployments: Arc::new(SqliteDeploymentRepository::new(control)),
+            deployments: Arc::new(SqliteDeploymentRepository::new(control.clone())),
             clock: Arc::new(SystemClock),
         },
         config.deploy_options(),
     );
-    Ok(Arc::new(InProcessAgent::new(deployer, manager)))
+    let monitor = Arc::new(Monitor::new(
+        manager.clone(),
+        MonitorPorts {
+            metrics: Arc::new(ProcHostMetrics::new(
+                config.monitoring.proc_root.clone(),
+                config.monitoring.disk_mounts.clone(),
+                Arc::new(SystemClock),
+            )),
+            prober,
+            rollups: Arc::new(SqliteMetricRollupRepository::new(agent_db)),
+            clock: Arc::new(SystemClock),
+            workloads: Arc::new(RepositoryWorkloads::new(repositories(&control))),
+            link: hub,
+        },
+        config.monitor_options()?,
+    ));
+    let agent = InProcessAgent::new(deployer, manager).with_monitor(Arc::clone(&monitor));
+    Ok((Arc::new(agent), monitor))
+}
+
+/// The alerting hub over the Control Plane database.
+fn monitoring_hub(
+    config: &Config,
+    pool: &SqlitePool,
+    key: MasterKey,
+    with_agent: bool,
+    shutdown: CancellationToken,
+) -> Result<MonitoringHub> {
+    let notifier = HttpNotifier::new(Duration::from_secs(config.alerts.timeout_secs))?
+        .with_telegram_api(config.alerts.telegram_api.clone());
+    Ok(MonitoringHub::new(
+        HubPorts {
+            alerts: Arc::new(SqliteAlertRepository::new(pool.clone())),
+            channels: Arc::new(SqliteAlertChannelRepository::new(pool.clone())),
+            cipher: Arc::new(XChaChaCipher::new(key)),
+            notifier: Arc::new(notifier),
+            clock: Arc::new(SystemClock),
+        },
+        config.hub_options(with_agent)?,
+        shutdown,
+    ))
 }
 
 async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     let key = master_key(config)?;
     let pool = open_control_db(config).await?;
+    // Cancelled on SIGTERM/Ctrl-C: stops background loops and live streams.
+    let shutdown = CancellationToken::new();
+    let mut tasks = JoinSet::new();
+    let hub = Arc::new(monitoring_hub(
+        config,
+        &pool,
+        key.clone(),
+        with_agent,
+        shutdown.clone(),
+    )?);
+    hub.startup().await?;
+    hub.spawn(&mut tasks, &shutdown);
+
     let agent = if with_agent {
-        Some(embedded_agent(config, pool.clone(), key.clone()).await?)
+        let (agent, monitor) =
+            embedded_agent(config, pool.clone(), key.clone(), Arc::clone(&hub)).await?;
+        monitor.spawn(&mut tasks, &shutdown);
+        Some(agent)
     } else {
         warn!("no agent attached: deploys and start/stop return 503 (use --with-agent)");
         None
     };
-    let app = Arc::new(control_plane(config, pool, key, agent));
+    if let Some((url, method)) = config.external_heartbeat() {
+        let pinger = HttpHeartbeatPinger::new(
+            url,
+            method,
+            format!("zefir {}", config.node_name),
+            Duration::from_secs(config.heartbeat.timeout_secs),
+        )?;
+        let heartbeat = ExternalHeartbeat::new(
+            Arc::new(pinger),
+            Duration::from_secs(config.heartbeat.interval_secs),
+            Duration::from_secs(config.heartbeat.jitter_secs),
+        );
+        info!(
+            interval_secs = config.heartbeat.interval_secs,
+            "external heartbeat enabled"
+        );
+        tasks.spawn(heartbeat.run(shutdown.clone()));
+    }
+    let app = Arc::new(control_plane(config, &pool, key, agent).with_monitoring(hub));
     let recovered = app.recover().await?;
     if recovered > 0 {
         info!(count = recovered, "recovered interrupted deployments");
@@ -238,9 +326,23 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         warn!(listen = %config.listen, "the API listens on a non-loopback address; serve it behind TLS");
     }
     info!(listen = %config.listen, with_agent, "zefir-control is ready");
+    let signal = {
+        let shutdown = shutdown.clone();
+        async move {
+            shutdown_signal().await;
+            shutdown.cancel();
+        }
+    };
     axum::serve(listener, zefir_control::http::router(Arc::clone(&app)))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(signal)
         .await?;
+    shutdown.cancel();
+    info!("stopping background loops");
+    while let Some(result) = tasks.join_next().await {
+        if let Err(err) = result {
+            warn!(error = %err, "background loop panicked");
+        }
+    }
     info!("waiting for running deployments to finish");
     app.shutdown().await;
     Ok(())

@@ -3,6 +3,7 @@
 mod auth;
 mod catalog;
 mod deploys;
+mod monitoring;
 mod secrets;
 
 use std::sync::{Arc, Mutex};
@@ -10,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use thiserror::Error;
 use tokio::task::JoinSet;
 use tracing::error;
+use zefir_agent::monitor::WorkloadSource;
 use zefir_agent::{AgentError, ServiceDefinition};
 use zefir_domain::ports::{
     ApiTokenRepository, CipherError, Clock, DeploymentRepository, DomainRepository,
@@ -21,9 +23,11 @@ use zefir_domain::{
 };
 
 use crate::agent::NodeAgent;
+use crate::monitoring::MonitoringHub;
 use crate::webhook::WebhookError;
 
 pub use catalog::{ProbeInput, ProjectInput, ServiceInput};
+pub use monitoring::RangeInput;
 pub use secrets::SecretTarget;
 
 /// A use case failure, mapped to an HTTP status by the API layer.
@@ -45,6 +49,9 @@ pub enum AppError {
     /// No agent is attached to execute the request (`503`).
     #[error("{0}")]
     Unavailable(String),
+    /// An external service (a notification channel) failed (`502`).
+    #[error("{0}")]
+    Upstream(String),
     /// Anything else (`500`). Details are logged, never returned.
     #[error("internal error")]
     Internal(String),
@@ -79,6 +86,7 @@ impl From<AgentError> for AppError {
             AgentError::NotDeployed(service) => {
                 Self::Conflict(format!("service `{service}` has not been deployed yet"))
             }
+            AgentError::Unavailable(message) => Self::Unavailable(message),
             other => Self::Internal(other.to_string()),
         }
     }
@@ -128,6 +136,7 @@ pub struct ControlPlane {
     clock: Arc<dyn Clock>,
     agent: Option<Arc<dyn NodeAgent>>,
     options: ControlOptions,
+    monitoring: Option<Arc<MonitoringHub>>,
     tasks: Mutex<JoinSet<()>>,
 }
 
@@ -157,8 +166,23 @@ impl ControlPlane {
             clock,
             agent,
             options,
+            monitoring: None,
             tasks: Mutex::new(JoinSet::new()),
         }
+    }
+
+    /// Routes deploy failures to alerts and serves the monitoring API through
+    /// `hub` (without it, monitoring endpoints answer `503`).
+    #[must_use]
+    pub fn with_monitoring(mut self, hub: Arc<MonitoringHub>) -> Self {
+        self.monitoring = Some(hub);
+        self
+    }
+
+    fn hub(&self) -> Result<&Arc<MonitoringHub>, AppError> {
+        self.monitoring
+            .as_ref()
+            .ok_or_else(|| AppError::Unavailable("monitoring is not enabled".to_owned()))
     }
 
     fn agent(&self) -> Result<Arc<dyn NodeAgent>, AppError> {
@@ -227,20 +251,48 @@ impl ControlPlane {
         project: Project,
         service: Service,
     ) -> Result<ServiceDefinition, AppError> {
-        let domains = self.repos.domains.list_by_service(service.id).await?;
-        let mut secrets = self
-            .repos
-            .secrets
-            .list(SecretScope::Project(project.id))
-            .await?;
-        secrets.extend(
-            self.repos
-                .secrets
-                .list(SecretScope::Service(service.id))
-                .await?,
-        );
-        let mut def = ServiceDefinition::new(project, service).with_secrets(secrets);
-        def.domains = domains;
-        Ok(def)
+        Ok(definition(&self.repos, project, service).await?)
+    }
+}
+
+/// Builds the definition of a service from the repositories.
+pub(crate) async fn definition(
+    repos: &Repositories,
+    project: Project,
+    service: Service,
+) -> Result<ServiceDefinition, RepositoryError> {
+    let domains = repos.domains.list_by_service(service.id).await?;
+    let mut secrets = repos.secrets.list(SecretScope::Project(project.id)).await?;
+    secrets.extend(repos.secrets.list(SecretScope::Service(service.id)).await?);
+    let mut def = ServiceDefinition::new(project, service).with_secrets(secrets);
+    def.domains = domains;
+    Ok(def)
+}
+
+/// The services of this Control Plane, as the embedded agent's
+/// [`WorkloadSource`]: in all-in-one mode every service runs on the local node.
+#[derive(Clone)]
+pub struct RepositoryWorkloads {
+    repos: Repositories,
+}
+
+impl RepositoryWorkloads {
+    /// Reads services from `repos`.
+    #[must_use]
+    pub fn new(repos: Repositories) -> Self {
+        Self { repos }
+    }
+}
+
+#[async_trait::async_trait]
+impl WorkloadSource for RepositoryWorkloads {
+    async fn services(&self) -> Result<Vec<ServiceDefinition>, AgentError> {
+        let mut definitions = Vec::new();
+        for project in self.repos.projects.list().await? {
+            for service in self.repos.services.list_by_project(project.id).await? {
+                definitions.push(definition(&self.repos, project.clone(), service).await?);
+            }
+        }
+        Ok(definitions)
     }
 }

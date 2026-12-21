@@ -20,6 +20,19 @@ readiness_timeout_secs = 120
 probe_interval_ms = 1000
 drain_delay_secs = 2
 retained_releases = 5
+
+node_name = "local"
+
+[monitoring]
+disk_mounts = ["/", "/var/lib/docker"]
+auto_restart = false
+
+[alerts]
+cooldown_secs = 300
+
+[heartbeat]
+url = "https://hc-ping.com/your-check-uuid"
+interval_secs = 30
 ```
 
 | Option | Environment | Default | Description |
@@ -39,6 +52,42 @@ retained_releases = 5
 | `deploy.probe_interval_ms` | — | `1000` | Time between readiness probes. |
 | `deploy.drain_delay_secs` | — | `2` | Delay between cutover and stopping the old container. |
 | `deploy.retained_releases` | `ZEFIR_RETAINED_RELEASES` | `5` | Deployed releases kept per service (rollback targets; images never pruned). |
+| `node_name` | `ZEFIR_NODE_NAME` | `local` | This node's name in metrics, heartbeats and alerts (a slug). |
+
+### Monitoring
+
+See [monitoring](monitoring.md) for how these are used.
+
+| Option | Environment | Default | Description |
+|---|---|---|---|
+| `monitoring.proc_root` | `ZEFIR_PROC_ROOT` | `/proc` | Where the host's `/proc` is mounted (`/host/proc` in a container). |
+| `monitoring.disk_mounts` | `ZEFIR_DISK_MOUNTS` (comma-separated) | `["/"]` | Mount points measured and alerted on. |
+| `monitoring.sample_interval_secs` | — | `5` | Time between metric samples. |
+| `monitoring.ring_buffer_secs` | — | `3600` | Raw samples kept in memory. |
+| `monitoring.rollup_retention_days` | — | `7` | 1-minute rollups kept in `agent.db`. |
+| `monitoring.cleanup_interval_secs` | — | `3600` | Time between rollup cleanups. |
+| `monitoring.disk_threshold_percent` | — | `85` | Disk usage that raises an alert. |
+| `monitoring.disk_clear_percent` | — | `80` | Usage at which it resolves (must be lower). |
+| `monitoring.auto_restart` | `ZEFIR_AUTO_RESTART` | `false` | Restart services that become unhealthy. |
+| `monitoring.restart_backoff_secs` | — | `30` | First wait between automatic restarts (doubles). |
+| `monitoring.restart_backoff_max_secs` | — | `600` | Longest wait between automatic restarts. |
+| `monitoring.crash_loop_restarts` | — | `5` | Crashes within the window that make a crash loop. |
+| `monitoring.crash_loop_window_secs` | — | `600` | Crash-loop window. |
+| `monitoring.heartbeat_interval_secs` | — | `5` | Agent → Control Plane heartbeat interval. |
+| `monitoring.heartbeat_missed` | — | `3` | Missed heartbeats before `heartbeat_lost`. |
+| `alerts.cooldown_secs` | — | `300` | Minimum time between two notified firings of the same alert. |
+| `alerts.rate_limit` | — | `10` | Notifications per alert fingerprint per window. |
+| `alerts.rate_window_secs` | — | `3600` | Rate-limit window. |
+| `alerts.timeout_secs` | — | `10` | Timeout of one notification request. |
+| `alerts.telegram_api` | — | `https://api.telegram.org` | Telegram Bot API base (self-hosted Bot API servers). |
+| `heartbeat.url` | `ZEFIR_HEARTBEAT_URL` | — | External dead man's switch; disabled when unset. Treated as a secret (never logged); `https://` only (or loopback `http://`). |
+| `heartbeat.method` | `ZEFIR_HEARTBEAT_METHOD` | `get` | `get`, or `post` with the body `zefir <node_name>`. |
+| `heartbeat.interval_secs` | `ZEFIR_HEARTBEAT_INTERVAL_SECS` | `30` | Time between pings (at least 5). |
+| `heartbeat.jitter_secs` | — | `5` | Random shift of each ping (at most half the interval). |
+| `heartbeat.timeout_secs` | — | `10` | Timeout of one ping. |
+
+Notification channels (Telegram, Discord, Slack) are not configuration: they are
+created through the [API](api.md#alert-channels) and stored sealed in `cp.db`.
 
 Logging: `ZEFIR_LOG` takes a `tracing` filter (default `info`, for example
 `zefir_agent=debug,info`), and `ZEFIR_LOG_FORMAT=json` switches to JSON lines. Logs
@@ -55,5 +104,7 @@ zefir-control serve --with-agent                      # all-in-one mode
 `serve` without `--with-agent` runs the API only; deploys and start/stop answer
 `503` until remote agents arrive (M6). With `--with-agent` the process talks to the
 local Docker daemon and Caddy, and on startup recovers deployments interrupted by a
-previous crash before it accepts requests. On `SIGTERM`/`Ctrl-C` it stops accepting
-requests and waits for running deployments to finish.
+previous crash before it accepts requests, then starts the monitoring loops
+(metrics, health checks, crash-loop detection, heartbeats). On `SIGTERM`/`Ctrl-C`
+it stops accepting requests, ends live event streams, stops the loops (persisting
+the current minute's rollups) and waits for running deployments to finish.

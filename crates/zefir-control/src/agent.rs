@@ -5,9 +5,17 @@
 //! embedded in-process, [`InProcessAgent`]) and remote agents over gRPC (M6) are
 //! interchangeable.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
+use zefir_agent::monitor::{Monitor, ServiceHealth};
 use zefir_agent::{AgentError, DeployRequest, Deployer, ServiceDefinition, ServiceManager};
 use zefir_domain::Deployment;
+use zefir_domain::monitor::{MetricSeries, MetricsQuery};
+
+fn monitoring_disabled() -> AgentError {
+    AgentError::Unavailable("monitoring is not running on this node".to_owned())
+}
 
 /// What the Control Plane can ask of a node's agent.
 #[async_trait]
@@ -30,6 +38,14 @@ pub trait NodeAgent: Send + Sync {
     async fn remove(&self, definition: ServiceDefinition) -> Result<(), AgentError>;
     /// Re-publishes the route of a service (after its domains changed).
     async fn sync_route(&self, definition: ServiceDefinition) -> Result<(), AgentError>;
+    /// Metrics of the node or one of its services.
+    async fn metrics(&self, _query: MetricsQuery) -> Result<MetricSeries, AgentError> {
+        Err(monitoring_disabled())
+    }
+    /// The health of every monitored service on the node.
+    async fn health(&self) -> Result<Vec<ServiceHealth>, AgentError> {
+        Err(monitoring_disabled())
+    }
 }
 
 /// The agent embedded in the Control Plane process (`--with-agent`).
@@ -37,13 +53,25 @@ pub trait NodeAgent: Send + Sync {
 pub struct InProcessAgent {
     deployer: Deployer,
     manager: ServiceManager,
+    monitor: Option<Arc<Monitor>>,
 }
 
 impl InProcessAgent {
     /// Wraps the agent use cases.
     #[must_use]
     pub fn new(deployer: Deployer, manager: ServiceManager) -> Self {
-        Self { deployer, manager }
+        Self {
+            deployer,
+            manager,
+            monitor: None,
+        }
+    }
+
+    /// Serves metrics and health from the node's monitor.
+    #[must_use]
+    pub fn with_monitor(mut self, monitor: Arc<Monitor>) -> Self {
+        self.monitor = Some(monitor);
+        self
     }
 }
 
@@ -79,5 +107,21 @@ impl NodeAgent for InProcessAgent {
 
     async fn sync_route(&self, definition: ServiceDefinition) -> Result<(), AgentError> {
         self.manager.sync_route(&definition).await
+    }
+
+    async fn metrics(&self, query: MetricsQuery) -> Result<MetricSeries, AgentError> {
+        self.monitor
+            .as_ref()
+            .ok_or_else(monitoring_disabled)?
+            .metrics(query)
+            .await
+    }
+
+    async fn health(&self) -> Result<Vec<ServiceHealth>, AgentError> {
+        Ok(self
+            .monitor
+            .as_ref()
+            .ok_or_else(monitoring_disabled)?
+            .health())
     }
 }

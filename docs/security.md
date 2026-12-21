@@ -64,6 +64,21 @@ by an HMAC rather than a long-lived token:
 Scoped tokens, user accounts (Argon2id), sessions and the audit log arrive with the
 dashboard (M5).
 
+## Notification channels and heartbeats
+
+Telegram bot tokens and Discord/Slack webhook URLs are bearer credentials: anyone
+holding one can post as Zefir.
+
+- Channel configurations are sealed with the master key (XChaCha20-Poly1305, associated
+  data `zefir:alert-channel:v1:<channel id>`), like secrets. The API never returns
+  them; listings show a summary (`chat -100…`, `webhook on hooks.slack.com`).
+- Delivery errors are built without the request URL (which contains the token) and
+  response bodies are truncated, so neither reaches logs nor API errors.
+- Webhook URLs must be `https://` (`http://` only on loopback).
+- Alert messages never contain secret values or environment values.
+- The external heartbeat URL (`heartbeat.url`) usually embeds a token: it is never
+  logged, and an invalid URL is rejected without echoing it.
+
 ## Caddy Admin API
 
 The Admin API can rewrite all routing (and therefore intercept all traffic), so it

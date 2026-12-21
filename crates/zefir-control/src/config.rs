@@ -17,6 +17,17 @@
 //! probe_interval_ms = 1000
 //! drain_delay_secs = 2
 //! retained_releases = 5
+//!
+//! [monitoring]
+//! disk_mounts = ["/"]
+//! auto_restart = false
+//!
+//! [alerts]
+//! cooldown_secs = 300
+//!
+//! [heartbeat]
+//! url = "https://hc-ping.com/<uuid>"   # or ZEFIR_HEARTBEAT_URL
+//! interval_secs = 30
 //! ```
 //!
 //! See `docs/configuration.md` for every option and its environment variable.
@@ -25,10 +36,18 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use std::num::NonZeroU32;
+
 use serde::Deserialize;
 use thiserror::Error;
 use zefir_adapters::caddy::{AdminEndpoint, TlsIssuer};
+use zefir_adapters::notify::PingMethod;
+use zefir_agent::monitor::MonitorOptions;
 use zefir_agent::{DeployOptions, PullPolicy};
+use zefir_domain::monitor::CrashLoopPolicy;
+use zefir_domain::{AlertPolicy, NodeName};
+
+use crate::monitoring::HubOptions;
 
 /// Path read when no `--config` is given (if it exists).
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/zefir/zefir.toml";
@@ -84,6 +103,131 @@ pub struct Config {
     pub caddy: CaddySection,
     /// Deploy pipeline settings.
     pub deploy: DeploySection,
+    /// Name of this node (`ZEFIR_NODE_NAME`), used in alerts and metrics.
+    pub node_name: String,
+    /// Metrics, health checks and crash-loop detection.
+    pub monitoring: MonitoringSection,
+    /// Alert notification throttling.
+    pub alerts: AlertsSection,
+    /// External heartbeat (dead man's switch).
+    pub heartbeat: HeartbeatSection,
+}
+
+/// `[monitoring]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct MonitoringSection {
+    /// Where `/proc` is mounted (`ZEFIR_PROC_ROOT`); `/host/proc` when Zefir runs
+    /// in a container.
+    pub proc_root: PathBuf,
+    /// Mount points watched for disk usage (`ZEFIR_DISK_MOUNTS`, comma-separated).
+    pub disk_mounts: Vec<String>,
+    /// Time between metric samples.
+    pub sample_interval_secs: u64,
+    /// Raw samples kept in memory.
+    pub ring_buffer_secs: u64,
+    /// Days of 1-minute rollups kept on disk.
+    pub rollup_retention_days: u64,
+    /// Time between rollup cleanups.
+    pub cleanup_interval_secs: u64,
+    /// Disk usage that raises an alert, percent.
+    pub disk_threshold_percent: u8,
+    /// Disk usage at which the alert resolves, percent.
+    pub disk_clear_percent: u8,
+    /// Restart services that become unhealthy (`ZEFIR_AUTO_RESTART`).
+    pub auto_restart: bool,
+    /// First wait between automatic restarts.
+    pub restart_backoff_secs: u64,
+    /// Longest wait between automatic restarts.
+    pub restart_backoff_max_secs: u64,
+    /// Crashes within the window that make a crash loop.
+    pub crash_loop_restarts: u32,
+    /// The crash-loop window.
+    pub crash_loop_window_secs: u64,
+    /// Time between agent heartbeats.
+    pub heartbeat_interval_secs: u64,
+    /// Missed heartbeats before a node is lost.
+    pub heartbeat_missed: u32,
+}
+
+impl Default for MonitoringSection {
+    fn default() -> Self {
+        Self {
+            proc_root: PathBuf::from("/proc"),
+            disk_mounts: vec!["/".to_owned()],
+            sample_interval_secs: 5,
+            ring_buffer_secs: 3_600,
+            rollup_retention_days: 7,
+            cleanup_interval_secs: 3_600,
+            disk_threshold_percent: 85,
+            disk_clear_percent: 80,
+            auto_restart: false,
+            restart_backoff_secs: 30,
+            restart_backoff_max_secs: 600,
+            crash_loop_restarts: 5,
+            crash_loop_window_secs: 600,
+            heartbeat_interval_secs: 5,
+            heartbeat_missed: 3,
+        }
+    }
+}
+
+/// `[alerts]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AlertsSection {
+    /// Minimum time between two notified firings of the same alert.
+    pub cooldown_secs: u64,
+    /// Maximum notifications per alert fingerprint per window.
+    pub rate_limit: u32,
+    /// The rate-limit window.
+    pub rate_window_secs: u64,
+    /// Timeout of one notification request.
+    pub timeout_secs: u64,
+    /// Telegram Bot API base URL (self-hosted Bot API servers).
+    pub telegram_api: String,
+}
+
+impl Default for AlertsSection {
+    fn default() -> Self {
+        let policy = AlertPolicy::default();
+        Self {
+            cooldown_secs: policy.cooldown.as_secs(),
+            rate_limit: policy.rate_limit,
+            rate_window_secs: policy.rate_window.as_secs(),
+            timeout_secs: 10,
+            telegram_api: zefir_adapters::notify::TELEGRAM_API.to_owned(),
+        }
+    }
+}
+
+/// `[heartbeat]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HeartbeatSection {
+    /// URL to ping (`ZEFIR_HEARTBEAT_URL`); disabled when unset. Treated as a
+    /// secret: never logged.
+    pub url: Option<String>,
+    /// `get` or `post` (`ZEFIR_HEARTBEAT_METHOD`).
+    pub method: String,
+    /// Time between pings (`ZEFIR_HEARTBEAT_INTERVAL_SECS`).
+    pub interval_secs: u64,
+    /// Random shift of each ping, up to half the interval.
+    pub jitter_secs: u64,
+    /// Timeout of one ping.
+    pub timeout_secs: u64,
+}
+
+impl Default for HeartbeatSection {
+    fn default() -> Self {
+        Self {
+            url: None,
+            method: "get".to_owned(),
+            interval_secs: 30,
+            jitter_secs: 5,
+            timeout_secs: 10,
+        }
+    }
 }
 
 impl Default for Config {
@@ -95,6 +239,10 @@ impl Default for Config {
             naming_prefix: "zefir".to_owned(),
             caddy: CaddySection::default(),
             deploy: DeploySection::default(),
+            node_name: "local".to_owned(),
+            monitoring: MonitoringSection::default(),
+            alerts: AlertsSection::default(),
+            heartbeat: HeartbeatSection::default(),
         }
     }
 }
@@ -227,6 +375,36 @@ impl Config {
                 .parse()
                 .map_err(|e| invalid("ZEFIR_RETAINED_RELEASES", format!("{e}")))?;
         }
+        if let Some(v) = env("ZEFIR_NODE_NAME") {
+            self.node_name = v;
+        }
+        if let Some(v) = env("ZEFIR_PROC_ROOT") {
+            self.monitoring.proc_root = v.into();
+        }
+        if let Some(v) = env("ZEFIR_DISK_MOUNTS") {
+            self.monitoring.disk_mounts = v
+                .split(',')
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+        if let Some(v) = env("ZEFIR_AUTO_RESTART") {
+            self.monitoring.auto_restart = v
+                .parse()
+                .map_err(|e| invalid("ZEFIR_AUTO_RESTART", format!("{e}")))?;
+        }
+        if let Some(v) = env("ZEFIR_HEARTBEAT_URL") {
+            self.heartbeat.url = Some(v).filter(|u| !u.is_empty());
+        }
+        if let Some(v) = env("ZEFIR_HEARTBEAT_METHOD") {
+            self.heartbeat.method = v;
+        }
+        if let Some(v) = env("ZEFIR_HEARTBEAT_INTERVAL_SECS") {
+            self.heartbeat.interval_secs = v
+                .parse()
+                .map_err(|e| invalid("ZEFIR_HEARTBEAT_INTERVAL_SECS", format!("{e}")))?;
+        }
         Ok(())
     }
 
@@ -269,7 +447,140 @@ impl Config {
         }
         zefir_domain::naming::ResourceNaming::new(self.naming_prefix.as_str())
             .map_err(|e| invalid("naming_prefix", e.to_string()))?;
+        self.node()?;
+        self.validate_monitoring()?;
+        self.validate_heartbeat()
+    }
+
+    fn validate_monitoring(&self) -> Result<(), ConfigError> {
+        let m = &self.monitoring;
+        if [
+            m.sample_interval_secs,
+            m.ring_buffer_secs,
+            m.rollup_retention_days,
+            m.cleanup_interval_secs,
+            m.restart_backoff_secs,
+            m.crash_loop_window_secs,
+            m.heartbeat_interval_secs,
+            self.alerts.rate_window_secs,
+            self.alerts.timeout_secs,
+        ]
+        .contains(&0)
+            || m.crash_loop_restarts == 0
+            || m.heartbeat_missed == 0
+            || self.alerts.rate_limit == 0
+        {
+            return Err(invalid(
+                "monitoring",
+                "intervals, windows, retention and thresholds must be positive",
+            ));
+        }
+        if m.disk_threshold_percent > 100 || m.disk_clear_percent >= m.disk_threshold_percent {
+            return Err(invalid(
+                "monitoring.disk_threshold_percent",
+                "expected disk_clear_percent < disk_threshold_percent <= 100",
+            ));
+        }
+        if m.disk_mounts.iter().any(|p| !p.starts_with('/')) {
+            return Err(invalid(
+                "monitoring.disk_mounts",
+                "mount points must be absolute paths",
+            ));
+        }
         Ok(())
+    }
+
+    fn validate_heartbeat(&self) -> Result<(), ConfigError> {
+        let h = &self.heartbeat;
+        self.ping_method()?;
+        if h.interval_secs < 5 || h.timeout_secs == 0 || h.timeout_secs >= h.interval_secs {
+            return Err(invalid(
+                "heartbeat.interval_secs",
+                "the interval must be at least 5 s and longer than the timeout",
+            ));
+        }
+        if let Some(url) = &h.url
+            && !(url.starts_with("https://") || is_loopback_http(url))
+        {
+            // Never echo the URL: it usually embeds a secret token.
+            return Err(invalid(
+                "heartbeat.url",
+                "must be an https:// URL (http:// only on loopback)",
+            ));
+        }
+        Ok(())
+    }
+
+    fn ping_method(&self) -> Result<PingMethod, ConfigError> {
+        match self.heartbeat.method.as_str() {
+            "get" => Ok(PingMethod::Get),
+            "post" => Ok(PingMethod::Post),
+            other => Err(invalid(
+                "heartbeat.method",
+                format!("`{other}`: expected get or post"),
+            )),
+        }
+    }
+
+    /// This node's name.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Invalid`] if `node_name` is not a valid slug.
+    pub fn node(&self) -> Result<NodeName, ConfigError> {
+        NodeName::new(self.node_name.as_str()).map_err(|e| invalid("node_name", e.to_string()))
+    }
+
+    /// The monitoring loop options.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Invalid`] for an invalid node name.
+    pub fn monitor_options(&self) -> Result<MonitorOptions, ConfigError> {
+        let m = &self.monitoring;
+        let mut options = MonitorOptions::new(self.node()?);
+        options.sample_interval = Duration::from_secs(m.sample_interval_secs);
+        options.ring_retention = Duration::from_secs(m.ring_buffer_secs);
+        options.rollup_retention = Duration::from_hours(m.rollup_retention_days.saturating_mul(24));
+        options.cleanup_interval = Duration::from_secs(m.cleanup_interval_secs);
+        options.disk_threshold_percent = f64::from(m.disk_threshold_percent);
+        options.disk_clear_percent = f64::from(m.disk_clear_percent);
+        options.auto_restart = m.auto_restart;
+        options.restart_backoff = Duration::from_secs(m.restart_backoff_secs);
+        options.restart_backoff_max = Duration::from_secs(m.restart_backoff_max_secs);
+        options.crash_loop = CrashLoopPolicy {
+            max_crashes: NonZeroU32::new(m.crash_loop_restarts).unwrap_or(NonZeroU32::MIN),
+            window: Duration::from_secs(m.crash_loop_window_secs),
+        };
+        options.heartbeat_interval = Duration::from_secs(m.heartbeat_interval_secs);
+        Ok(options)
+    }
+
+    /// The alerting hub options. `with_agent` names this node in deploy alerts.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Invalid`] for an invalid node name.
+    pub fn hub_options(&self, with_agent: bool) -> Result<HubOptions, ConfigError> {
+        Ok(HubOptions {
+            policy: AlertPolicy {
+                cooldown: Duration::from_secs(self.alerts.cooldown_secs),
+                rate_limit: self.alerts.rate_limit,
+                rate_window: Duration::from_secs(self.alerts.rate_window_secs),
+            },
+            heartbeat_interval: Duration::from_secs(self.monitoring.heartbeat_interval_secs),
+            heartbeat_missed: NonZeroU32::new(self.monitoring.heartbeat_missed)
+                .unwrap_or(NonZeroU32::MIN),
+            local_node: if with_agent { Some(self.node()?) } else { None },
+        })
+    }
+
+    /// The external heartbeat: `(url, method)` if configured.
+    #[must_use]
+    pub fn external_heartbeat(&self) -> Option<(&str, PingMethod)> {
+        let url = self.heartbeat.url.as_deref()?;
+        // `validate` rejected unknown methods.
+        Some((url, self.ping_method().unwrap_or_default()))
     }
 
     fn pull_policy(&self) -> Result<PullPolicy, ConfigError> {
@@ -439,6 +750,65 @@ mod tests {
             config.caddy.admin_url = Some(url.to_owned());
             assert!(config.validate().is_err(), "{url}");
         }
+    }
+
+    #[test]
+    fn monitoring_settings_map_to_options() {
+        let env: HashMap<&str, &str> = HashMap::from([
+            ("ZEFIR_NODE_NAME", "prod-1"),
+            ("ZEFIR_DISK_MOUNTS", "/, /var/lib/docker"),
+            ("ZEFIR_AUTO_RESTART", "true"),
+            ("ZEFIR_HEARTBEAT_URL", "https://hc-ping.com/abc"),
+        ]);
+        let mut config = Config::from_toml(
+            "[monitoring]\ncrash_loop_restarts = 4\ndisk_threshold_percent = 90\n\
+             [alerts]\ncooldown_secs = 60\n[heartbeat]\nmethod = \"post\"\ninterval_secs = 60",
+        )
+        .unwrap();
+        config
+            .apply_env(|k| env.get(k).map(|v| (*v).to_owned()))
+            .unwrap();
+        config.validate().unwrap();
+        let options = config.monitor_options().unwrap();
+        assert_eq!(options.node.as_str(), "prod-1");
+        assert!(options.auto_restart);
+        assert_eq!(options.crash_loop.max_crashes.get(), 4);
+        assert!((options.disk_threshold_percent - 90.0).abs() < f64::EPSILON);
+        assert_eq!(options.rollup_retention, Duration::from_hours(7 * 24));
+        assert_eq!(config.monitoring.disk_mounts, ["/", "/var/lib/docker"]);
+        let hub = config.hub_options(true).unwrap();
+        assert_eq!(hub.policy.cooldown, Duration::from_mins(1));
+        assert_eq!(hub.local_node.unwrap().as_str(), "prod-1");
+        assert_eq!(
+            config.external_heartbeat(),
+            Some(("https://hc-ping.com/abc", PingMethod::Post))
+        );
+        assert_eq!(Config::default().external_heartbeat(), None);
+    }
+
+    #[test]
+    fn rejects_bad_monitoring_settings() {
+        for toml in [
+            "node_name = \"Bad Name\"",
+            "[monitoring]\nsample_interval_secs = 0",
+            "[monitoring]\ndisk_threshold_percent = 80\ndisk_clear_percent = 80",
+            "[monitoring]\ndisk_threshold_percent = 101",
+            "[monitoring]\ndisk_mounts = [\"relative\"]",
+            "[alerts]\nrate_limit = 0",
+            "[heartbeat]\nmethod = \"put\"",
+            "[heartbeat]\ninterval_secs = 2",
+            "[heartbeat]\nurl = \"http://example.com/ping\"",
+        ] {
+            assert!(
+                Config::from_toml(toml).unwrap().validate().is_err(),
+                "{toml}"
+            );
+        }
+        let err = Config::from_toml("[heartbeat]\nurl = \"http://example.com/secret-token\"")
+            .unwrap()
+            .validate()
+            .unwrap_err();
+        assert!(!err.to_string().contains("secret-token"));
     }
 
     #[test]

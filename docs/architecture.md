@@ -57,8 +57,11 @@ All ports live in `zefir_domain::ports`.
 | `SecretCipher` | Authenticated encryption of secrets at rest | `adapters::crypto::XChaChaCipher` (M2) |
 | `SecretRepository` | Sealed secrets per project or service | `adapters::sqlite::SqliteSecretRepository` (M2) |
 | `Prober` | One TCP / HTTP readiness probe against a container address | `adapters::probe::NetworkProber` (M2) |
-| `MetricsSource` | Host CPU / RAM / disk / network | procfs (M3) |
-| `Notifier` | Alert delivery | Telegram, Discord, Slack (M3) |
+| `MetricsSource` | Host CPU / RAM / disk / network / load | `adapters::host::ProcHostMetrics` (`/proc` + `statvfs`, M3) |
+| `Notifier` | Alert delivery to a channel | `adapters::notify::HttpNotifier` (Telegram, Discord, Slack, M3) |
+| `HeartbeatPinger` | External dead man's switch | `adapters::notify::HttpHeartbeatPinger` (M3) |
+| `AlertRepository`, `AlertChannelRepository` | Alert history; channels with sealed configurations | `adapters::sqlite::Sqlite*Repository` (M3) |
+| `MetricRollupRepository` | 1-minute metric rollups (agent side) | `adapters::sqlite::SqliteMetricRollupRepository` (M3) |
 | `Clock` | Current time; `ManualClock` for deterministic tests | system clock |
 
 Async ports use `#[async_trait]` instead of native `async fn` in traits, because use
@@ -87,6 +90,23 @@ GitHub Actions ──HMAC webhook──▶ Control Plane (API · dashboard · cp
 - Until M6 the Control Plane embeds the agent in-process (`zefir-control
   --with-agent`) behind the same protocol, so multi-server is a deployment change,
   not a rewrite.
+
+## Monitoring seams
+
+The agent's `zefir_agent::monitor::Monitor` runs the metrics, health, crash-loop,
+heartbeat and cleanup loops (pure policies live in `zefir_domain::monitor` and
+`zefir_domain::alert`). It depends on two traits that keep it transport-neutral:
+
+- `WorkloadSource`: the services assigned to the node (in all-in-one mode
+  `zefir_control::app::RepositoryWorkloads` reads `cp.db`; remote agents will read
+  their `desired_services`);
+- `ControlLink`: heartbeats, events and metric snapshots sent upward
+  (`zefir_control::monitoring::MonitoringHub` in-process; a gRPC stream in M6).
+
+In the other direction, `NodeAgent::{metrics, health}` lets the API query the
+agent's runtime view. The hub owns alert routing (dedupe, cooldown, rate limits,
+delivery), node liveness and the live event bus behind `GET /api/v1/events`. See
+[monitoring](monitoring.md).
 
 ## Persistence
 

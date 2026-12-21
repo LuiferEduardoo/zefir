@@ -17,7 +17,8 @@ tokens travel in headers.
   | `401` | Missing/invalid token, or a rejected webhook (no detail is given) |
   | `404` | Unknown project, service, secret, deployment or release |
   | `409` | Duplicate name or hostname, a deployment already running, nothing to roll back to, service not deployed yet |
-  | `503` | No agent attached (`serve` without `--with-agent`) |
+  | `502` | A notification channel rejected a test notification (the message never contains credentials) |
+  | `503` | No agent attached (`serve` without `--with-agent`), or monitoring disabled |
   | `500` | Internal error (details are only logged) |
 
 ## Authentication
@@ -162,3 +163,114 @@ A deployment:
 
 Only one deployment per service runs at a time; a second request gets `409`.
 Deploying a stopped service starts it.
+
+## Monitoring
+
+See [monitoring](monitoring.md) for what is measured and when alerts fire.
+
+| Method | Path | Response |
+|---|---|---|
+| `GET` | `/metrics/host?from=&to=&resolution=` | `200` metric series of the node |
+| `GET` | `/projects/{project}/services/{service}/metrics?from=&to=&resolution=` | `200` metric series of the service's live container |
+| `GET` | `/health` | `200` health of every monitored service |
+| `GET` | `/projects/{project}/services/{service}/health` | `200` one service (`{"state": "unknown", "monitored": false}` when not monitored) |
+| `GET` | `/nodes` | `200` `[{"name", "status": "online"\|"lost", "last_seen"}]` |
+| `GET` | `/alerts?limit=50&before=<ms>&open=true` | `200` alert history, newest first (`open=true`: still firing) |
+| `GET` | `/events` | `200` `text/event-stream` ([live events](#live-events-sse)) |
+
+Metric ranges: `from`/`to` in milliseconds (default: the last 15 minutes, at most
+31 days); `resolution` is `raw` (ring buffer, last hour) or `1m` (rollups); by
+default ranges starting within the last hour are raw. A series:
+
+```json
+{
+  "subject": "host",                  // or "service:<id>"
+  "resolution": "raw",
+  "points": [
+    { "at": 1767225600000,
+      "values": { "cpu_percent": { "avg": 12.5, "min": 12.5, "max": 12.5, "samples": 1 },
+                  "disk_used_percent:/": { "avg": 61.2, "min": 61.2, "max": 61.2, "samples": 1 } } }
+  ]
+}
+```
+
+Raw points have `min == avg == max` and `samples: 1`; rollup points aggregate one
+minute (`at` is the start of the minute). Metric names are listed in
+[monitoring](monitoring.md#metrics).
+
+A service's health:
+
+```json
+{
+  "service": { "id": "…", "project": "shop", "name": "api" },
+  "state": "unhealthy",               // unknown | healthy | unhealthy
+  "since": 1767225600000, "last_checked": 1767225605000,
+  "last_error": "HTTP 500 Internal Server Error",
+  "consecutive_failures": 4, "restarts": 1, "crash_looping": false
+}
+```
+
+An alert:
+
+```json
+{
+  "id": "…", "kind": "service_down", "severity": "critical",
+  "status": "firing",                 // or "resolved"
+  "fingerprint": "service-down:local:<service id>",
+  "node": "local", "service": { "id": "…", "project": "shop", "name": "api" },
+  "title": "Service shop/api is down", "message": "Health checks keep failing: …",
+  "created_at": 1767225600000, "resolved_at": null,
+  "notified_at": 1767225600000,       // null if not delivered to any channel
+  "suppressed": null                  // or cooldown | rate_limited | unnotified
+}
+```
+
+### Alert channels
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| `GET` | `/alert-channels` | | `200` list, by name |
+| `POST` | `/alert-channels` | `{"name", "config", "enabled"?, "min_severity"?}` | `201` channel |
+| `GET` | `/alert-channels/{id}` | | `200` channel |
+| `PATCH` | `/alert-channels/{id}` | any of `name`, `config`, `enabled`, `min_severity` | `200` channel |
+| `DELETE` | `/alert-channels/{id}` | | `204` |
+| `POST` | `/alert-channels/{id}/test` | | `204`, or `502` with the delivery error |
+
+`config` is one of `{"kind": "telegram", "bot_token", "chat_id"}`,
+`{"kind": "discord", "webhook_url"}` or `{"kind": "slack", "webhook_url"}`; it is
+sealed at rest and **never returned**. `min_severity` is `info`, `warning`
+(default) or `critical`. A channel:
+
+```json
+{ "id": "…", "name": "ops", "kind": "telegram", "enabled": true,
+  "min_severity": "warning", "target": "chat -1001234567890",
+  "created_at": 1767225600000, "updated_at": 1767225600000 }
+```
+
+### Live events (SSE)
+
+`GET /api/v1/events` (authenticated) is a Server-Sent Events stream. Each message
+has an `event:` name and a JSON `data:` line; a comment is sent every 15 s to keep
+the connection open, and the stream ends when the server shuts down. Browsers'
+`EventSource` cannot send an `Authorization` header: until dashboard sessions
+arrive (M5), consume it with `fetch` streaming or a proxy that adds the header.
+
+| `event` | `data` |
+|---|---|
+| `metrics` | `{"node", "at", "host": {"<metric>": value, …} \| null, "services": [{"service": {…}, "values": {…}}]}` (every sample, 5 s) |
+| `health_changed` | `{"node", "at", "service": {…}, "from", "to", "reason"}` |
+| `crash_loop` | `{"node", "at", "service": {…}, "crashes", "window_secs"}` |
+| `crash_loop_recovered` | `{"node", "at", "service": {…}}` |
+| `disk_usage` | `{"node", "at", "mount", "used_percent", "threshold", "raised"}` |
+| `auto_restarted` | `{"node", "at", "service": {…}, "attempt", "error"}` |
+| `shedding` | `{"node", "at", "active", "services": [{…}]}` (M4) |
+| `alert` | an alert (above); `status` is `firing` or `resolved` for this transition |
+| `node_liveness` | `{"node", "status": "lost"\|"online", "at"}` |
+| `lagged` | `{"skipped": n}`: the client fell behind and missed `n` events |
+
+`service` objects are `{"id", "project", "name"}`.
+
+```text
+event: health_changed
+data: {"node":"local","at":1767225600000,"service":{"id":"…","project":"shop","name":"api"},"from":"healthy","to":"unhealthy","reason":"HTTP 500 Internal Server Error"}
+```

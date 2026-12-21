@@ -8,6 +8,9 @@
 //! - [`http`]: the axum API, a thin layer over the use cases.
 //! - [`agent::NodeAgent`]: the seam to a node's agent; [`agent::InProcessAgent`]
 //!   embeds it (`--with-agent`, all-in-one mode).
+//! - [`monitoring::MonitoringHub`]: alert routing (dedupe, cooldown, rate limits,
+//!   Telegram/Discord/Slack), node liveness and the live event bus; it is the
+//!   in-process [`zefir_agent::monitor::ControlLink`].
 //! - [`config`]: configuration from a TOML file and `ZEFIR_*` environment
 //!   variables.
 
@@ -15,5 +18,6 @@ pub mod agent;
 pub mod app;
 pub mod config;
 pub mod http;
+pub mod monitoring;
 pub mod tokens;
 pub mod webhook;

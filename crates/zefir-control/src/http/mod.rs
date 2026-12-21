@@ -4,12 +4,15 @@
 //! - `GET /healthz`: liveness, unauthenticated.
 //! - `POST /api/v1/hooks/deploy/{project}/{service}`: signed deploy webhook
 //!   (HMAC-SHA256, see [`crate::webhook`]).
-//! - Everything else under `/api/v1` requires `Authorization: Bearer <token>`.
+//! - Everything else under `/api/v1` requires `Authorization: Bearer <token>`,
+//!   including the monitoring endpoints ([`monitoring`]) and the live event
+//!   stream `GET /api/v1/events` (Server-Sent Events).
 //!
 //! See `docs/api.md` for the full reference.
 
 pub mod dto;
 mod error;
+pub mod monitoring;
 
 use std::sync::Arc;
 
@@ -19,6 +22,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
+
+use self::monitoring as mon;
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -89,6 +94,30 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
             "/projects/{project}/services/{service}/restart",
             post(restart_service),
         )
+        .route(
+            "/projects/{project}/services/{service}/metrics",
+            get(mon::service_metrics),
+        )
+        .route(
+            "/projects/{project}/services/{service}/health",
+            get(mon::service_health),
+        )
+        .route("/metrics/host", get(mon::host_metrics))
+        .route("/health", get(mon::health))
+        .route("/nodes", get(mon::nodes))
+        .route("/alerts", get(mon::alerts))
+        .route(
+            "/alert-channels",
+            get(mon::list_channels).post(mon::create_channel),
+        )
+        .route(
+            "/alert-channels/{id}",
+            get(mon::get_channel)
+                .patch(mon::update_channel)
+                .delete(mon::delete_channel),
+        )
+        .route("/alert-channels/{id}/test", post(mon::test_channel))
+        .route("/events", get(mon::events))
         .route("/deployments/{id}", get(get_deployment))
         .route("/deployments/{id}/events", get(deployment_events))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));

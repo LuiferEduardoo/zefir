@@ -20,6 +20,7 @@ async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 clap.workspace = true
+futures-util.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 hmac.workspace = true
@@ -30,6 +31,7 @@ subtle.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["signal", "net", "sync"] }
 toml.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 zeroize.workspace = true
@@ -37,5 +39,6 @@ zeroize.workspace = true
 [dev-dependencies]
 zefir-adapters = { workspace = true, features = ["test-support"] }
 http-body-util.workspace = true
+sqlx.workspace = true
 tower.workspace = true
 tempfile.workspace = true
