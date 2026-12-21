@@ -13,16 +13,17 @@ workspace = true
 
 [dependencies]
 zefir-domain.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["time", "rt"] }
+tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 zefir-domain = { workspace = true, features = ["mocks"] }
 zefir-adapters = { workspace = true, features = ["test-support"] }
-async-trait.workspace = true
-futures-util.workspace = true
 mockall.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

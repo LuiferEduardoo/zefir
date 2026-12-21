@@ -226,7 +226,18 @@ impl ContainerRuntime for FakeRuntime {
     }
 
     async fn stats(&self, name: &str) -> Result<ContainerStats, RuntimeError> {
-        Err(Self::missing(name))
+        match self.container(name) {
+            Some(c) if c.state == ContainerState::Running => Ok(ContainerStats {
+                cpu_percent: 12.5,
+                memory_usage_bytes: 1_000,
+                memory_limit_bytes: 4_000,
+                ..ContainerStats::default()
+            }),
+            Some(_) => Err(RuntimeError::Conflict(format!(
+                "container `{name}` is not running"
+            ))),
+            None => Err(Self::missing(name)),
+        }
     }
 
     fn events(&self) -> BoxStream<'static, Result<ContainerEvent, RuntimeError>> {

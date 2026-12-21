@@ -12,10 +12,13 @@
 //!   route in sync with its live container.
 //! - [`Deployer`]: zero-downtime blue-green deployments with readiness probes,
 //!   optional migrations, automatic rollback, crash recovery and image pruning.
+//! - [`monitor::Monitor`]: metrics, health checks, crash-loop detection and
+//!   heartbeats, reported to the Control Plane through [`monitor::ControlLink`].
 
 mod definition;
 pub mod deploy;
 mod error;
+pub mod monitor;
 pub mod services;
 mod spec;
 

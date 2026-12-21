@@ -5,15 +5,16 @@
 //! starts a new, distinctly named container, so the agent records which one is live
 //! in its [`InstanceRepository`]. These use cases act on that live container.
 
+use std::collections::HashSet;
 use std::num::NonZeroU16;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use zefir_domain::naming::{ResourceNaming, labels};
 use zefir_domain::ports::{
     ContainerInfo, ContainerRuntime, InstanceRepository, Labels, NetworkSpec, ProxyGateway,
     ProxyRoute, RouteId, RouteTarget, Upstream,
 };
-use zefir_domain::{Exposure, ServiceInstance, ValidationError};
+use zefir_domain::{Exposure, ServiceId, ServiceInstance, ValidationError};
 
 use crate::{AgentError, ServiceDefinition};
 
@@ -24,6 +25,24 @@ pub struct ServiceManager {
     proxy: Arc<dyn ProxyGateway>,
     instances: Arc<dyn InstanceRepository>,
     naming: ResourceNaming,
+    deploying: Arc<Mutex<HashSet<ServiceId>>>,
+}
+
+/// Marks a service as being deployed until dropped (see
+/// [`ServiceManager::is_deploying`]).
+#[derive(Debug)]
+pub(crate) struct DeployGuard {
+    deploying: Arc<Mutex<HashSet<ServiceId>>>,
+    service: ServiceId,
+}
+
+impl Drop for DeployGuard {
+    fn drop(&mut self) {
+        self.deploying
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.service);
+    }
 }
 
 impl std::fmt::Debug for ServiceManager {
@@ -48,6 +67,28 @@ impl ServiceManager {
             proxy,
             instances,
             naming,
+            deploying: Arc::default(),
+        }
+    }
+
+    /// `true` while a deployment (or its recovery) of the service runs on this
+    /// node. The health monitor skips such services: their containers change.
+    #[must_use]
+    pub fn is_deploying(&self, service: ServiceId) -> bool {
+        self.deploying
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&service)
+    }
+
+    pub(crate) fn begin_deploy(&self, service: ServiceId) -> DeployGuard {
+        self.deploying
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(service);
+        DeployGuard {
+            deploying: Arc::clone(&self.deploying),
+            service,
         }
     }
 
