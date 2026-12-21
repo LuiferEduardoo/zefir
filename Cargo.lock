@@ -1543,10 +1543,13 @@ dependencies = [
 name = "zefir-adapters"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "serde_json",
  "sqlx",
  "tempfile",
  "thiserror",
  "tokio",
+ "zefir-domain",
 ]
 
 [[package]]

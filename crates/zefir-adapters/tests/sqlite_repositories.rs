@@ -1,0 +1,270 @@
+//! Round-trip and constraint tests for the SQLite repositories.
+#![cfg(feature = "sqlite")]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::num::{NonZeroU16, NonZeroU32};
+use std::time::Duration;
+
+use zefir_adapters::sqlite::{
+    self, Schema, SqliteDomainRepository, SqliteProjectRepository, SqliteServiceRepository,
+};
+use zefir_domain::ports::{
+    DomainRepository, ProjectRepository, RepositoryError, ServiceRepository,
+};
+use zefir_domain::{
+    DesiredState, DomainId, EnvKey, Exposure, Hostname, ImageRef, ProbeKind, ProbeSpec, Project,
+    ProjectId, ProjectName, SecretRef, Service, ServiceDomain, ServiceId, ServiceName, Tier,
+    Timestamp,
+};
+
+struct Repos {
+    projects: SqliteProjectRepository,
+    services: SqliteServiceRepository,
+    domains: SqliteDomainRepository,
+}
+
+async fn repos() -> Repos {
+    let pool = sqlite::open_in_memory(Schema::Control).await.unwrap();
+    Repos {
+        projects: SqliteProjectRepository::new(pool.clone()),
+        services: SqliteServiceRepository::new(pool.clone()),
+        domains: SqliteDomainRepository::new(pool),
+    }
+}
+
+fn project(name: &str) -> Project {
+    Project::new(
+        ProjectId::generate(),
+        ProjectName::new(name).unwrap(),
+        Timestamp::from_millis(1_000),
+    )
+}
+
+fn service(project: &Project, name: &str) -> Service {
+    Service::new(
+        ServiceId::generate(),
+        project.id,
+        ServiceName::new(name).unwrap(),
+        ImageRef::new("traefik/whoami:v1.10").unwrap(),
+        Timestamp::from_millis(2_000),
+    )
+}
+
+fn full_service(project: &Project) -> Service {
+    let mut svc = service(project, "api");
+    svc.tier = Tier::Critical;
+    svc.exposure = Exposure::Public {
+        port: NonZeroU16::new(8080).unwrap(),
+    };
+    svc.env.insert(EnvKey::new("RUST_LOG").unwrap(), "info");
+    svc.env.insert(EnvKey::new("EMPTY").unwrap(), "");
+    svc.secrets = vec![SecretRef {
+        key: EnvKey::new("DATABASE_URL").unwrap(),
+    }];
+    svc.probe = Some(ProbeSpec {
+        port: NonZeroU16::new(8081),
+        healthy_threshold: NonZeroU32::new(2).unwrap(),
+        ..ProbeSpec::http("/healthz").unwrap()
+    });
+    svc.stop_grace = Duration::from_millis(12_500);
+    svc.desired_state = DesiredState::Stopped;
+    svc.shed = true;
+    svc
+}
+
+fn domain(service: &Service, hostname: &str) -> ServiceDomain {
+    ServiceDomain {
+        id: DomainId::generate(),
+        service_id: service.id,
+        hostname: Hostname::new(hostname).unwrap(),
+        created_at: Timestamp::from_millis(3_000),
+    }
+}
+
+#[tokio::test]
+async fn projects_round_trip() {
+    let r = repos().await;
+    let mut shop = project("shop");
+    shop.internal_network = true;
+    r.projects.insert(&shop).await.unwrap();
+    r.projects.insert(&project("blog")).await.unwrap();
+
+    assert_eq!(r.projects.get(shop.id).await.unwrap(), Some(shop.clone()));
+    assert_eq!(
+        r.projects.find_by_name(&shop.name).await.unwrap(),
+        Some(shop.clone())
+    );
+    let names: Vec<_> = r
+        .projects
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    assert_eq!(
+        names,
+        ["blog", "shop"].map(|n| ProjectName::new(n).unwrap())
+    );
+
+    shop.internal_network = false;
+    r.projects.update(&shop).await.unwrap();
+    assert!(
+        !r.projects
+            .get(shop.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .internal_network
+    );
+
+    r.projects.delete(shop.id).await.unwrap();
+    assert_eq!(r.projects.get(shop.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn duplicate_project_names_conflict() {
+    let r = repos().await;
+    r.projects.insert(&project("shop")).await.unwrap();
+    let err = r.projects.insert(&project("shop")).await.unwrap_err();
+    assert!(matches!(err, RepositoryError::Conflict(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn updating_a_missing_record_is_not_found() {
+    let r = repos().await;
+    let shop = project("shop");
+    let err = r.projects.update(&shop).await.unwrap_err();
+    assert!(matches!(
+        err,
+        RepositoryError::NotFound {
+            entity: "project",
+            ..
+        }
+    ));
+    let err = r.services.update(&service(&shop, "api")).await.unwrap_err();
+    assert!(matches!(
+        err,
+        RepositoryError::NotFound {
+            entity: "service",
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn services_round_trip_with_every_field() {
+    let r = repos().await;
+    let shop = project("shop");
+    r.projects.insert(&shop).await.unwrap();
+
+    let api = full_service(&shop);
+    let db = service(&shop, "db");
+    r.services.insert(&api).await.unwrap();
+    r.services.insert(&db).await.unwrap();
+
+    assert_eq!(r.services.get(api.id).await.unwrap(), Some(api.clone()));
+    assert_eq!(r.services.get(db.id).await.unwrap(), Some(db.clone()));
+    assert_eq!(
+        r.services.find_by_name(shop.id, &api.name).await.unwrap(),
+        Some(api.clone())
+    );
+    let listed = r.services.list_by_project(shop.id).await.unwrap();
+    assert_eq!(listed, vec![api, db]);
+}
+
+#[tokio::test]
+async fn service_updates_replace_the_probe() {
+    let r = repos().await;
+    let shop = project("shop");
+    r.projects.insert(&shop).await.unwrap();
+    let mut api = full_service(&shop);
+    r.services.insert(&api).await.unwrap();
+
+    api.image = ImageRef::new("traefik/whoami:v1.11").unwrap();
+    api.probe = Some(ProbeSpec {
+        kind: ProbeKind::Tcp,
+        ..ProbeSpec::tcp()
+    });
+    api.updated_at = Timestamp::from_millis(9_000);
+    r.services.update(&api).await.unwrap();
+    assert_eq!(r.services.get(api.id).await.unwrap(), Some(api.clone()));
+
+    api.probe = None;
+    r.services.update(&api).await.unwrap();
+    assert_eq!(r.services.get(api.id).await.unwrap().unwrap().probe, None);
+}
+
+#[tokio::test]
+async fn service_names_are_unique_per_project_only() {
+    let r = repos().await;
+    let (shop, blog) = (project("shop"), project("blog"));
+    r.projects.insert(&shop).await.unwrap();
+    r.projects.insert(&blog).await.unwrap();
+
+    r.services.insert(&service(&shop, "api")).await.unwrap();
+    r.services.insert(&service(&blog, "api")).await.unwrap();
+    let err = r.services.insert(&service(&shop, "api")).await.unwrap_err();
+    assert!(matches!(err, RepositoryError::Conflict(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn services_require_an_existing_project() {
+    let r = repos().await;
+    let err = r
+        .services
+        .insert(&service(&project("ghost"), "api"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RepositoryError::Conflict(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn domains_round_trip_and_are_globally_unique() {
+    let r = repos().await;
+    let shop = project("shop");
+    r.projects.insert(&shop).await.unwrap();
+    let api = full_service(&shop);
+    let web = service(&shop, "web");
+    r.services.insert(&api).await.unwrap();
+    r.services.insert(&web).await.unwrap();
+
+    let www = domain(&api, "www.shop.example");
+    let apex = domain(&api, "shop.example");
+    r.domains.insert(&www).await.unwrap();
+    r.domains.insert(&apex).await.unwrap();
+
+    assert_eq!(
+        r.domains.list_by_service(api.id).await.unwrap(),
+        vec![apex.clone(), www.clone()]
+    );
+    assert_eq!(
+        r.domains.find_by_hostname(&www.hostname).await.unwrap(),
+        Some(www.clone())
+    );
+
+    let err = r
+        .domains
+        .insert(&domain(&web, "shop.example"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RepositoryError::Conflict(_)), "{err:?}");
+
+    r.domains.delete(www.id).await.unwrap();
+    assert_eq!(r.domains.list_by_service(api.id).await.unwrap(), vec![apex]);
+}
+
+#[tokio::test]
+async fn deleting_a_project_cascades_to_services_and_domains() {
+    let r = repos().await;
+    let shop = project("shop");
+    r.projects.insert(&shop).await.unwrap();
+    let api = full_service(&shop);
+    r.services.insert(&api).await.unwrap();
+    let d = domain(&api, "shop.example");
+    r.domains.insert(&d).await.unwrap();
+
+    r.projects.delete(shop.id).await.unwrap();
+    assert_eq!(r.services.get(api.id).await.unwrap(), None);
+    assert_eq!(r.domains.find_by_hostname(&d.hostname).await.unwrap(), None);
+}

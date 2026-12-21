@@ -14,11 +14,14 @@ workspace = true
 [features]
 default = ["sqlite"]
 ## SQLite repositories and migrations (sqlx).
-sqlite = ["dep:sqlx"]
+sqlite = ["dep:sqlx", "dep:serde_json"]
 
 [dependencies]
+zefir-domain.workspace = true
+async-trait.workspace = true
 thiserror.workspace = true
 sqlx = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 sqlx.workspace = true

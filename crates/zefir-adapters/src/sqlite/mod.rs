@@ -19,6 +19,10 @@ use sqlx::sqlite::{
 };
 use thiserror::Error;
 
+mod repositories;
+
+pub use repositories::{SqliteDomainRepository, SqliteProjectRepository, SqliteServiceRepository};
+
 static CONTROL_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/control");
 static AGENT_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/agent");
 
