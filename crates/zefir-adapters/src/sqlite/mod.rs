@@ -3,8 +3,9 @@
 //! Two independent schemas exist, one per role:
 //!
 //! - [`Schema::Control`] (`cp.db`): the Control Plane's intent and history.
-//! - [`Schema::Agent`] (`agent.db`): a node's local copy of desired state, outbox and
-//!   rollups, so the agent keeps working without the Control Plane.
+//! - [`Schema::Agent`] (`agent.db`): a node's local copy of desired state, outbox,
+//!   rollups and Priority Shedding state, so the agent keeps working without the
+//!   Control Plane.
 //!
 //! Every connection enables WAL journaling (file databases), foreign keys,
 //! `synchronous = NORMAL` and a busy timeout.
@@ -25,6 +26,7 @@ mod repositories;
 mod rollups;
 mod rows;
 mod secrets;
+mod shedding;
 
 pub use alerts::{SqliteAlertChannelRepository, SqliteAlertRepository};
 pub use auth::{SqliteApiTokenRepository, SqliteWebhookRepository};
@@ -33,6 +35,7 @@ pub use instances::SqliteInstanceRepository;
 pub use repositories::{SqliteDomainRepository, SqliteProjectRepository, SqliteServiceRepository};
 pub use rollups::SqliteMetricRollupRepository;
 pub use secrets::SqliteSecretRepository;
+pub use shedding::SqliteShedStateRepository;
 /// The connection pool type returned by [`open`] and [`open_in_memory`].
 pub use sqlx::sqlite::SqlitePool;
 
