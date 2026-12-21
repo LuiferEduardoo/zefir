@@ -199,6 +199,10 @@ pub struct Service {
     pub secrets: Vec<SecretRef>,
     /// Optional readiness / health probe.
     pub probe: Option<ProbeSpec>,
+    /// Optional migration command, run to completion in an ephemeral container of
+    /// the new image (same environment and networks) before the candidate starts.
+    /// A non-zero exit aborts the deployment.
+    pub migrate_cmd: Option<Vec<String>>,
     /// Time given to the process between `SIGTERM` and `SIGKILL` on stop.
     pub stop_grace: Duration,
     /// Whether the operator wants the service running.
@@ -237,6 +241,7 @@ impl Service {
             env: EnvVars::new(),
             secrets: Vec::new(),
             probe: None,
+            migrate_cmd: None,
             stop_grace: Self::DEFAULT_STOP_GRACE,
             desired_state: DesiredState::default(),
             shed: false,
@@ -252,9 +257,15 @@ impl Service {
     /// Returns a [`ValidationError`] when:
     /// - the stop grace period exceeds [`Self::MAX_STOP_GRACE`];
     /// - the probe is invalid, or has no port while the service is internal;
-    /// - a secret key is referenced twice, or collides with a plain variable.
+    /// - a secret key is referenced twice, or collides with a plain variable;
+    /// - the migration command is empty or has an empty program name.
     pub fn validate(&self) -> Result<(), ValidationError> {
         let err = |reason: String| Err(ValidationError::new("service", self.name.as_str(), reason));
+        if let Some(cmd) = &self.migrate_cmd
+            && cmd.first().is_none_or(String::is_empty)
+        {
+            return err("the migration command must name a program".into());
+        }
         if self.stop_grace > Self::MAX_STOP_GRACE {
             return err(format!(
                 "stop grace period must be at most {}s",
@@ -377,6 +388,17 @@ mod tests {
         assert!(svc.validate().is_ok());
         svc.probe = Some(ProbeSpec::tcp());
         svc.exposure = Exposure::Public { port: port(80) };
+        assert!(svc.validate().is_ok());
+    }
+
+    #[test]
+    fn migration_commands_must_name_a_program() {
+        let mut svc = service();
+        svc.migrate_cmd = Some(vec![]);
+        assert!(svc.validate().is_err());
+        svc.migrate_cmd = Some(vec![String::new(), "up".into()]);
+        assert!(svc.validate().is_err());
+        svc.migrate_cmd = Some(vec!["./migrate".into(), "up".into()]);
         assert!(svc.validate().is_ok());
     }
 

@@ -34,7 +34,8 @@ pub use proxy::{
     ProxyError, ProxyGateway, ProxyRoute, ReconcileReport, RouteId, RouteTarget, Upstream,
 };
 pub use repository::{
-    DomainRepository, ProjectRepository, RepositoryError, SecretRepository, ServiceRepository,
+    DeploymentRepository, DomainRepository, InstanceRepository, ProjectRepository,
+    ReleaseRepository, RepositoryError, SecretRepository, ServiceRepository,
 };
 pub use runtime::{
     BindMount, ContainerEvent, ContainerEventKind, ContainerId, ContainerInfo, ContainerRuntime,
@@ -52,7 +53,8 @@ pub use {
     probe::MockProber,
     proxy::MockProxyGateway,
     repository::{
-        MockDomainRepository, MockProjectRepository, MockSecretRepository, MockServiceRepository,
+        MockDeploymentRepository, MockDomainRepository, MockInstanceRepository,
+        MockProjectRepository, MockReleaseRepository, MockSecretRepository, MockServiceRepository,
     },
     runtime::MockContainerRuntime,
     secrets::MockSecretCipher,

@@ -7,16 +7,70 @@ use std::str::FromStr;
 use crate::{DeploymentId, ImageRef, ReleaseId, ServiceId, Timestamp, ValidationError};
 
 /// An immutable, deployable version of a service.
+///
+/// A release is recorded when a deployment is queued; it becomes a *deployed*
+/// release (and a rollback target) once a deployment of it cuts traffic over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     /// Identifier.
     pub id: ReleaseId,
     /// The service this release belongs to.
     pub service_id: ServiceId,
-    /// The image to run, ideally pinned by digest.
+    /// The image reference that was requested (tag or digest).
     pub image: ImageRef,
+    /// The registry digest the image resolved to when it was pulled
+    /// (`repository@sha256:…`), if it came from a registry. Rollbacks deploy this
+    /// digest so they get exactly the bytes that ran before.
+    pub digest: Option<ImageRef>,
     /// Creation time.
     pub created_at: Timestamp,
+    /// When a deployment of this release cut traffic over.
+    pub deployed_at: Option<Timestamp>,
+}
+
+impl Release {
+    /// Default number of deployed releases kept per service as rollback targets
+    /// (their images are never pruned).
+    pub const DEFAULT_RETAINED: usize = 5;
+
+    /// A new, not yet deployed release.
+    #[must_use]
+    pub fn new(
+        id: ReleaseId,
+        service_id: ServiceId,
+        image: ImageRef,
+        created_at: Timestamp,
+    ) -> Self {
+        Self {
+            id,
+            service_id,
+            image,
+            digest: None,
+            created_at,
+            deployed_at: None,
+        }
+    }
+
+    /// The most precise reference to run this release: the digest when known,
+    /// otherwise the requested image.
+    #[must_use]
+    pub fn pinned_image(&self) -> &ImageRef {
+        self.digest.as_ref().unwrap_or(&self.image)
+    }
+}
+
+/// A progress record of a deployment, one per state change (plus informational
+/// messages).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeploymentEvent {
+    /// The deployment.
+    pub deployment_id: DeploymentId,
+    /// The state the deployment was in when the event happened.
+    pub status: DeploymentStatus,
+    /// Human-readable details (never secret values).
+    pub message: String,
+    /// When it happened.
+    pub at: Timestamp,
 }
 
 /// The state of a deployment. Transitions are implemented with blue-green deploys
@@ -181,6 +235,22 @@ mod tests {
             assert_eq!(status.as_str().parse::<DeploymentStatus>().unwrap(), status);
         }
         assert!("nope".parse::<DeploymentStatus>().is_err());
+    }
+
+    #[test]
+    fn pinned_image_prefers_the_digest() {
+        let mut release = Release::new(
+            ReleaseId::generate(),
+            ServiceId::generate(),
+            ImageRef::new("ghcr.io/acme/api:1").unwrap(),
+            Timestamp::EPOCH,
+        );
+        assert_eq!(release.pinned_image().as_str(), "ghcr.io/acme/api:1");
+        release.digest = Some(ImageRef::new("ghcr.io/acme/api@sha256:ab").unwrap());
+        assert_eq!(
+            release.pinned_image().as_str(),
+            "ghcr.io/acme/api@sha256:ab"
+        );
     }
 
     #[test]

@@ -5,8 +5,9 @@ use async_trait::async_trait;
 use thiserror::Error;
 
 use crate::{
-    DomainId, EnvKey, Hostname, Project, ProjectId, ProjectName, Secret, SecretScope, Service,
-    ServiceDomain, ServiceId, ServiceName,
+    Deployment, DeploymentEvent, DeploymentId, DomainId, EnvKey, Hostname, ImageRef, Project,
+    ProjectId, ProjectName, Release, ReleaseId, Secret, SecretScope, Service, ServiceDomain,
+    ServiceId, ServiceInstance, ServiceName, Timestamp,
 };
 
 /// A persistence failure.
@@ -109,4 +110,74 @@ pub trait SecretRepository: Send + Sync {
     async fn list(&self, scope: SecretScope) -> Result<Vec<Secret>, RepositoryError>;
     /// Deletes a secret; returns `false` if it did not exist.
     async fn delete(&self, scope: SecretScope, key: &EnvKey) -> Result<bool, RepositoryError>;
+}
+
+/// Stores [`Release`]s.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait ReleaseRepository: Send + Sync {
+    /// Records a new release.
+    async fn insert(&self, release: &Release) -> Result<(), RepositoryError>;
+    /// Loads a release.
+    async fn get(&self, id: ReleaseId) -> Result<Option<Release>, RepositoryError>;
+    /// Records that a release went live, with the digest its image resolved to.
+    async fn mark_deployed(
+        &self,
+        id: ReleaseId,
+        digest: Option<ImageRef>,
+        at: Timestamp,
+    ) -> Result<(), RepositoryError>;
+    /// The last `limit` deployed releases of a service, most recent first.
+    async fn list_deployed(
+        &self,
+        service: ServiceId,
+        limit: usize,
+    ) -> Result<Vec<Release>, RepositoryError>;
+    /// Every image reference (requested and digest) of every release of a service.
+    async fn images_of_service(&self, service: ServiceId)
+    -> Result<Vec<ImageRef>, RepositoryError>;
+    /// The image references (requested and digest) of the last `keep` deployed
+    /// releases of *every* service: images that must never be pruned.
+    async fn retained_images(&self, keep: usize) -> Result<Vec<ImageRef>, RepositoryError>;
+}
+
+/// Stores [`Deployment`]s and their progress events.
+///
+/// Implementations enforce the deploy lock: inserting a deployment while another
+/// one of the same service is active fails with [`RepositoryError::Conflict`].
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait DeploymentRepository: Send + Sync {
+    /// Records a new deployment (taking the service's deploy lock).
+    async fn insert(&self, deployment: &Deployment) -> Result<(), RepositoryError>;
+    /// Persists a deployment's status, finish time and error.
+    async fn update(&self, deployment: &Deployment) -> Result<(), RepositoryError>;
+    /// Loads a deployment.
+    async fn get(&self, id: DeploymentId) -> Result<Option<Deployment>, RepositoryError>;
+    /// The last `limit` deployments of a service, most recent first.
+    async fn list_by_service(
+        &self,
+        service: ServiceId,
+        limit: usize,
+    ) -> Result<Vec<Deployment>, RepositoryError>;
+    /// Every deployment that is not finished, oldest first.
+    async fn list_active(&self) -> Result<Vec<Deployment>, RepositoryError>;
+    /// Appends a progress event.
+    async fn append_event(&self, event: &DeploymentEvent) -> Result<(), RepositoryError>;
+    /// The events of a deployment, in order.
+    async fn events(&self, id: DeploymentId) -> Result<Vec<DeploymentEvent>, RepositoryError>;
+}
+
+/// Stores the live [`ServiceInstance`] of each service on this node (agent side).
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait InstanceRepository: Send + Sync {
+    /// The live instance of a service, if it was ever deployed on this node.
+    async fn get(&self, service: ServiceId) -> Result<Option<ServiceInstance>, RepositoryError>;
+    /// Records the live instance of a service, replacing the previous one.
+    async fn put(&self, instance: &ServiceInstance) -> Result<(), RepositoryError>;
+    /// Forgets a service (after it was removed from this node).
+    async fn delete(&self, service: ServiceId) -> Result<(), RepositoryError>;
+    /// Every live instance.
+    async fn list(&self) -> Result<Vec<ServiceInstance>, RepositoryError>;
 }

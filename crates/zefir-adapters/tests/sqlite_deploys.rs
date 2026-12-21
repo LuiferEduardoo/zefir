@@ -1,0 +1,259 @@
+//! Tests for the release, deployment and live-instance repositories.
+#![cfg(feature = "sqlite")]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use zefir_adapters::sqlite::{
+    self, Schema, SqliteDeploymentRepository, SqliteInstanceRepository, SqliteProjectRepository,
+    SqliteReleaseRepository, SqliteServiceRepository,
+};
+use zefir_domain::ports::{
+    DeploymentRepository, InstanceRepository, ProjectRepository, ReleaseRepository,
+    RepositoryError, ServiceRepository,
+};
+use zefir_domain::{
+    DeployTrigger, Deployment, DeploymentEvent, DeploymentId, DeploymentStatus, ImageRef, Project,
+    ProjectId, ProjectName, Release, ReleaseId, Service, ServiceId, ServiceInstance, ServiceName,
+    Timestamp,
+};
+
+struct Fixture {
+    releases: SqliteReleaseRepository,
+    deployments: SqliteDeploymentRepository,
+    services: Vec<ServiceId>,
+}
+
+async fn fixture() -> Fixture {
+    let pool = sqlite::open_in_memory(Schema::Control).await.unwrap();
+    let project = Project::new(
+        ProjectId::generate(),
+        ProjectName::new("shop").unwrap(),
+        Timestamp::EPOCH,
+    );
+    SqliteProjectRepository::new(pool.clone())
+        .insert(&project)
+        .await
+        .unwrap();
+    let repo = SqliteServiceRepository::new(pool.clone());
+    let mut services = Vec::new();
+    for name in ["api", "web"] {
+        let service = Service::new(
+            ServiceId::generate(),
+            project.id,
+            ServiceName::new(name).unwrap(),
+            ImageRef::new("traefik/whoami").unwrap(),
+            Timestamp::EPOCH,
+        );
+        repo.insert(&service).await.unwrap();
+        services.push(service.id);
+    }
+    Fixture {
+        releases: SqliteReleaseRepository::new(pool.clone()),
+        deployments: SqliteDeploymentRepository::new(pool),
+        services,
+    }
+}
+
+fn release(service: ServiceId, image: &str, at: i64) -> Release {
+    Release::new(
+        ReleaseId::generate(),
+        service,
+        ImageRef::new(image).unwrap(),
+        Timestamp::from_millis(at),
+    )
+}
+
+fn deployment(release: &Release, at: i64) -> Deployment {
+    Deployment {
+        id: DeploymentId::generate(),
+        service_id: release.service_id,
+        release_id: release.id,
+        status: DeploymentStatus::Queued,
+        trigger: DeployTrigger::Webhook,
+        started_at: Timestamp::from_millis(at),
+        finished_at: None,
+        error: None,
+    }
+}
+
+fn names(images: &[ImageRef]) -> Vec<&str> {
+    images.iter().map(ImageRef::as_str).collect()
+}
+
+#[tokio::test]
+async fn releases_round_trip_and_track_deployment() {
+    let f = fixture().await;
+    let api = f.services[0];
+    let rel = release(api, "ghcr.io/acme/api:1", 1);
+    f.releases.insert(&rel).await.unwrap();
+    assert_eq!(f.releases.get(rel.id).await.unwrap().unwrap(), rel);
+    assert_eq!(f.releases.list_deployed(api, 5).await.unwrap(), []);
+
+    let digest = ImageRef::new("ghcr.io/acme/api@sha256:aa").unwrap();
+    f.releases
+        .mark_deployed(rel.id, Some(digest.clone()), Timestamp::from_millis(2))
+        .await
+        .unwrap();
+    let stored = f.releases.get(rel.id).await.unwrap().unwrap();
+    assert_eq!(stored.digest, Some(digest));
+    assert_eq!(stored.deployed_at, Some(Timestamp::from_millis(2)));
+    assert_eq!(f.releases.list_deployed(api, 5).await.unwrap(), [stored]);
+
+    let err = f
+        .releases
+        .mark_deployed(ReleaseId::generate(), None, Timestamp::EPOCH)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RepositoryError::NotFound { .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn retention_keeps_the_last_deployed_releases_of_every_service() {
+    let f = fixture().await;
+    let (api, web) = (f.services[0], f.services[1]);
+    for version in 1..=4 {
+        let rel = release(api, &format!("acme/api:{version}"), version);
+        f.releases.insert(&rel).await.unwrap();
+        f.releases
+            .mark_deployed(rel.id, None, Timestamp::from_millis(version * 10))
+            .await
+            .unwrap();
+    }
+    // Queued but never deployed: not a rollback target, not retained.
+    f.releases
+        .insert(&release(api, "acme/api:5", 50))
+        .await
+        .unwrap();
+    let web_release = release(web, "acme/web:1", 1);
+    f.releases.insert(&web_release).await.unwrap();
+    f.releases
+        .mark_deployed(
+            web_release.id,
+            Some(ImageRef::new("acme/web@sha256:bb").unwrap()),
+            Timestamp::from_millis(5),
+        )
+        .await
+        .unwrap();
+
+    let deployed = f.releases.list_deployed(api, 2).await.unwrap();
+    assert_eq!(
+        deployed
+            .iter()
+            .map(|r| r.image.as_str())
+            .collect::<Vec<_>>(),
+        ["acme/api:4", "acme/api:3"]
+    );
+    assert_eq!(
+        names(&f.releases.retained_images(2).await.unwrap()),
+        [
+            "acme/api:3",
+            "acme/api:4",
+            "acme/web:1",
+            "acme/web@sha256:bb"
+        ]
+    );
+    assert_eq!(
+        names(&f.releases.images_of_service(api).await.unwrap()),
+        [
+            "acme/api:1",
+            "acme/api:2",
+            "acme/api:3",
+            "acme/api:4",
+            "acme/api:5"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn one_active_deployment_per_service() {
+    let f = fixture().await;
+    let (api, web) = (f.services[0], f.services[1]);
+    let rel = release(api, "acme/api:1", 1);
+    f.releases.insert(&rel).await.unwrap();
+    let mut first = deployment(&rel, 1);
+    f.deployments.insert(&first).await.unwrap();
+
+    let err = f
+        .deployments
+        .insert(&deployment(&rel, 2))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RepositoryError::Conflict(_)), "{err:?}");
+
+    // Other services are not locked.
+    let web_rel = release(web, "acme/web:1", 1);
+    f.releases.insert(&web_rel).await.unwrap();
+    f.deployments
+        .insert(&deployment(&web_rel, 3))
+        .await
+        .unwrap();
+    assert_eq!(f.deployments.list_active().await.unwrap().len(), 2);
+
+    // Finishing releases the lock.
+    for status in [DeploymentStatus::RollingBack, DeploymentStatus::Failed] {
+        first
+            .transition(status, Timestamp::from_millis(4), Some("boom".into()))
+            .unwrap();
+    }
+    f.deployments.update(&first).await.unwrap();
+    assert_eq!(f.deployments.get(first.id).await.unwrap().unwrap(), first);
+    f.deployments.insert(&deployment(&rel, 5)).await.unwrap();
+
+    let history = f.deployments.list_by_service(api, 10).await.unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1], first, "most recent first");
+}
+
+#[tokio::test]
+async fn events_are_kept_in_order() {
+    let f = fixture().await;
+    let rel = release(f.services[0], "acme/api:1", 1);
+    f.releases.insert(&rel).await.unwrap();
+    let deploy = deployment(&rel, 1);
+    f.deployments.insert(&deploy).await.unwrap();
+    let statuses = [
+        DeploymentStatus::Queued,
+        DeploymentStatus::Pulling,
+        DeploymentStatus::StartingCandidate,
+    ];
+    for (i, status) in statuses.into_iter().enumerate() {
+        f.deployments
+            .append_event(&DeploymentEvent {
+                deployment_id: deploy.id,
+                status,
+                message: format!("step {i}"),
+                at: Timestamp::from_millis(10),
+            })
+            .await
+            .unwrap();
+    }
+    let events = f.deployments.events(deploy.id).await.unwrap();
+    assert_eq!(
+        events.iter().map(|e| e.status).collect::<Vec<_>>(),
+        statuses
+    );
+    assert_eq!(events[2].message, "step 2");
+}
+
+#[tokio::test]
+async fn instances_are_replaced_per_service() {
+    let pool = sqlite::open_in_memory(Schema::Agent).await.unwrap();
+    let repo = SqliteInstanceRepository::new(pool);
+    let service = ServiceId::generate();
+    let instance = |container: &str, at| ServiceInstance {
+        service_id: service,
+        container: container.to_owned(),
+        release_id: ReleaseId::generate(),
+        image: ImageRef::new("acme/api:1").unwrap(),
+        updated_at: Timestamp::from_millis(at),
+    };
+    assert_eq!(repo.get(service).await.unwrap(), None);
+    repo.put(&instance("zefir-shop--api-aaaa", 1))
+        .await
+        .unwrap();
+    let second = instance("zefir-shop--api-bbbb", 2);
+    repo.put(&second).await.unwrap();
+    assert_eq!(repo.get(service).await.unwrap(), Some(second.clone()));
+    assert_eq!(repo.list().await.unwrap(), [second]);
+    repo.delete(service).await.unwrap();
+    assert_eq!(repo.list().await.unwrap(), []);
+}

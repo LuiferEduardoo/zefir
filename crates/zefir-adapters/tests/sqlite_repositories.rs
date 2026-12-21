@@ -66,6 +66,7 @@ fn full_service(project: &Project) -> Service {
         healthy_threshold: NonZeroU32::new(2).unwrap(),
         ..ProbeSpec::http("/healthz").unwrap()
     });
+    svc.migrate_cmd = Some(vec!["./migrate".into(), "up".into()]);
     svc.stop_grace = Duration::from_millis(12_500);
     svc.desired_state = DesiredState::Stopped;
     svc.shed = true;
