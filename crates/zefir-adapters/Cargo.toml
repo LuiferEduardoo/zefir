@@ -12,11 +12,16 @@ authors.workspace = true
 workspace = true
 
 [features]
-default = ["docker", "sqlite"]
+default = ["caddy", "docker", "sqlite"]
+## Caddy Admin API proxy gateway (reqwest).
+caddy = ["dep:reqwest", "dep:serde_json"]
 ## Docker container runtime (bollard).
 docker = ["dep:bollard", "dep:futures-util"]
 ## SQLite repositories and migrations (sqlx).
 sqlite = ["dep:sqlx", "dep:serde_json"]
+## Helpers for Docker-backed integration tests (test scopes, a Caddy harness and an
+## HTTPS client). Never enable this in production builds.
+test-support = ["caddy", "docker", "reqwest/rustls", "dep:tokio"]
 
 [dependencies]
 zefir-domain.workspace = true
@@ -24,10 +29,16 @@ async-trait.workspace = true
 thiserror.workspace = true
 bollard = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
+reqwest.workspace = true
+serde_json.workspace = true
+# Enables `test-support` for this crate's own integration tests.
+zefir-adapters = { path = ".", features = ["test-support"] }
 sqlx.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

@@ -7,7 +7,11 @@
 //! no business rules. Each adapter lives behind a cargo feature of the same name so
 //! that binaries only compile what they use.
 
+#[cfg(feature = "caddy")]
+pub mod caddy;
 #[cfg(feature = "docker")]
 pub mod docker;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
+#[cfg(feature = "test-support")]
+pub mod test_support;

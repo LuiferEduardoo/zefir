@@ -4,8 +4,6 @@
 #![cfg(feature = "docker")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod common;
-
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -13,8 +11,8 @@ use bollard::models::{ContainerConfig, ContainerCreateBody, NetworkCreateRequest
 use bollard::query_parameters::{
     CommitContainerOptions, CreateContainerOptions, InspectNetworkOptions,
 };
-use common::{TestScope, WHOAMI};
 use futures_util::{StreamExt, TryStreamExt};
+use zefir_adapters::test_support::{self as common, TestScope, WHOAMI};
 use zefir_domain::naming::labels;
 use zefir_domain::ports::{
     ContainerEventKind, ContainerRuntime, ContainerSpec, ContainerState, ImagePruneFilter, Labels,

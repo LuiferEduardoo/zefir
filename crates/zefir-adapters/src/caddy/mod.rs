@@ -1,0 +1,306 @@
+//! [`ProxyGateway`] implemented against the [Caddy Admin API](https://caddyserver.com/docs/api).
+//!
+//! Zefir owns one HTTP server in Caddy's JSON config (`apps.http.servers.zefir` by
+//! default). Every service route carries an `@id` (`zefir-svc-<project>--<service>`),
+//! which gives it a stable Admin API path: `/id/<route-id>`. Its first handler is
+//! either a `reverse_proxy` or the 503 maintenance `static_response`.
+//!
+//! | Operation | Admin API calls |
+//! |---|---|
+//! | bootstrap | `GET /config/` then `POST /load` (routes preserved) |
+//! | upsert | `GET /id/<id>`; then `PATCH /id/<id>` (replace) or insert into `…/routes` |
+//! | remove | `DELETE /id/<id>` |
+//! | switch upstreams | `GET /id/<id>/handle/0`, then `PATCH /id/<id>/handle/0/upstreams` |
+//! | list | `GET /config/apps/http/servers/<server>/routes` |
+//!
+//! A `PATCH` on the `upstreams` array is a single atomic config change: Caddy builds
+//! the new config, swaps it in, and lets in-flight requests finish on the old
+//! upstreams.
+
+mod config;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use reqwest::{Client, Method, StatusCode};
+use serde_json::Value;
+use zefir_domain::ports::{ProxyError, ProxyGateway, ProxyRoute, RouteId, Upstream};
+
+pub use self::config::{ServerSettings, TlsIssuer};
+
+/// Where the Caddy Admin API listens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdminEndpoint {
+    /// A TCP address, for example `http://127.0.0.1:2019`.
+    Http(String),
+    /// A Unix domain socket (recommended in production: not reachable from containers).
+    Unix(PathBuf),
+}
+
+/// Configuration of a [`CaddyGateway`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaddyConfig {
+    /// How to reach the Admin API.
+    pub admin: AdminEndpoint,
+    /// The server and TLS settings to bootstrap.
+    pub server: ServerSettings,
+    /// Only routes whose `@id` starts with this prefix are listed and reconciled
+    /// (see `ResourceNaming::route_prefix`).
+    pub route_prefix: String,
+    /// Timeout of each Admin API request.
+    pub request_timeout: Duration,
+}
+
+impl CaddyConfig {
+    /// A configuration with default server settings.
+    #[must_use]
+    pub fn new(admin: AdminEndpoint, route_prefix: impl Into<String>) -> Self {
+        Self {
+            admin,
+            server: ServerSettings::default(),
+            route_prefix: route_prefix.into(),
+            request_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+/// A [`ProxyGateway`] that programs Caddy through its Admin API.
+#[derive(Debug, Clone)]
+pub struct CaddyGateway {
+    client: Client,
+    base_url: String,
+    config: CaddyConfig,
+}
+
+impl CaddyGateway {
+    /// Builds a gateway. No request is sent until the first call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProxyError::Unavailable`] if the HTTP client cannot be built.
+    pub fn new(config: CaddyConfig) -> Result<Self, ProxyError> {
+        let builder = Client::builder().timeout(config.request_timeout);
+        let (builder, base_url) = match &config.admin {
+            AdminEndpoint::Http(url) => (builder, url.trim_end_matches('/').to_owned()),
+            // The host part is ignored when dialing a Unix socket; Caddy accepts any
+            // Host header on socket listeners.
+            AdminEndpoint::Unix(path) => (
+                builder.unix_socket(path.clone()),
+                "http://localhost".to_owned(),
+            ),
+        };
+        let client = builder
+            .build()
+            .map_err(|e| ProxyError::Unavailable(e.to_string()))?;
+        Ok(Self {
+            client,
+            base_url,
+            config,
+        })
+    }
+
+    /// The Admin API path of the managed server.
+    fn server_path(&self) -> String {
+        format!(
+            "/config/apps/http/servers/{}",
+            self.config.server.server_name
+        )
+    }
+
+    /// Sends a request; returns the status and the parsed JSON body (`Null` if empty).
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(StatusCode, Value), ProxyError> {
+        let mut request = self
+            .client
+            .request(method, format!("{}{path}", self.base_url));
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| ProxyError::Unavailable(e.to_string()))?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|e| ProxyError::Unavailable(e.to_string()))?;
+        if !status.is_success() {
+            return Err(ProxyError::Rejected {
+                status: status.as_u16(),
+                message: caddy_error_message(&text),
+            });
+        }
+        let value = if text.trim().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).map_err(|e| ProxyError::Rejected {
+                status: status.as_u16(),
+                message: format!("invalid JSON from Caddy: {e}"),
+            })?
+        };
+        Ok((status, value))
+    }
+
+    /// Like [`Self::request`], but maps "unknown object/path" errors to `None`.
+    async fn get_optional(&self, path: &str) -> Result<Option<Value>, ProxyError> {
+        match self.request(Method::GET, path, None).await {
+            Ok((_, Value::Null)) => Ok(None),
+            Ok((_, value)) => Ok(Some(value)),
+            Err(e) if is_missing(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Extracts `{"error": "..."}` from a Caddy error body.
+fn caddy_error_message(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| body.trim().to_owned())
+}
+
+/// Caddy reports unknown `@id`s with `404`, and unknown config paths with `400`
+/// or `404` depending on the operation.
+fn is_missing(err: &ProxyError) -> bool {
+    match err {
+        ProxyError::Rejected { status: 404, .. } => true,
+        ProxyError::Rejected {
+            status: 400,
+            message,
+        } => {
+            message.contains("unknown object ID")
+                || message.contains("invalid traversal path")
+                || message.contains("does not exist")
+        }
+        _ => false,
+    }
+}
+
+#[async_trait]
+impl ProxyGateway for CaddyGateway {
+    async fn bootstrap(&self) -> Result<(), ProxyError> {
+        let current = self.get_optional("/config/").await?.unwrap_or(Value::Null);
+        let desired = config::base_config(&self.config.server, &current);
+        if current == desired {
+            return Ok(());
+        }
+        self.request(Method::POST, "/load", Some(&desired)).await?;
+        Ok(())
+    }
+
+    async fn upsert_route(&self, route: &ProxyRoute) -> Result<(), ProxyError> {
+        route.validate()?;
+        if !route.id.as_str().starts_with(&self.config.route_prefix) {
+            return Err(ProxyError::Invalid(zefir_domain::ValidationError::new(
+                "route id",
+                route.id.as_str(),
+                format!("must start with `{}`", self.config.route_prefix),
+            )));
+        }
+        let body = config::route(route);
+        let id_path = format!("/id/{}", route.id);
+        if self.get_optional(&id_path).await?.is_some() {
+            self.request(Method::PATCH, &id_path, Some(&body)).await?;
+            return Ok(());
+        }
+        // Specific hostnames go first so they win over wildcard routes, which are
+        // appended at the end.
+        let routes = format!("{}/routes", self.server_path());
+        if route.hosts.iter().any(zefir_domain::Hostname::is_wildcard) {
+            self.request(Method::POST, &routes, Some(&body)).await?;
+        } else {
+            self.request(Method::PUT, &format!("{routes}/0"), Some(&body))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn remove_route(&self, id: &RouteId) -> Result<(), ProxyError> {
+        match self
+            .request(Method::DELETE, &format!("/id/{id}"), None)
+            .await
+        {
+            Err(e) if !is_missing(&e) => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    async fn switch_upstreams(
+        &self,
+        id: &RouteId,
+        upstreams: &[Upstream],
+    ) -> Result<(), ProxyError> {
+        if upstreams.is_empty() {
+            return Err(ProxyError::Invalid(zefir_domain::ValidationError::new(
+                "upstreams",
+                id.as_str(),
+                "at least one upstream is required",
+            )));
+        }
+        let handler_path = format!("/id/{id}/handle/0");
+        let handler = self
+            .get_optional(&handler_path)
+            .await?
+            .ok_or_else(|| ProxyError::RouteNotFound(id.clone()))?;
+        if handler.get("handler").and_then(Value::as_str) != Some("reverse_proxy") {
+            return Err(ProxyError::Rejected {
+                status: 409,
+                message: format!("route `{id}` is not proxying (maintenance mode)"),
+            });
+        }
+        self.request(
+            Method::PATCH,
+            &format!("{handler_path}/upstreams"),
+            Some(&config::upstreams(upstreams)),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn list_route_ids(&self) -> Result<Vec<RouteId>, ProxyError> {
+        let routes = self
+            .get_optional(&format!("{}/routes", self.server_path()))
+            .await?
+            .unwrap_or(Value::Null);
+        let mut ids: Vec<RouteId> = routes
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.get("@id").and_then(Value::as_str))
+            .filter(|id| id.starts_with(&self.config.route_prefix))
+            .filter_map(|id| RouteId::new(id).ok())
+            .collect();
+        ids.sort();
+        Ok(ids)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_missing_objects() {
+        let rejected = |status, message: &str| ProxyError::Rejected {
+            status,
+            message: message.into(),
+        };
+        assert!(is_missing(&rejected(404, "unknown object ID 'x'")));
+        assert!(is_missing(&rejected(400, "unknown object ID 'x'")));
+        assert!(!is_missing(&rejected(400, "json: cannot unmarshal")));
+        assert!(!is_missing(&ProxyError::Unavailable("down".into())));
+    }
+
+    #[test]
+    fn extracts_caddy_error_messages() {
+        assert_eq!(caddy_error_message(r#"{"error":"boom"}"#), "boom");
+        assert_eq!(caddy_error_message(" plain \n"), "plain");
+    }
+}
