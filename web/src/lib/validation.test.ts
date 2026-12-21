@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validatePassword, validateUsername } from './validation.ts';
+import { validateEnvKey, validatePassword, validateSlug, validateUsername } from './validation.ts';
 
 describe('validation', () => {
 	it('checks usernames', () => {
@@ -13,5 +13,28 @@ describe('validation', () => {
 		expect(validatePassword('x'.repeat(12))).toBeNull();
 		expect(validatePassword('x'.repeat(11))).not.toBeNull();
 		expect(validatePassword('x'.repeat(1025))).not.toBeNull();
+	});
+});
+
+describe('validateSlug', () => {
+	it('accepts dns-friendly slugs', () => {
+		expect(validateSlug('shop')).toBeNull();
+		expect(validateSlug('api-2')).toBeNull();
+	});
+
+	it('rejects the rest', () => {
+		for (const bad of ['', 'Shop', '2api', 'api-', 'a--b', 'a_b', 'x'.repeat(21)]) {
+			expect(validateSlug(bad)).not.toBeNull();
+		}
+	});
+});
+
+describe('validateEnvKey', () => {
+	it('follows the server rule', () => {
+		expect(validateEnvKey('DATABASE_URL')).toBeNull();
+		expect(validateEnvKey('_x1')).toBeNull();
+		expect(validateEnvKey('1X')).not.toBeNull();
+		expect(validateEnvKey('A-B')).not.toBeNull();
+		expect(validateEnvKey('A'.repeat(129))).not.toBeNull();
 	});
 });

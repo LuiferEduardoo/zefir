@@ -9,6 +9,8 @@
 	import { live } from '#lib/stores/live.svelte.ts';
 	import { api, loginUrl, session } from '#lib/stores/session.svelte.ts';
 	import { theme } from '#lib/stores/theme.svelte.ts';
+	import { toasts } from '#lib/stores/toasts.svelte.ts';
+	import Toasts from '#lib/components/organisms/Toasts.svelte';
 	import { onMount } from 'svelte';
 
 	let { children } = $props();
@@ -62,4 +64,5 @@
 	>
 		{@render children()}
 	</AppShell>
+	<Toasts items={toasts.items} onDismiss={(id) => toasts.dismiss(id)} />
 {/if}

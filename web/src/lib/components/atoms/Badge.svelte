@@ -1,7 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-
-	export type Tone = 'neutral' | 'success' | 'warning' | 'danger' | 'info' | 'accent';
+	import type { Tone } from './tone.ts';
 
 	interface Props {
 		tone?: Tone;

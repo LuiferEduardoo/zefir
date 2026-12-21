@@ -1,0 +1,99 @@
+import { describe, expect, it } from 'vitest';
+import type { Service } from './api/types.ts';
+import { draftFromService, draftToBody, emptyDraft } from './service-form.ts';
+
+const service: Service = {
+	id: 's1',
+	project_id: 'p1',
+	name: 'api',
+	image: 'ghcr.io/acme/api:1.4.0',
+	tier: 'normal',
+	port: 8080,
+	env: ['RUST_LOG', 'MODE'],
+	secrets: ['DATABASE_URL'],
+	probe: {
+		kind: 'http',
+		path: '/healthz',
+		port: null,
+		interval_ms: 5000,
+		timeout_ms: 2000,
+		healthy_threshold: 3,
+		unhealthy_threshold: 3
+	},
+	stop_grace_secs: 20,
+	migrate_cmd: ['./api', 'migrate'],
+	domains: ['api.example.com'],
+	desired_state: 'running',
+	shed: false,
+	created_at: 0,
+	updated_at: 0
+};
+
+describe('service form', () => {
+	it('round-trips a service, keeping unknown env values with null', () => {
+		const { body, errors } = draftToBody(draftFromService(service), 'update');
+		expect(errors).toEqual({});
+		expect(body).toEqual({
+			name: 'api',
+			image: 'ghcr.io/acme/api:1.4.0',
+			tier: 'normal',
+			port: 8080,
+			env: { RUST_LOG: null, MODE: null },
+			secrets: ['DATABASE_URL'],
+			domains: ['api.example.com'],
+			probe: {
+				kind: 'http',
+				path: '/healthz',
+				interval_ms: 5000,
+				timeout_ms: 2000,
+				healthy_threshold: 3,
+				unhealthy_threshold: 3
+			},
+			stop_grace_secs: 20,
+			migrate_cmd: ['./api', 'migrate']
+		});
+	});
+
+	it('sends typed values, drops removed variables and adds new ones', () => {
+		const draft = draftFromService(service);
+		draft.env = [
+			{ key: 'RUST_LOG', value: 'debug', existing: true },
+			{ key: 'NEW', value: '', existing: false }
+		];
+		expect(draftToBody(draft, 'update').body?.env).toEqual({ RUST_LOG: 'debug', NEW: '' });
+	});
+
+	it('builds an internal service without probe or domains', () => {
+		const draft = { ...emptyDraft(), name: 'db', image: 'postgres:17' };
+		expect(draftToBody(draft, 'create')).toEqual({
+			body: { name: 'db', image: 'postgres:17', tier: 'normal', env: {}, secrets: [], domains: [], stop_grace_secs: 20 },
+			errors: {}
+		});
+	});
+
+	it('reports invalid fields', () => {
+		const draft = {
+			...emptyDraft(),
+			name: 'Bad Name',
+			port: '70000',
+			domains: ['x.example.com'],
+			env: [
+				{ key: '1BAD', value: 'x', existing: false },
+				{ key: 'OK', value: 'a', existing: false },
+				{ key: 'OK', value: 'b', existing: false }
+			],
+			stopGraceSecs: '-1'
+		};
+		const { body, errors } = draftToBody(draft, 'create');
+		expect(body).toBeNull();
+		expect(Object.keys(errors).sort()).toEqual(['env.0', 'env.2', 'image', 'name', 'port', 'stopGraceSecs']);
+	});
+
+	it('requires a port for domains and internal probes', () => {
+		const draft = { ...emptyDraft(), name: 'w', image: 'w:1', domains: ['w.example.com'], probeEnabled: true };
+		draft.probe = { ...draft.probe, kind: 'tcp' };
+		const { errors } = draftToBody(draft, 'create');
+		expect(errors.domains).toBeDefined();
+		expect(errors['probe.port']).toBeDefined();
+	});
+});

@@ -1,5 +1,6 @@
 <script lang="ts">
-	import type { Alert, NodeInfo, ServiceHealth } from '#lib/api/types.ts';
+	import type { Alert, Deployment, NodeInfo, ServiceHealth } from '#lib/api/types.ts';
+	import DeploymentTable from '#lib/components/organisms/DeploymentTable.svelte';
 	import PageHeader from '#lib/components/molecules/PageHeader.svelte';
 	import Section from '#lib/components/molecules/Section.svelte';
 	import AsyncState from '#lib/components/molecules/AsyncState.svelte';
@@ -17,6 +18,8 @@
 	let nodes = $state<NodeInfo[]>([]);
 	let health = $state<ServiceHealth[]>([]);
 	let alerts = $state<Alert[]>([]);
+	let deployments = $state<Deployment[]>([]);
+	let deploymentsError = $state<unknown>(null);
 	let loading = $state(true);
 	let monitoringError = $state<unknown>(null);
 
@@ -39,8 +42,18 @@
 		}
 	}
 
+	async function loadDeployments() {
+		try {
+			deployments = await api.deployments.list(5);
+			deploymentsError = null;
+		} catch (e) {
+			deploymentsError = e;
+		}
+	}
+
 	onMount(() => {
 		void load();
+		void loadDeployments();
 		return live.subscribe((event) => {
 			if (event.type === 'health_changed' || event.type === 'crash_loop' || event.type === 'crash_loop_recovered')
 				void loadHealth().catch(() => {});
@@ -71,6 +84,13 @@
 		<HealthTable {health} />
 	</Section>
 </AsyncState>
+
+<Section title="Recent deployments">
+	{#snippet actions()}<a class="small" href="/deployments">All deployments</a>{/snippet}
+	<AsyncState loading={false} error={deploymentsError}>
+		<DeploymentTable {deployments} showService />
+	</AsyncState>
+</Section>
 
 <Section title="Live activity">
 	<ActivityFeed items={activity.items} />

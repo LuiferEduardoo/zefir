@@ -5,7 +5,11 @@ export interface NavItem {
 	label: string;
 }
 
-export const NAV: readonly NavItem[] = [{ href: '/', label: 'Overview' }];
+export const NAV: readonly NavItem[] = [
+	{ href: '/', label: 'Overview' },
+	{ href: '/projects', label: 'Projects' },
+	{ href: '/deployments', label: 'Deployments' }
+];
 
 /** Whether `href` is the current section for `pathname`. */
 export function isActive(href: string, pathname: string): boolean {

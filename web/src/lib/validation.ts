@@ -20,3 +20,24 @@ export function validatePassword(value: string): string | null {
 	if (value.length > PASSWORD_MAX) return `Use at most ${PASSWORD_MAX} characters.`;
 	return null;
 }
+
+const SLUG = /^[a-z](?:[a-z0-9]|-(?!-))*$/;
+
+/** Project and service names: 1-20 lowercase letters, digits and single dashes. */
+export function validateSlug(value: string): string | null {
+	const v = value.trim();
+	if (!v) return 'The name is required.';
+	if (v.length > 20) return 'Use at most 20 characters.';
+	if (!SLUG.test(v) || v.endsWith('-'))
+		return "Use lowercase letters, digits and single '-', starting with a letter and not ending with '-'.";
+	return null;
+}
+
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+
+/** Environment variable and secret keys: `[A-Za-z_][A-Za-z0-9_]*`, at most 128 characters. */
+export function validateEnvKey(value: string): string | null {
+	if (!value) return 'The name is required.';
+	if (!ENV_KEY.test(value)) return 'Use letters, digits and _, not starting with a digit (at most 128).';
+	return null;
+}
