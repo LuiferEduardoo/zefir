@@ -158,19 +158,36 @@ The Caddy Admin API can reconfigure all routing, so it must never be reachable b
 services:
 
 - Never publish it on a public interface.
-- **Recommended:** a Unix socket shared only between Caddy and the agent
-  (`admin.listen = "unix//run/zefir/caddy-admin.sock"`,
-  `AdminEndpoint::Unix(path)`).
-- A TCP admin listener inside a Caddy container on `zefir-edge` is reachable by every
-  public service container on that network. The integration tests use that setup
-  for convenience only.
+- **Default and required in production:** a Unix socket in a host directory
+  (for example `/run/zefir/caddy/`) bind-mounted into the Caddy container, and no
+  TCP admin listener at all:
+
+  ```bash
+  docker run -d --name zefir-caddy --network zefir-edge \
+    -p 80:80 -p 443:443 -p 443:443/udp \
+    -v /run/zefir/caddy:/run/zefir \
+    -v zefir-caddy-data:/data \
+    -e 'CADDY_ADMIN=unix//run/zefir/caddy-admin.sock|0660' \
+    caddy:2 caddy run
+  ```
+
+  The Control Plane (`--with-agent`) then uses
+  `caddy.admin_socket = "/run/zefir/caddy/caddy-admin.sock"`
+  (`AdminEndpoint::Unix`). The `|0660` suffix sets the socket's file mode; keep
+  the directory readable only by root and the user running Zefir. The integration
+  test `admin_api_over_a_unix_socket` exercises exactly this setup.
+- A TCP admin listener inside a Caddy container on `zefir-edge` (`0.0.0.0:2019`)
+  is reachable by every public service container on that network. Only the
+  integration tests use it, for convenience; `zefir-control` refuses a TCP admin
+  endpoint that is not a loopback address.
 
 The Docker socket is likewise only ever accessed by the agent.
 
-## Known limitations (M1)
+## Known limitations
 
-- Packaging Caddy itself (the `zefir-caddy` container, its volumes and the admin
-  socket) is part of the installer, not yet implemented.
-- `create_service` recreates an existing container (brief downtime); zero-downtime
-  replacement arrives with blue-green deploys (M2).
+- An installer that sets up the `zefir-caddy` container and its socket directory is
+  not implemented yet; the command above is the manual equivalent.
+- Siblings reach a service by its project-network alias (its service name). During
+  a deployment the live container and the candidate both carry the alias, so
+  siblings may already reach the candidate while it is being probed.
 - Routes serve every path of a hostname; path-based routing is not supported.

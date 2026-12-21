@@ -186,3 +186,107 @@ async fn routes_tls_and_atomic_upstream_switching() {
         })
         .await;
 }
+
+/// The production setup: the Admin API listens only on a Unix socket in a host
+/// directory mounted into the Caddy container. Nothing on `zefir-edge` can reach it,
+/// and no admin port is published.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn admin_api_over_a_unix_socket() {
+    TestScope::new()
+        .run(async |scope| {
+            scope
+                .ensure_image(zefir_adapters::test_support::CADDY)
+                .await;
+            scope.ensure_image(WHOAMI).await;
+            let edge = scope.naming.edge_network();
+            scope
+                .runtime
+                .ensure_network(&NetworkSpec {
+                    name: edge.clone(),
+                    internal: false,
+                    labels: Labels::new(),
+                })
+                .await
+                .unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let listen = "unix//run/zefir/caddy-admin.sock|0666";
+            let mut env = EnvVars::new();
+            env.insert(EnvKey::new("CADDY_ADMIN").unwrap(), listen);
+            let name = scope.name("caddy-unix");
+            scope
+                .runtime
+                .create_container(&ContainerSpec {
+                    name: name.clone(),
+                    image: ImageRef::new(zefir_adapters::test_support::CADDY).unwrap(),
+                    cmd: Some(vec!["caddy".into(), "run".into()]),
+                    env,
+                    labels: Labels::new(),
+                    networks: vec![NetworkAttachment {
+                        network: edge.clone(),
+                        aliases: vec![],
+                    }],
+                    published_ports: vec![],
+                    mounts: vec![zefir_domain::ports::BindMount {
+                        source: dir.path().to_owned(),
+                        target: "/run/zefir".into(),
+                        read_only: false,
+                    }],
+                    restart_policy: RestartPolicy::No,
+                    stop_grace: Duration::from_secs(1),
+                    memory_limit_bytes: None,
+                })
+                .await
+                .unwrap();
+            scope.runtime.start_container(&name).await.unwrap();
+
+            let socket = dir.path().join("caddy-admin.sock");
+            let mut config = zefir_adapters::caddy::CaddyConfig::new(
+                zefir_adapters::caddy::AdminEndpoint::Unix(socket.clone()),
+                scope.naming.route_prefix(),
+            );
+            config.server.tls = zefir_adapters::caddy::TlsIssuer::Internal;
+            config.server.admin_listen = Some(listen.to_owned());
+            let gateway = CaddyGateway::new(config).unwrap();
+
+            let mut ready = false;
+            for _ in 0..100 {
+                if socket.exists() && gateway.bootstrap().await.is_ok() {
+                    ready = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(ready, "admin socket never answered");
+
+            let upstream = start_whoami(scope, &edge, "unix").await;
+            let id = RouteId::new(format!("{}unix", scope.naming.route_prefix())).unwrap();
+            gateway
+                .upsert_route(&ProxyRoute {
+                    id: id.clone(),
+                    hosts: vec![Hostname::new(HOST).unwrap()],
+                    target: RouteTarget::Upstreams(vec![upstream.clone()]),
+                })
+                .await
+                .unwrap();
+            gateway.switch_upstreams(&id, &[upstream]).await.unwrap();
+            assert_eq!(gateway.list_route_ids().await.unwrap(), vec![id]);
+
+            // No TCP admin listener exists inside the container.
+            let raw = scope
+                .docker
+                .inspect_container(
+                    &name,
+                    None::<bollard::query_parameters::InspectContainerOptions>,
+                )
+                .await
+                .unwrap();
+            let published = raw
+                .host_config
+                .and_then(|h| h.port_bindings)
+                .unwrap_or_default();
+            assert!(published.is_empty(), "{published:?}");
+            scope.runtime.remove_container(&name, true).await.unwrap();
+        })
+        .await;
+}
