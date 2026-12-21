@@ -153,3 +153,15 @@ describe('createClient', () => {
 		expect(error).toBeInstanceOf(DOMException);
 	});
 });
+
+describe('endpoints', () => {
+	it('sends an explicit JSON body for a default rollback', async () => {
+		const { makeApi } = await import('./endpoints.ts');
+		const { fetch, calls } = fakeFetch(() => json(202, { deployment_id: 'd', status: 'queued', url: '/x' }));
+		const api = makeApi(createClient({ fetch }));
+		await api.deployments.rollback('shop', 'api');
+		await api.deployments.rollback('shop', 'api', 'r1');
+		expect(calls.map((c) => c.init.body)).toEqual(['{}', '{"release_id":"r1"}']);
+		expect(calls[0].url).toBe('/api/v1/projects/shop/services/api/rollback');
+	});
+});

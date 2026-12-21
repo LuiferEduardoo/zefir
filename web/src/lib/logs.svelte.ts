@@ -28,7 +28,8 @@ export function isTruncated(line: string): boolean {
 /** A user-facing explanation of a failed log request. */
 export function logErrorMessage(error: unknown): string {
 	if (error instanceof ApiError) {
-		if (error.status === 503)
+		// 503 is also "no agent attached": only the stream limit gets the advice.
+		if (error.status === 503 && /too many log streams/i.test(error.message))
 			return 'Too many log streams are open on the server (at most 32). Close another log view and retry.';
 		if (error.status === 409) return 'This service has never been deployed: there is no container to read logs from.';
 		if (error.status === 404) return 'Unknown service.';

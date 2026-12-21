@@ -46,14 +46,14 @@ describe('LogSession', () => {
 
 	it('explains failures and reports 401', async () => {
 		const onUnauthorized = vi.fn();
-		const failing = (status: number) =>
+		const failing = (status: number, message = 'x') =>
 			new LogSession({
 				onUnauthorized,
 				stream: async () => {
-					throw new ApiError(status, 'x');
+					throw new ApiError(status, message);
 				}
 			});
-		const limited = failing(503);
+		const limited = failing(503, 'too many log streams are open (at most 32), retry later');
 		await limited.start('/logs');
 		expect(limited.status).toBe('failed');
 		expect(limited.error).toMatch(/at most 32/);
@@ -89,5 +89,6 @@ describe('log helpers', () => {
 	it('explains common statuses', () => {
 		expect(logErrorMessage(new ApiError(409, 'conflict'))).toMatch(/never been deployed/);
 		expect(logErrorMessage(new ApiError(500, 'boom'))).toBe('boom');
+		expect(logErrorMessage(new ApiError(503, 'no agent is attached'))).toBe('no agent is attached');
 	});
 });

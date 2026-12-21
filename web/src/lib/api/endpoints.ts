@@ -125,10 +125,8 @@ export function makeApi(client: ApiClient) {
 			releases: (project: string, service: string) =>
 				get<Release[]>(`${servicePath(project, service)}/releases`),
 			rollback: (project: string, service: string, releaseId?: string) =>
-				post<DeploymentAccepted>(
-					`${servicePath(project, service)}/rollback`,
-					releaseId ? { release_id: releaseId } : undefined
-				)
+				// Always a JSON body: the server rejects an empty body sent as JSON.
+				post<DeploymentAccepted>(`${servicePath(project, service)}/rollback`, releaseId ? { release_id: releaseId } : {})
 		},
 		monitoring: {
 			hostMetrics: (query: MetricsQuery = {}) => get<MetricSeries>('/metrics/host', { ...query }),
