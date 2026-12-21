@@ -1,0 +1,20 @@
+/target
+**/*.rs.bk
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Dashboard
+/web/node_modules
+/web/.svelte-kit
+/web/build
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
