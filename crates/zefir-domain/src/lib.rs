@@ -16,6 +16,7 @@ mod hostname;
 mod id;
 mod image;
 mod name;
+pub mod naming;
 mod node;
 mod probe;
 mod project;
@@ -23,6 +24,8 @@ mod release;
 mod secret;
 mod service;
 mod time;
+
+pub mod ports;
 
 pub use error::ValidationError;
 pub use hostname::Hostname;

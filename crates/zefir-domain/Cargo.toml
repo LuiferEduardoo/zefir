@@ -11,6 +11,13 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[features]
+## Generates `mockall` mocks (`MockContainerRuntime`, ...) for every port.
+mocks = ["dep:mockall"]
+
 [dependencies]
+async-trait.workspace = true
+futures-core.workspace = true
+mockall = { workspace = true, optional = true }
 thiserror.workspace = true
 uuid.workspace = true

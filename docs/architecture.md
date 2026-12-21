@@ -1,0 +1,112 @@
+# Architecture
+
+Zefir is a **hexagonal** (ports and adapters) Cargo workspace. The domain sits in the
+middle and knows nothing about Docker, HTTP or SQL; everything that touches the
+outside world is an adapter plugged into a port.
+
+## Crates and their roles
+
+```mermaid
+flowchart TD
+    cli[zefir-cli<br/>clap client] --> control
+    control[zefir-control<br/>API · webhooks · dashboard] --> agent
+    control --> adapters
+    control --> domain
+    agent[zefir-agent<br/>use cases · reconcilers] --> domain
+    agent --> adapters
+    adapters[zefir-adapters<br/>docker · caddy · sqlite · …] --> domain
+    proto[zefir-proto<br/>Agent ↔ CP protocol] --> domain
+    domain[zefir-domain<br/>entities · policies · ports]
+```
+
+| Crate | Layer | Role |
+|---|---|---|
+| `zefir-domain` | Domain | Entities (`Project`, `Service`, `ServiceDomain`, `Release`, `Deployment`, `Secret`, `Node`), validated value objects (`ServiceName`, `Hostname`, `ImageRef`, …), policies, resource naming, and the **ports**. Pure: no I/O, no async runtime. |
+| `zefir-adapters` | Adapters | Implementations of the ports, each behind a cargo feature: `docker` (bollard), `caddy` (Caddy Admin API via reqwest), `sqlite` (sqlx + migrations). Later: procfs, crypto, notifiers. |
+| `zefir-agent` | Application | Per-node use cases (`ServiceManager`: create/start/stop/restart/remove a service) and, later, reconcilers, deployer, shedder, prober. Library + binary. |
+| `zefir-control` | Application | Control Plane: HTTP API, deploy webhooks, auth, alert routing, embedded dashboard. Library + binary. Placeholder until M2/M5. |
+| `zefir-proto` | Protocol | gRPC `AgentService` for remote agents. Placeholder until M6. |
+| `zefir-cli` | Application | The `zefir` command-line client. Placeholder until M5. |
+
+## The dependency rule
+
+Dependencies point **inward**:
+
+- `zefir-domain` depends on nothing in the workspace (only small, I/O-free crates:
+  `thiserror`, `uuid`, `async-trait`, `futures-core`, and optionally `mockall`).
+- Adapters depend on the domain and translate between domain types and external
+  types. They hold no business rules.
+- Applications depend on the domain and wire adapters into use cases. Use cases hold
+  ports as `Arc<dyn Port>`, never concrete adapters, so they can be unit-tested with
+  mocks.
+- The domain never depends on an adapter or an application. Docker, HTTP and SQL
+  types never appear in a domain signature.
+
+## Ports
+
+All ports live in `zefir_domain::ports`.
+
+| Port | Purpose | Adapter (milestone) |
+|---|---|---|
+| `ContainerRuntime` | Networks, containers, images, logs, stats, events | `adapters::docker::DockerRuntime` (M1) |
+| `ProxyGateway` | Host-based routes, atomic upstream switch, maintenance (503) | `adapters::caddy::CaddyGateway` (M1) |
+| `ProjectRepository`, `ServiceRepository`, `DomainRepository` | Control Plane intent | `adapters::sqlite::Sqlite*Repository` (M1) |
+| `SecretCipher` | Authenticated encryption of secrets at rest | XChaCha20-Poly1305 (M2) |
+| `MetricsSource` | Host CPU / RAM / disk / network | procfs (M3) |
+| `Notifier` | Alert delivery | Telegram, Discord, Slack (M3) |
+| `Clock` | Current time; `ManualClock` for deterministic tests | system clock |
+
+Async ports use `#[async_trait]` instead of native `async fn` in traits, because use
+cases store them as trait objects (`Arc<dyn ContainerRuntime>`) and native async trait
+methods are not object-safe yet. The cost (one boxed future per call) is negligible
+next to the I/O behind each port. Enabling the `zefir-domain/mocks` feature generates
+`mockall` mocks (`MockContainerRuntime`, `MockProxyGateway`, …) for tests.
+
+## Agent vs Control Plane ownership
+
+```
+GitHub Actions ──HMAC webhook──▶ Control Plane (API · dashboard · cp.db)
+                                       ▲  gRPC bidi stream over mTLS (agent dials out, M6)
+                      ┌────────────────┴───────────────┐
+                 Agent (node 1)                    Agent (node N)
+          agent.db · Docker · Caddy Admin API · /proc
+```
+
+- **The Control Plane owns intent and history**: projects, services, domains,
+  secrets, releases, deployments, users, alerts and audit log (`cp.db`).
+- **The Agent owns runtime truth**: what actually runs on its node. It keeps a copy of
+  the desired state it was given (`agent.db`) and keeps proxying, probing and
+  shedding when the Control Plane is unreachable, buffering events in an outbox.
+- Caddy is treated as a **cache** of the agent's desired state: routes are upserted
+  idempotently and can be rebuilt with `ProxyGateway::reconcile`.
+- Until M6 the Control Plane embeds the agent in-process (`zefir-control
+  --with-agent`) behind the same protocol, so multi-server is a deployment change,
+  not a rewrite.
+
+## Persistence
+
+SQLite through `sqlx`, one database per role:
+
+| Database | Migrations | Tables |
+|---|---|---|
+| `cp.db` | `crates/zefir-adapters/migrations/control` | `users`, `api_tokens`, `nodes`, `node_tags`, `projects`, `services`, `service_domains`, `service_probes`, `secrets`, `releases`, `deployments`, `deployment_events`, `shed_rules`, `alert_channels`, `alerts`, `metric_rollups`, `audit_log`, `webhook_nonces`, `enroll_tokens` |
+| `agent.db` | `crates/zefir-adapters/migrations/agent` | `desired_services`, `secrets_cache`, `shed_state`, `applied_commands`, `outbox_events`, `metric_rollups` |
+
+Connections use WAL journaling, `foreign_keys = ON`, `synchronous = NORMAL` and a busy
+timeout. Timestamps are stored as integer Unix milliseconds and identifiers as UUID
+text.
+
+## Resource naming and ownership
+
+Every Docker resource Zefir creates is named by `zefir_domain::naming::ResourceNaming`
+and labeled `dev.zefir.managed=true`. The Docker adapter refuses to stop, remove or
+reconfigure anything without that label, lists and streams events only for labeled
+containers, and prunes images only with a label filter. See
+[`networking.md`](networking.md) for the network layout.
+
+## Error handling
+
+- Libraries use `thiserror` enums per port (`RuntimeError`, `ProxyError`,
+  `RepositoryError`, …) plus `ValidationError` for domain rules.
+- Binaries use `anyhow`.
+- `unwrap()`/`expect()` are denied outside tests by workspace lints.
