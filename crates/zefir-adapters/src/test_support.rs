@@ -320,14 +320,29 @@ impl TestScope {
     }
 }
 
+/// An HTTPS client that sends requests for `host` to `127.0.0.1:<https_port>` (SNI
+/// and `Host` set to `host`), accepting Caddy's internal certificates. It
+/// negotiates HTTP/2 like a browser; with `keep_alive = false` every request opens
+/// a fresh connection.
+pub fn https_client(
+    https_port: u16,
+    host: &str,
+    keep_alive: bool,
+) -> Result<reqwest::Client, reqwest::Error> {
+    let mut builder = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .resolve(host, SocketAddr::from(([127, 0, 0, 1], https_port)))
+        .timeout(Duration::from_secs(5));
+    if !keep_alive {
+        builder = builder.pool_max_idle_per_host(0);
+    }
+    builder.build()
+}
+
 /// Sends `GET https://<host>/` to `127.0.0.1:<https_port>` (SNI and `Host` set to
 /// `host`), accepting Caddy's internal certificates.
 pub async fn https_get(https_port: u16, host: &str) -> Result<(u16, String), reqwest::Error> {
-    let client = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .resolve(host, SocketAddr::from(([127, 0, 0, 1], https_port)))
-        .timeout(Duration::from_secs(5))
-        .build()?;
+    let client = https_client(https_port, host, false)?;
     let response = client
         .get(format!("https://{host}:{https_port}/"))
         .send()

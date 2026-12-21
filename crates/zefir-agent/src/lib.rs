@@ -7,7 +7,23 @@
 //! This crate is the application layer: use cases written against the ports of
 //! `zefir-domain`, wired to concrete adapters by the binary (or by the Control Plane
 //! in all-in-one mode).
+//!
+//! - [`ServiceManager`]: start, stop, restart, remove a service and keep its proxy
+//!   route in sync with its live container.
+//! - [`Deployer`]: zero-downtime blue-green deployments with readiness probes,
+//!   optional migrations, automatic rollback, crash recovery and image pruning.
 
+mod definition;
+pub mod deploy;
+mod error;
 pub mod services;
+mod spec;
 
-pub use services::{AgentError, PullPolicy, ServiceDefinition, ServiceManager};
+#[cfg(test)]
+mod testing;
+
+pub use definition::ServiceDefinition;
+pub use deploy::{DeployOptions, DeployPorts, DeployRequest, Deployer, PullPolicy};
+pub use error::AgentError;
+pub use services::ServiceManager;
+pub use spec::ContainerRole;

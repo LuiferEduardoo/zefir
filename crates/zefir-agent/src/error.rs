@@ -1,0 +1,44 @@
+//! Agent use case errors.
+
+use thiserror::Error;
+use zefir_domain::ports::{CipherError, ProxyError, RepositoryError, RuntimeError};
+use zefir_domain::{EnvKey, InvalidTransition, ValidationError};
+
+/// A use case failure.
+#[derive(Debug, Error)]
+pub enum AgentError {
+    /// The service definition or request is invalid.
+    #[error(transparent)]
+    Invalid(#[from] ValidationError),
+    /// The container runtime failed.
+    #[error(transparent)]
+    Runtime(#[from] RuntimeError),
+    /// The proxy failed.
+    #[error(transparent)]
+    Proxy(#[from] ProxyError),
+    /// Persistence failed.
+    #[error(transparent)]
+    Repository(#[from] RepositoryError),
+    /// A secret could not be decrypted.
+    #[error("secret `{key}`: {source}")]
+    Secret {
+        /// The secret key.
+        key: EnvKey,
+        /// The cipher failure (never carries plaintext).
+        #[source]
+        source: CipherError,
+    },
+    /// A secret value is not valid UTF-8 and cannot be passed as an environment
+    /// variable.
+    #[error("secret `{0}` is not valid UTF-8")]
+    SecretEncoding(EnvKey),
+    /// The service has never been deployed on this node.
+    #[error("service `{0}` has not been deployed yet")]
+    NotDeployed(String),
+    /// A deployment step was attempted out of order.
+    #[error(transparent)]
+    Transition(#[from] InvalidTransition),
+    /// A deployment step failed (migration, readiness...).
+    #[error("{0}")]
+    Step(String),
+}

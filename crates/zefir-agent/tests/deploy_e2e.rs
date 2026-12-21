@@ -1,0 +1,429 @@
+//! End-to-end tests of deployments and service operations against real Docker and
+//! Caddy.
+//!
+//! Run with `cargo test -p zefir-agent -- --ignored`. Every resource is scoped to a
+//! `zefir-test-*` prefix and labeled `dev.zefir.test=true`; images are local tags
+//! under that prefix, so pruning can only ever remove this run's tags.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
+
+use std::num::NonZeroU16;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use zefir_adapters::caddy::CaddyGateway;
+use zefir_adapters::crypto::{MasterKey, XChaChaCipher};
+use zefir_adapters::probe::NetworkProber;
+use zefir_adapters::sqlite::{
+    self, Schema, SqliteDeploymentRepository, SqliteInstanceRepository, SqliteProjectRepository,
+    SqliteReleaseRepository, SqliteServiceRepository,
+};
+use zefir_adapters::test_support::{
+    CADDY, CaddyHarness, TestScope, WHOAMI, https_client, wait_for_https,
+};
+use zefir_agent::{
+    DeployOptions, DeployPorts, DeployRequest, Deployer, PullPolicy, ServiceDefinition,
+    ServiceManager,
+};
+use zefir_domain::ports::{
+    Clock, ContainerRuntime, ContainerState, DeploymentRepository, Labels, NetworkSpec,
+    ProjectRepository, ProxyGateway, ReleaseRepository, ServiceRepository,
+};
+use zefir_domain::{
+    DeployTrigger, Deployment, DeploymentId, DeploymentStatus, DomainId, EnvKey, Exposure,
+    Hostname, ImageRef, ProbeSpec, Project, ProjectId, ProjectName, Release, ReleaseId, Service,
+    ServiceDomain, ServiceId, ServiceName, Timestamp,
+};
+
+const HOST: &str = "shop.zefir.test";
+
+/// The system clock (the domain only ships a manual one).
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Timestamp {
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        Timestamp::from_millis(i64::try_from(millis).unwrap())
+    }
+}
+
+struct Stack {
+    caddy: CaddyHarness,
+    gateway: CaddyGateway,
+    manager: ServiceManager,
+    deployer: Deployer,
+    releases: Arc<SqliteReleaseRepository>,
+    deployments: Arc<SqliteDeploymentRepository>,
+    services: SqliteServiceRepository,
+    project: Project,
+}
+
+async fn stack(scope: &TestScope, readiness_timeout: Duration) -> Stack {
+    let naming = scope.naming.clone();
+    let edge = naming.edge_network();
+    scope
+        .runtime
+        .ensure_network(&NetworkSpec {
+            name: edge.clone(),
+            internal: false,
+            labels: Labels::new(),
+        })
+        .await
+        .unwrap();
+    let caddy = scope.start_caddy(&edge).await;
+    let gateway = CaddyGateway::new(caddy.gateway_config(&naming)).unwrap();
+    gateway.bootstrap().await.unwrap();
+
+    let cp = sqlite::open_in_memory(Schema::Control).await.unwrap();
+    let agent = sqlite::open_in_memory(Schema::Agent).await.unwrap();
+    let releases = Arc::new(SqliteReleaseRepository::new(cp.clone()));
+    let deployments = Arc::new(SqliteDeploymentRepository::new(cp.clone()));
+    let manager = ServiceManager::new(
+        Arc::new(scope.runtime.clone()),
+        Arc::new(gateway.clone()),
+        Arc::new(SqliteInstanceRepository::new(agent)),
+        naming,
+    );
+    let deployer = Deployer::new(
+        manager.clone(),
+        DeployPorts {
+            prober: Arc::new(NetworkProber::new().unwrap()),
+            cipher: Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap())),
+            releases: releases.clone(),
+            deployments: deployments.clone(),
+            clock: Arc::new(SystemClock),
+        },
+        DeployOptions {
+            pull_policy: PullPolicy::IfMissing,
+            readiness_timeout,
+            probe_interval: Duration::from_millis(200),
+            drain_delay: Duration::from_secs(1),
+            retained_releases: 5,
+        },
+    );
+    let project = Project::new(
+        ProjectId::generate(),
+        ProjectName::new("shop").unwrap(),
+        Timestamp::EPOCH,
+    );
+    SqliteProjectRepository::new(cp.clone())
+        .insert(&project)
+        .await
+        .unwrap();
+    Stack {
+        caddy,
+        gateway,
+        manager,
+        deployer,
+        releases,
+        deployments,
+        services: SqliteServiceRepository::new(cp),
+        project,
+    }
+}
+
+impl Stack {
+    async fn service(&self, name: &str, image: &ImageRef, public: bool) -> ServiceDefinition {
+        let mut service = Service::new(
+            ServiceId::generate(),
+            self.project.id,
+            ServiceName::new(name).unwrap(),
+            image.clone(),
+            Timestamp::EPOCH,
+        );
+        service
+            .env
+            .insert(EnvKey::new("WHOAMI_NAME").unwrap(), name);
+        service.stop_grace = Duration::from_secs(2);
+        let mut def = ServiceDefinition::new(self.project.clone(), service);
+        if public {
+            def.service.exposure = Exposure::Public {
+                port: NonZeroU16::new(80).unwrap(),
+            };
+            def.service.probe = Some(ProbeSpec::http("/health").unwrap());
+            def.domains.push(ServiceDomain {
+                id: DomainId::generate(),
+                service_id: def.service.id,
+                hostname: Hostname::new(HOST).unwrap(),
+                created_at: Timestamp::EPOCH,
+            });
+        }
+        self.services.insert(&def.service).await.unwrap();
+        def
+    }
+
+    async fn deploy(&self, def: &ServiceDefinition, image: &ImageRef) -> Deployment {
+        let now = SystemClock.now();
+        let release = Release::new(ReleaseId::generate(), def.service.id, image.clone(), now);
+        self.releases.insert(&release).await.unwrap();
+        let deployment = Deployment {
+            id: DeploymentId::generate(),
+            service_id: def.service.id,
+            release_id: release.id,
+            status: DeploymentStatus::Queued,
+            trigger: DeployTrigger::Manual,
+            started_at: now,
+            finished_at: None,
+            error: None,
+        };
+        self.deployments.insert(&deployment).await.unwrap();
+        self.deployer
+            .run(DeployRequest {
+                deployment,
+                release,
+                definition: def.clone(),
+            })
+            .await
+            .unwrap()
+    }
+}
+
+/// Sends requests from `workers` concurrent HTTP/2 keep-alive clients (like
+/// browsers) until stopped and counts successes and failures (non-2xx or transport
+/// errors).
+///
+/// HTTP/1.1 clients are not used: Caddy (2.11) resets a few in-flight HTTP/1.1
+/// connections on every configuration reload, which no deploy strategy driven by
+/// the Admin API can avoid. See `docs/deployments.md`.
+struct Load {
+    stop: Arc<AtomicBool>,
+    ok: Arc<AtomicU64>,
+    failures: Arc<std::sync::Mutex<Vec<String>>>,
+    hostnames: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Load {
+    fn start(https_port: u16, workers: usize) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let ok = Arc::new(AtomicU64::new(0));
+        let failures = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hostnames = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+        let tasks = (0..workers)
+            .map(|_| {
+                let (stop, ok, failures, hostnames) = (
+                    Arc::clone(&stop),
+                    Arc::clone(&ok),
+                    Arc::clone(&failures),
+                    Arc::clone(&hostnames),
+                );
+                tokio::spawn(async move {
+                    let client = https_client(https_port, HOST, true).unwrap();
+                    let url = format!("https://{HOST}:{https_port}/");
+                    while !stop.load(Ordering::Relaxed) {
+                        match client.get(&url).send().await {
+                            Ok(response) if response.status().is_success() => {
+                                let body = response.text().await.unwrap_or_default();
+                                if let Some(host) =
+                                    body.lines().find_map(|l| l.strip_prefix("Hostname: "))
+                                {
+                                    hostnames.lock().unwrap().insert(host.to_owned());
+                                }
+                                ok.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Ok(response) => failures
+                                .lock()
+                                .unwrap()
+                                .push(format!("status {}", response.status())),
+                            Err(e) => failures.lock().unwrap().push(format!("error {e:?}")),
+                        }
+                    }
+                })
+            })
+            .collect();
+        Self {
+            stop,
+            ok,
+            failures,
+            hostnames,
+            tasks,
+        }
+    }
+
+    async fn finish(self) -> (u64, Vec<String>, usize) {
+        self.stop.store(true, Ordering::Relaxed);
+        for task in self.tasks {
+            task.await.unwrap();
+        }
+        let failures = self.failures.lock().unwrap().clone();
+        let hostnames = self.hostnames.lock().unwrap().len();
+        (self.ok.load(Ordering::Relaxed), failures, hostnames)
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn blue_green_deploys_have_zero_downtime_and_broken_releases_never_go_live() {
+    TestScope::new()
+        .run(async |scope| {
+            let v1 = scope.tag_image(WHOAMI, "app", "v1").await;
+            let v2 = scope.tag_image(WHOAMI, "app", "v2").await;
+            // Caddy's default config answers 404 on /health: never ready.
+            let broken = scope.tag_image(CADDY, "app", "broken").await;
+            let s = stack(scope, Duration::from_secs(8)).await;
+            let api = s.service("api", &v1, true).await;
+
+            let first = s.deploy(&api, &v1).await;
+            assert_eq!(
+                first.status,
+                DeploymentStatus::Succeeded,
+                "{:?}",
+                first.error
+            );
+            let v1_container = s.manager.instance(&api).await.unwrap().unwrap().container;
+            wait_for_https(s.caddy.https_port, HOST, |status, body| {
+                status == 200 && body.contains("Name: api")
+            })
+            .await;
+
+            // v1 → v2 under load: not a single failed request.
+            let load = Load::start(s.caddy.https_port, 8);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let second = s.deploy(&api, &v2).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let (ok, failures, hostnames) = load.finish().await;
+            assert_eq!(
+                second.status,
+                DeploymentStatus::Succeeded,
+                "{:?}",
+                second.error
+            );
+            assert!(
+                failures.is_empty(),
+                "{} failures: {failures:?}",
+                failures.len()
+            );
+            assert!(ok > 50, "only {ok} requests completed");
+            assert_eq!(hostnames, 2, "traffic moved from v1 to v2");
+
+            let v2_instance = s.manager.instance(&api).await.unwrap().unwrap();
+            assert_ne!(v2_instance.container, v1_container);
+            assert_eq!(v2_instance.image, v2);
+            assert!(
+                scope
+                    .runtime
+                    .inspect_container(&v1_container)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "v1 was drained and removed"
+            );
+
+            // A broken release fails readiness and never receives traffic.
+            let load = Load::start(s.caddy.https_port, 4);
+            let failed = s.deploy(&api, &broken).await;
+            let (ok, failures, hostnames) = load.finish().await;
+            assert_eq!(failed.status, DeploymentStatus::Failed);
+            assert!(failed.error.unwrap().contains("not ready"));
+            assert!(failures.is_empty(), "{failures:?}");
+            assert!(ok > 0);
+            assert_eq!(hostnames, 1, "only v2 ever answered");
+            assert_eq!(
+                s.manager.instance(&api).await.unwrap().unwrap(),
+                v2_instance
+            );
+            let containers = s
+                .manager
+                .status(&api)
+                .await
+                .unwrap()
+                .expect("v2 is still there");
+            assert_eq!(containers.state, ContainerState::Running);
+            let (status, body) = wait_for_https(s.caddy.https_port, HOST, |s, _| s == 200).await;
+            assert_eq!(status, 200);
+            assert!(body.contains("Name: api"));
+
+            // Manual rollback: redeploy the v1 release.
+            let previous = s
+                .releases
+                .list_deployed(api.service.id, 5)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|r| r.image == v1)
+                .unwrap();
+            let rollback = s.deploy(&api, previous.pinned_image()).await;
+            assert_eq!(rollback.status, DeploymentStatus::Succeeded);
+            assert_eq!(s.manager.instance(&api).await.unwrap().unwrap().image, v1);
+
+            s.manager.remove_service(&api).await.unwrap();
+            assert_eq!(s.gateway.list_route_ids().await.unwrap(), vec![]);
+        })
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn services_are_isolated_routed_and_controllable() {
+    TestScope::new()
+        .run(async |scope| {
+            let image = scope.tag_image(WHOAMI, "app", "v1").await;
+            let s = stack(scope, Duration::from_secs(30)).await;
+            let project_net = scope.naming.project_network(&s.project.name);
+            let edge = scope.naming.edge_network();
+
+            let db = s.service("db", &image, false).await;
+            let api = s.service("api", &image, true).await;
+            for def in [&db, &api] {
+                let done = s.deploy(def, &image).await;
+                assert_eq!(done.status, DeploymentStatus::Succeeded, "{:?}", done.error);
+            }
+            wait_for_https(s.caddy.https_port, HOST, |st, b| {
+                st == 200 && b.contains("Name: api")
+            })
+            .await;
+
+            // Isolation: the database only joins the project network; nothing
+            // publishes host ports.
+            let db_info = s.manager.status(&db).await.unwrap().unwrap();
+            assert_eq!(db_info.state, ContainerState::Running);
+            assert_eq!(db_info.networks, vec![project_net.clone()]);
+            let api_info = s.manager.status(&api).await.unwrap().unwrap();
+            let mut expected = vec![edge, project_net];
+            expected.sort();
+            assert_eq!(api_info.networks, expected);
+            for name in [&db_info.name, &api_info.name] {
+                let raw = scope.docker.inspect_container(name, None).await.unwrap();
+                let bindings = raw
+                    .host_config
+                    .and_then(|h| h.port_bindings)
+                    .unwrap_or_default();
+                assert!(
+                    bindings.values().all(Option::is_none),
+                    "{name} publishes ports: {bindings:?}"
+                );
+            }
+
+            // Stop: maintenance page. Start: traffic again. Restart keeps routing.
+            s.manager.stop_service(&api).await.unwrap();
+            wait_for_https(s.caddy.https_port, HOST, |st, _| st == 503).await;
+            assert_eq!(
+                s.manager.status(&api).await.unwrap().unwrap().state,
+                ContainerState::Exited
+            );
+            s.manager.start_service(&api).await.unwrap();
+            wait_for_https(s.caddy.https_port, HOST, |st, b| {
+                st == 200 && b.contains("Name: api")
+            })
+            .await;
+            s.manager.restart_service(&api).await.unwrap();
+            wait_for_https(s.caddy.https_port, HOST, |st, b| {
+                st == 200 && b.contains("Name: api")
+            })
+            .await;
+
+            // Remove: route and container are gone, the database keeps running.
+            s.manager.remove_service(&api).await.unwrap();
+            assert!(s.manager.status(&api).await.unwrap().is_none());
+            assert_eq!(s.gateway.list_route_ids().await.unwrap(), vec![]);
+            assert_eq!(
+                s.manager.status(&db).await.unwrap().unwrap().state,
+                ContainerState::Running
+            );
+            s.manager.remove_service(&db).await.unwrap();
+        })
+        .await;
+}

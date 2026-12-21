@@ -25,7 +25,7 @@ probe = ["dep:reqwest", "dep:tokio"]
 sqlite = ["dep:sqlx", "dep:serde_json"]
 ## Helpers for Docker-backed integration tests (test scopes, a Caddy harness and an
 ## HTTPS client). Never enable this in production builds.
-test-support = ["caddy", "docker", "probe", "reqwest/rustls", "dep:tokio"]
+test-support = ["caddy", "docker", "probe", "reqwest/rustls", "reqwest/http2", "dep:tokio"]
 
 [dependencies]
 zefir-domain.workspace = true
