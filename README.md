@@ -6,8 +6,9 @@ Zefir gives you the parts of a PaaS that actually matter on a $5–$40 VPS — *
 
 > **Status:** early development. A single server can run Zefir in all-in-one mode
 > today: Control Plane API, signed deploy webhook, zero-downtime blue-green deploys
-> with rollback, encrypted secrets and image pruning work. Monitoring, shedding, the
-> dashboard, the CLI and multi-server are not done yet. See [Roadmap](#roadmap).
+> with rollback, encrypted secrets, image pruning, monitoring with alerts and
+> Priority Shedding work. The dashboard, the CLI and multi-server are not done yet.
+> See [Roadmap](#roadmap).
 
 ## Why Zefir?
 
@@ -30,7 +31,8 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 
 ### Priority Shedding
 - Tag services as **Tier 1 (critical)**, **Tier 2 (normal)**, or **Tier 3 (expendable)**.
-- When RAM/CPU stays above a threshold, Zefir stops expendable services first — with **hysteresis and cooldowns** to avoid flapping — and brings them back in priority order once the server is stable.
+- When RAM/CPU stays above a threshold, Zefir stops expendable services first (their domains answer `503`) — with **hysteresis and cooldowns** to avoid flapping — and brings them back one by one, tier 2 first, once the server has been calm for a while. Critical services are never touched.
+- Runs entirely on the agent, survives restarts, alerts when services are paused and restored, and is tunable per node (config file or API) with manual **release-all** and **pause**.
 
 ### Monitoring & Alerts
 - **Native metrics** for the host (CPU, RAM, disk, network, load from `/proc` and `statvfs`) and each container (Docker stats): the last hour in memory, 1-minute rollups kept 7 days.
@@ -63,8 +65,8 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | `zefir-domain` | Pure domain: entities, validation, policies, ports (traits) |
 | `zefir-adapters` | Docker (bollard), Caddy Admin API, SQLite (sqlx), XChaCha20-Poly1305 secrets, network prober, host metrics (`/proc`), Telegram/Discord/Slack notifiers |
 | `zefir-proto` | Agent ↔ Control Plane protocol (placeholder until M6) |
-| `zefir-agent` | Per-server agent: blue-green deployer, service lifecycle, crash recovery, monitoring loops (metrics, health, crash loops, heartbeats) |
-| `zefir-control` | Control Plane: HTTP API, signed webhooks, tokens, deploy queue, alert routing and live events (`--with-agent` all-in-one mode) |
+| `zefir-agent` | Per-server agent: blue-green deployer, service lifecycle, crash recovery, monitoring loops (metrics, health, crash loops, heartbeats), Priority Shedding |
+| `zefir-control` | Control Plane: HTTP API, signed webhooks, tokens, deploy queue, alert routing, live events and shedding controls (`--with-agent` all-in-one mode) |
 | `zefir-cli` | `zefir` command-line client (placeholder) |
 | `web/` | SvelteKit dashboard, embedded in `zefir-control` (M5) |
 
@@ -76,7 +78,7 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | M1 | Docker and Caddy adapters, service create/start/stop, domains + TLS, network isolation | Done |
 | M2 | Deploy webhook, blue-green deploys, rollback, encrypted secrets, image pruning | Done |
 | M3 | Metrics, health checks, crash-loop detection, notifiers, heartbeats | Done |
-| M4 | Priority Shedding | Planned |
+| M4 | Priority Shedding | Done |
 | M5 | Dashboard and CLI | Planned |
 | M6 | Multi-server: remote agents over gRPC/mTLS, onboarding, placement | Planned |
 
@@ -126,6 +128,13 @@ The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](doc
      http://127.0.0.1:8443/api/v1/alert-channels/<id>/test
    ```
 
+6. Protect the node: mark low-priority services `"tier":"expendable"` and watch
+   [shedding](docs/shedding.md) (defaults: stop tier 3 above 85 % RAM for 60 s):
+
+   ```bash
+   curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8443/api/v1/shedding/status
+   ```
+
 To build and test from source (Rust stable; Docker only for integration tests):
 
 ```bash
@@ -143,6 +152,7 @@ See [`docs/development.md`](docs/development.md) for details.
 - [Architecture](docs/architecture.md) — crates, ports, dependency rule, ownership
 - [Deployments](docs/deployments.md) — blue-green pipeline, rollback, migrations, pruning, GitHub Actions
 - [Monitoring & alerts](docs/monitoring.md) — metrics, health checks, crash loops, heartbeats, Telegram/Discord/Slack, alert catalog
+- [Priority Shedding](docs/shedding.md) — tiers, hysteresis, defaults, interactions with deploys and health checks, tuning
 - [HTTP API](docs/api.md) — endpoints, authentication, webhook, live events
 - [Configuration](docs/configuration.md) — file, environment variables, commands
 - [Security](docs/security.md) — secrets, webhook signatures, tokens, notification credentials, Admin API exposure
