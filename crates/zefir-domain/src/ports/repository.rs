@@ -5,9 +5,9 @@ use async_trait::async_trait;
 use thiserror::Error;
 
 use crate::{
-    Deployment, DeploymentEvent, DeploymentId, DomainId, EnvKey, Hostname, ImageRef, Project,
-    ProjectId, ProjectName, Release, ReleaseId, Secret, SecretScope, Service, ServiceDomain,
-    ServiceId, ServiceInstance, ServiceName, Timestamp,
+    ApiToken, ApiTokenId, Deployment, DeploymentEvent, DeploymentId, DomainId, EnvKey, Hostname,
+    ImageRef, Project, ProjectId, ProjectName, Release, ReleaseId, SealedSecret, Secret,
+    SecretScope, Service, ServiceDomain, ServiceId, ServiceInstance, ServiceName, Timestamp,
 };
 
 /// A persistence failure.
@@ -180,4 +180,45 @@ pub trait InstanceRepository: Send + Sync {
     async fn delete(&self, service: ServiceId) -> Result<(), RepositoryError>;
     /// Every live instance.
     async fn list(&self) -> Result<Vec<ServiceInstance>, RepositoryError>;
+}
+
+/// Stores hashed [`ApiToken`]s.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait ApiTokenRepository: Send + Sync {
+    /// Records a new token.
+    async fn insert(&self, token: &ApiToken) -> Result<(), RepositoryError>;
+    /// Finds the token with this hash.
+    async fn find_by_hash(&self, hash: &[u8]) -> Result<Option<ApiToken>, RepositoryError>;
+    /// Records a successful authentication.
+    async fn touch(&self, id: ApiTokenId, at: Timestamp) -> Result<(), RepositoryError>;
+    /// Lists every token, ordered by name.
+    async fn list(&self) -> Result<Vec<ApiToken>, RepositoryError>;
+    /// Revokes a token; returns `false` if it did not exist.
+    async fn delete(&self, id: ApiTokenId) -> Result<bool, RepositoryError>;
+}
+
+/// Stores per-service webhook signing secrets (sealed) and the replay-protection
+/// nonces of accepted webhooks.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait WebhookRepository: Send + Sync {
+    /// Sets (or replaces) the sealed signing secret of a service.
+    async fn set_secret(
+        &self,
+        service: ServiceId,
+        sealed: &SealedSecret,
+        at: Timestamp,
+    ) -> Result<(), RepositoryError>;
+    /// The sealed signing secret of a service, if one was generated.
+    async fn secret(&self, service: ServiceId) -> Result<Option<SealedSecret>, RepositoryError>;
+    /// Records a nonce; returns `false` if it was already recorded (a replay).
+    async fn record_nonce(
+        &self,
+        nonce: &str,
+        service: ServiceId,
+        at: Timestamp,
+    ) -> Result<bool, RepositoryError>;
+    /// Forgets nonces received before `before`; returns how many were removed.
+    async fn purge_nonces(&self, before: Timestamp) -> Result<u64, RepositoryError>;
 }

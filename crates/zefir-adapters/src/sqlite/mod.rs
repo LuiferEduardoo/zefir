@@ -19,12 +19,14 @@ use sqlx::sqlite::{
 };
 use thiserror::Error;
 
+mod auth;
 mod deploys;
 mod instances;
 mod repositories;
 mod rows;
 mod secrets;
 
+pub use auth::{SqliteApiTokenRepository, SqliteWebhookRepository};
 pub use deploys::{SqliteDeploymentRepository, SqliteReleaseRepository};
 pub use instances::SqliteInstanceRepository;
 pub use repositories::{SqliteDomainRepository, SqliteProjectRepository, SqliteServiceRepository};

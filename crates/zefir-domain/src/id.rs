@@ -90,6 +90,11 @@ define_id!(
     SecretId,
     "secret id"
 );
+define_id!(
+    /// Identifies an [`crate::ApiToken`].
+    ApiTokenId,
+    "api token id"
+);
 
 #[cfg(test)]
 mod tests {

@@ -52,6 +52,7 @@ All ports live in `zefir_domain::ports`.
 | `ProxyGateway` | Host-based routes, atomic upstream switch, maintenance (503) | `adapters::caddy::CaddyGateway` (M1) |
 | `ProjectRepository`, `ServiceRepository`, `DomainRepository` | Control Plane intent | `adapters::sqlite::Sqlite*Repository` (M1) |
 | `ReleaseRepository`, `DeploymentRepository` | Releases, deployments (with the per-service deploy lock) and their events | `adapters::sqlite::Sqlite*Repository` (M2) |
+| `ApiTokenRepository`, `WebhookRepository` | Hashed API tokens; sealed per-service webhook secrets and replay nonces | `adapters::sqlite::Sqlite*Repository` (M2) |
 | `InstanceRepository` | The live container of each service on a node (agent side) | `adapters::sqlite::SqliteInstanceRepository` (M2) |
 | `SecretCipher` | Authenticated encryption of secrets at rest | `adapters::crypto::XChaChaCipher` (M2) |
 | `SecretRepository` | Sealed secrets per project or service | `adapters::sqlite::SqliteSecretRepository` (M2) |
@@ -93,7 +94,7 @@ SQLite through `sqlx`, one database per role:
 
 | Database | Migrations | Tables |
 |---|---|---|
-| `cp.db` | `crates/zefir-adapters/migrations/control` | `users`, `api_tokens`, `nodes`, `node_tags`, `projects`, `services`, `service_domains`, `service_probes`, `secrets`, `releases`, `deployments`, `deployment_events`, `shed_rules`, `alert_channels`, `alerts`, `metric_rollups`, `audit_log`, `webhook_nonces`, `enroll_tokens` |
+| `cp.db` | `crates/zefir-adapters/migrations/control` | `users`, `api_tokens`, `nodes`, `node_tags`, `projects`, `services`, `service_domains`, `service_probes`, `secrets`, `releases`, `deployments`, `deployment_events`, `shed_rules`, `alert_channels`, `alerts`, `metric_rollups`, `audit_log`, `webhook_nonces`, `enroll_tokens`, `service_webhooks` |
 | `agent.db` | `crates/zefir-adapters/migrations/agent` | `desired_services`, `secrets_cache`, `shed_state`, `applied_commands`, `outbox_events`, `metric_rollups`, `service_instances` |
 
 Connections use WAL journaling, `foreign_keys = ON`, `synchronous = NORMAL` and a busy

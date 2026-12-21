@@ -41,6 +41,7 @@ async fn control_schema_has_every_planned_table() {
         "audit_log",
         "webhook_nonces",
         "enroll_tokens",
+        "service_webhooks",
     ];
     expected.sort_unstable();
     assert_eq!(tables(&pool).await, expected);

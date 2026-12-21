@@ -34,8 +34,9 @@ pub use proxy::{
     ProxyError, ProxyGateway, ProxyRoute, ReconcileReport, RouteId, RouteTarget, Upstream,
 };
 pub use repository::{
-    DeploymentRepository, DomainRepository, InstanceRepository, ProjectRepository,
-    ReleaseRepository, RepositoryError, SecretRepository, ServiceRepository,
+    ApiTokenRepository, DeploymentRepository, DomainRepository, InstanceRepository,
+    ProjectRepository, ReleaseRepository, RepositoryError, SecretRepository, ServiceRepository,
+    WebhookRepository,
 };
 pub use runtime::{
     BindMount, ContainerEvent, ContainerEventKind, ContainerId, ContainerInfo, ContainerRuntime,
@@ -53,8 +54,9 @@ pub use {
     probe::MockProber,
     proxy::MockProxyGateway,
     repository::{
-        MockDeploymentRepository, MockDomainRepository, MockInstanceRepository,
-        MockProjectRepository, MockReleaseRepository, MockSecretRepository, MockServiceRepository,
+        MockApiTokenRepository, MockDeploymentRepository, MockDomainRepository,
+        MockInstanceRepository, MockProjectRepository, MockReleaseRepository, MockSecretRepository,
+        MockServiceRepository, MockWebhookRepository,
     },
     runtime::MockContainerRuntime,
     secrets::MockSecretCipher,
