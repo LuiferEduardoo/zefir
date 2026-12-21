@@ -4,9 +4,10 @@
 
 Zefir gives you the parts of a PaaS that actually matter on a $5–$40 VPS — **zero-downtime deploys from GitHub Actions, automatic HTTPS, encrypted secrets, native monitoring and alerts, and smart resource protection** — without Kubernetes, without Prometheus/Grafana, and without SSH-ing into servers.
 
-> **Status:** early development — not usable yet. The foundation (domain model, SQLite
-> schema, Docker and Caddy adapters, service lifecycle) is in place; deploys, the
-> Control Plane API, the dashboard and the CLI are not. See [Roadmap](#roadmap).
+> **Status:** early development. A single server can run Zefir in all-in-one mode
+> today: Control Plane API, signed deploy webhook, zero-downtime blue-green deploys
+> with rollback, encrypted secrets and image pruning work. Monitoring, shedding, the
+> dashboard, the CLI and multi-server are not done yet. See [Roadmap](#roadmap).
 
 ## Why Zefir?
 
@@ -60,10 +61,10 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | Crate | Role |
 |---|---|
 | `zefir-domain` | Pure domain: entities, validation, policies, ports (traits) |
-| `zefir-adapters` | Docker (bollard), Caddy Admin API, SQLite (sqlx); later procfs, crypto, notifiers |
+| `zefir-adapters` | Docker (bollard), Caddy Admin API, SQLite (sqlx), XChaCha20-Poly1305 secrets, readiness prober; later procfs, notifiers |
 | `zefir-proto` | Agent ↔ Control Plane protocol (placeholder until M6) |
-| `zefir-agent` | Per-server agent: service lifecycle use cases |
-| `zefir-control` | Control Plane: API, webhooks, embedded dashboard (placeholder) |
+| `zefir-agent` | Per-server agent: blue-green deployer, service lifecycle, crash recovery |
+| `zefir-control` | Control Plane: HTTP API, signed webhooks, tokens, deploy queue (`--with-agent` all-in-one mode) |
 | `zefir-cli` | `zefir` command-line client (placeholder) |
 | `web/` | SvelteKit dashboard, embedded in `zefir-control` (M5) |
 
@@ -73,7 +74,7 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 |---|---|---|
 | M0 | Workspace, lints, CI, domain model and ports, SQLite migrations | Done |
 | M1 | Docker and Caddy adapters, service create/start/stop, domains + TLS, network isolation | Done |
-| M2 | Deploy webhook, blue-green deploys, rollback, encrypted secrets, image pruning | Planned |
+| M2 | Deploy webhook, blue-green deploys, rollback, encrypted secrets, image pruning | Done |
 | M3 | Metrics, health checks, crash-loop detection, notifiers, heartbeats | Planned |
 | M4 | Priority Shedding | Planned |
 | M5 | Dashboard and CLI | Planned |
@@ -83,9 +84,36 @@ The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](doc
 
 ## Quick start
 
-> There is nothing to install yet: the binaries are placeholders until the Control
-> Plane and agent are wired up (M2). Installation instructions will be published with
-> the first release.
+> There are no release binaries or installer yet; build from source. The steps below
+> run Zefir in all-in-one mode on one server.
+
+1. Run Caddy with its Admin API on a Unix socket (see
+   [networking](docs/networking.md#admin-api-exposure)).
+2. Create a master key, an API token, and start the Control Plane with the embedded
+   agent:
+
+   ```bash
+   cargo build --release -p zefir-control
+   sudo ./target/release/zefir-control keygen --out /etc/zefir/master.key
+   ./target/release/zefir-control token create --name admin   # prints the token once
+   ./target/release/zefir-control serve --with-agent
+   ```
+
+3. Create a project and a service, then deploy it:
+
+   ```bash
+   curl -H "Authorization: Bearer $TOKEN" -d '{"name":"shop"}' \
+     -H 'content-type: application/json' http://127.0.0.1:8443/api/v1/projects
+   curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+     -d '{"name":"api","image":"traefik/whoami:v1.10","port":80,"domains":["api.example.com"]}' \
+     http://127.0.0.1:8443/api/v1/projects/shop/services
+   curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+     -d '{"image":"traefik/whoami:v1.10"}' \
+     http://127.0.0.1:8443/api/v1/projects/shop/services/api/deployments
+   ```
+
+4. Deploy from CI with the signed webhook: see
+   [deployments](docs/deployments.md#ci-github-actions).
 
 To build and test from source (Rust stable; Docker only for integration tests):
 
@@ -102,6 +130,10 @@ See [`docs/development.md`](docs/development.md) for details.
 ## Documentation
 
 - [Architecture](docs/architecture.md) — crates, ports, dependency rule, ownership
+- [Deployments](docs/deployments.md) — blue-green pipeline, rollback, migrations, pruning, GitHub Actions
+- [HTTP API](docs/api.md) — endpoints, authentication, webhook
+- [Configuration](docs/configuration.md) — file, environment variables, commands
+- [Security](docs/security.md) — secrets, webhook signatures, tokens, Admin API exposure
 - [Networking, domains & TLS](docs/networking.md) — isolation model and Caddy integration
 - [Development](docs/development.md) — setup, commands, test conventions
 - [Plans & roadmap](docs/plans/)
