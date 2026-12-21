@@ -11,7 +11,15 @@ export const NAV: readonly NavItem[] = [
 	{ href: '/deployments', label: 'Deployments' },
 	{ href: '/metrics', label: 'Metrics' },
 	{ href: '/shedding', label: 'Shedding' },
-	{ href: '/alerts', label: 'Alerts' }
+	{ href: '/alerts', label: 'Alerts' },
+	{ href: '/settings', label: 'Settings' }
+];
+
+export const SETTINGS_NAV: readonly NavItem[] = [
+	{ href: '/settings', label: 'Account' },
+	{ href: '/settings/users', label: 'Users' },
+	{ href: '/settings/tokens', label: 'API tokens' },
+	{ href: '/settings/audit', label: 'Audit log' }
 ];
 
 /** Whether `href` is the current section for `pathname`. */
