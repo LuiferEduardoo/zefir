@@ -1,0 +1,410 @@
+// Types of the Zefir HTTP API (`/api/v1`), mirroring docs/api.md.
+// Timestamps are Unix milliseconds.
+
+export type Scope = 'read' | 'deploy' | 'admin';
+
+export interface User {
+	id: string;
+	username: string;
+	created_at: number;
+	updated_at?: number;
+}
+
+export interface Principal {
+	kind: 'user' | 'token';
+	user: User | null;
+	token: { id: string; name: string } | null;
+	scopes: Scope[];
+	/** Present for sessions only. */
+	csrf_token?: string | null;
+	expires_at: number | null;
+}
+
+export interface AuthStatus {
+	setup_required: boolean;
+}
+
+export interface SessionInfo {
+	id: string;
+	created_at: number;
+	last_seen_at: number;
+	expires_at: number;
+	ip: string | null;
+	user_agent: string | null;
+	current: boolean;
+}
+
+export interface ApiToken {
+	id: string;
+	name: string;
+	scopes: Scope[];
+	created_at: number;
+	expires_at: number | null;
+	last_used_at: number | null;
+	user_id: string | null;
+}
+
+export interface CreatedApiToken extends ApiToken {
+	token: string;
+}
+
+export interface AuditActor {
+	kind: 'user' | 'token' | 'webhook' | 'system' | 'anonymous';
+	id: string | null;
+	name: string | null;
+}
+
+export interface AuditEntry {
+	id: number;
+	at: number;
+	actor: AuditActor;
+	action: string;
+	target: string;
+	ip: string | null;
+	status: number | null;
+	details: Record<string, unknown>;
+}
+
+export interface Project {
+	id: string;
+	name: string;
+	internal_network: boolean;
+	created_at: number;
+}
+
+export type Tier = 'critical' | 'normal' | 'expendable';
+export const TIERS: readonly Tier[] = ['critical', 'normal', 'expendable'];
+
+export interface Probe {
+	kind: 'http' | 'tcp';
+	/** `null` in responses for TCP probes. */
+	path?: string | null;
+	port?: number | null;
+	interval_ms?: number;
+	timeout_ms?: number;
+	healthy_threshold?: number;
+	unhealthy_threshold?: number;
+}
+
+/** Request body of `POST`/`PUT …/services`. */
+export interface ServiceBody {
+	name?: string;
+	image: string;
+	tier?: Tier;
+	port?: number;
+	/** In a `PUT`, `null` keeps the current value. */
+	env?: Record<string, string | null>;
+	secrets?: string[];
+	probe?: Probe;
+	stop_grace_secs?: number;
+	migrate_cmd?: string[];
+	domains?: string[];
+}
+
+export interface Service {
+	id: string;
+	project_id: string;
+	name: string;
+	image: string;
+	tier: Tier;
+	port: number | null;
+	/** Plain env variable names only: values are never returned. */
+	env: string[];
+	secrets: string[];
+	probe: Probe | null;
+	stop_grace_secs: number;
+	migrate_cmd: string[] | null;
+	domains: string[];
+	desired_state: string;
+	shed: boolean;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface MaskedSecret {
+	key: string;
+	scope: 'project' | 'service';
+	value: string;
+	created_at: number;
+	updated_at: number;
+}
+
+export type DeploymentStatus =
+	| 'queued'
+	| 'pulling'
+	| 'migrating'
+	| 'starting_candidate'
+	| 'probing'
+	| 'cutting_over'
+	| 'draining'
+	| 'succeeded'
+	| 'rolling_back'
+	| 'failed';
+
+export interface ServiceRef {
+	id: string;
+	project: string;
+	name: string;
+}
+
+export interface Deployment {
+	id: string;
+	service_id: string;
+	release_id: string;
+	status: DeploymentStatus;
+	trigger: 'manual' | 'webhook' | 'rollback';
+	started_at: number;
+	finished_at: number | null;
+	error: string | null;
+	image: string | null;
+	/** Only in `GET /deployments`. */
+	service?: ServiceRef;
+}
+
+export interface DeploymentEvent {
+	status: DeploymentStatus;
+	message: string;
+	at: number;
+}
+
+export interface DeploymentAccepted {
+	deployment_id: string;
+	status: DeploymentStatus;
+	url: string;
+}
+
+export interface Release {
+	id: string;
+	image: string;
+	digest: string | null;
+	created_at: number;
+	deployed_at: number | null;
+}
+
+export interface MetricValue {
+	avg: number;
+	min: number;
+	max: number;
+	samples: number;
+}
+
+export interface MetricPoint {
+	at: number;
+	values: Record<string, MetricValue>;
+}
+
+export interface MetricSeries {
+	subject: string;
+	resolution: 'raw' | '1m';
+	points: MetricPoint[];
+}
+
+export type HealthState = 'unknown' | 'healthy' | 'unhealthy';
+
+export interface ServiceHealth {
+	service?: ServiceRef;
+	state: HealthState;
+	monitored?: boolean;
+	since?: number | null;
+	last_checked?: number | null;
+	last_error?: string | null;
+	consecutive_failures?: number;
+	restarts?: number;
+	crash_looping?: boolean;
+}
+
+export interface NodeInfo {
+	name: string;
+	status: 'online' | 'lost';
+	last_seen: number | null;
+}
+
+export type Severity = 'info' | 'warning' | 'critical';
+export const SEVERITIES: readonly Severity[] = ['info', 'warning', 'critical'];
+
+export interface Alert {
+	id: string;
+	kind: string;
+	severity: Severity;
+	status: 'firing' | 'resolved';
+	fingerprint: string;
+	node: string | null;
+	service: ServiceRef | null;
+	title: string;
+	message: string;
+	created_at: number;
+	resolved_at: number | null;
+	notified_at: number | null;
+	suppressed: 'cooldown' | 'rate_limited' | 'unnotified' | null;
+}
+
+export type ChannelKind = 'telegram' | 'discord' | 'slack';
+
+export type ChannelConfig =
+	| { kind: 'telegram'; bot_token: string; chat_id: string }
+	| { kind: 'discord'; webhook_url: string }
+	| { kind: 'slack'; webhook_url: string };
+
+export interface AlertChannel {
+	id: string;
+	name: string;
+	kind: ChannelKind;
+	enabled: boolean;
+	min_severity: Severity;
+	target: string;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface AlertChannelCreate {
+	name: string;
+	config: ChannelConfig;
+	enabled?: boolean;
+	min_severity?: Severity;
+}
+
+export type AlertChannelPatch = Partial<AlertChannelCreate>;
+
+export interface SheddingLevels {
+	memory_percent: number;
+	cpu_percent: number;
+	sustain_secs: number;
+}
+
+export interface SheddingPolicy {
+	enabled: boolean;
+	expendable: SheddingLevels;
+	normal: SheddingLevels;
+	recovery: SheddingLevels;
+	cooldown_secs: number;
+	stagger_secs: number;
+}
+
+export interface SheddingPolicyResponse {
+	source: 'config' | 'api';
+	policy: SheddingPolicy;
+}
+
+export type SheddingPhase = 'normal' | 'shedding_t3' | 'shedding_t2' | 'recovering';
+
+export interface ShedService extends ServiceRef {
+	tier: Tier;
+	since: number;
+}
+
+export interface SheddingStatus {
+	enabled: boolean;
+	paused: boolean;
+	phase: SheddingPhase;
+	since: number;
+	last_transition_at: number | null;
+	last_action: { kind: 'stop' | 'restore' | 'release'; at: number; services: ServiceRef[] } | null;
+	shed: ShedService[];
+	pinned: string[];
+	restored: ServiceRef[];
+	policy_source: 'config' | 'api';
+}
+
+// ---- Server-Sent Events -------------------------------------------------
+
+export interface LogLine {
+	stream: 'stdout' | 'stderr';
+	line: string;
+	at: number | null;
+}
+
+export interface LogEnd {
+	reason: 'eof' | 'error';
+	error?: string;
+}
+
+export interface MetricsEvent {
+	node: string;
+	at: number;
+	host: Record<string, number> | null;
+	services: { service: ServiceRef; values: Record<string, number> }[];
+}
+
+export interface HealthChangedEvent {
+	node: string;
+	at: number;
+	service: ServiceRef;
+	from: HealthState;
+	to: HealthState;
+	reason: string | null;
+}
+
+export interface CrashLoopEvent {
+	node: string;
+	at: number;
+	service: ServiceRef;
+	crashes: number;
+	window_secs: number;
+}
+
+export interface CrashLoopRecoveredEvent {
+	node: string;
+	at: number;
+	service: ServiceRef;
+}
+
+export interface DiskUsageEvent {
+	node: string;
+	at: number;
+	mount: string;
+	used_percent: number;
+	threshold: number;
+	raised: boolean;
+}
+
+export interface AutoRestartedEvent {
+	node: string;
+	at: number;
+	service: ServiceRef;
+	attempt: number;
+	error: string | null;
+}
+
+export interface SheddingEvent {
+	node: string;
+	at: number;
+	active: boolean;
+	services: ServiceRef[];
+}
+
+export interface NodeLivenessEvent {
+	node: string;
+	status: 'lost' | 'online';
+	at: number;
+}
+
+export interface LaggedEvent {
+	skipped: number;
+}
+
+export type LiveEvent =
+	| { type: 'metrics'; data: MetricsEvent }
+	| { type: 'health_changed'; data: HealthChangedEvent }
+	| { type: 'crash_loop'; data: CrashLoopEvent }
+	| { type: 'crash_loop_recovered'; data: CrashLoopRecoveredEvent }
+	| { type: 'disk_usage'; data: DiskUsageEvent }
+	| { type: 'auto_restarted'; data: AutoRestartedEvent }
+	| { type: 'shedding'; data: SheddingEvent }
+	| { type: 'alert'; data: Alert }
+	| { type: 'node_liveness'; data: NodeLivenessEvent }
+	| { type: 'lagged'; data: LaggedEvent };
+
+export type LiveEventType = LiveEvent['type'];
+
+export const LIVE_EVENT_TYPES: readonly LiveEventType[] = [
+	'metrics',
+	'health_changed',
+	'crash_loop',
+	'crash_loop_recovered',
+	'disk_usage',
+	'auto_restarted',
+	'shedding',
+	'alert',
+	'node_liveness',
+	'lagged'
+];

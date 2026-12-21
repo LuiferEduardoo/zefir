@@ -1,0 +1,176 @@
+// One function per API endpoint (docs/api.md). Paths are relative to /api/v1.
+
+import { type ApiClient, seg } from './client.ts';
+import type {
+	Alert,
+	AlertChannel,
+	AlertChannelCreate,
+	AlertChannelPatch,
+	ApiToken,
+	AuditEntry,
+	AuthStatus,
+	CreatedApiToken,
+	Deployment,
+	DeploymentAccepted,
+	DeploymentEvent,
+	MaskedSecret,
+	MetricSeries,
+	NodeInfo,
+	Principal,
+	Project,
+	Release,
+	Scope,
+	Service,
+	ServiceBody,
+	ServiceHealth,
+	SessionInfo,
+	SheddingPolicy,
+	SheddingPolicyResponse,
+	SheddingStatus,
+	User
+} from './types.ts';
+
+export interface MetricsQuery {
+	from?: number;
+	to?: number;
+	resolution?: 'raw' | '1m';
+}
+
+export const servicePath = (project: string, service: string): string =>
+	`/projects/${seg(project)}/services/${seg(service)}`;
+
+export function makeApi(client: ApiClient) {
+	const get = <T>(path: string, query?: Record<string, string | number | boolean | undefined>) =>
+		client.request<T>('GET', path, { query });
+	const post = <T>(path: string, body?: unknown) => client.request<T>('POST', path, { body });
+	const put = <T>(path: string, body?: unknown) => client.request<T>('PUT', path, { body });
+	const patch = <T>(path: string, body?: unknown) => client.request<T>('PATCH', path, { body });
+	const del = <T = void>(path: string) => client.request<T>('DELETE', path);
+
+	return {
+		auth: {
+			status: () => client.request<AuthStatus>('GET', '/auth/status', { skipUnauthorized: true }),
+			setup: (body: { setup_token: string; username: string; password: string }) =>
+				client.request<Principal>('POST', '/auth/setup', { body, skipUnauthorized: true }),
+			login: (body: { username: string; password: string }) =>
+				client.request<Principal>('POST', '/auth/login', { body, skipUnauthorized: true }),
+			logout: () => client.request<void>('POST', '/auth/logout', { skipUnauthorized: true }),
+			/** The current principal; never triggers the global 401 handler. */
+			session: () => client.request<Principal>('GET', '/auth/session', { skipUnauthorized: true }),
+			sessions: () => get<SessionInfo[]>('/auth/sessions'),
+			revokeSession: (id: string) => del(`/auth/sessions/${seg(id)}`)
+		},
+		users: {
+			list: () => get<User[]>('/users'),
+			create: (body: { username: string; password: string }) => post<User>('/users', body),
+			remove: (id: string) => del(`/users/${seg(id)}`),
+			changePassword: (body: { current_password: string; new_password: string }) =>
+				put<void>('/users/me/password', body)
+		},
+		tokens: {
+			list: () => get<ApiToken[]>('/tokens'),
+			create: (body: { name: string; scopes: Scope[]; ttl_days?: number }) =>
+				post<CreatedApiToken>('/tokens', body),
+			revoke: (id: string) => del(`/tokens/${seg(id)}`)
+		},
+		audit: {
+			list: (query: { limit?: number; before?: number } = {}) => get<AuditEntry[]>('/audit', query)
+		},
+		projects: {
+			list: () => get<Project[]>('/projects'),
+			get: (project: string) => get<Project>(`/projects/${seg(project)}`),
+			create: (body: { name: string; internal_network: boolean }) => post<Project>('/projects', body),
+			remove: (project: string) => del(`/projects/${seg(project)}`)
+		},
+		services: {
+			list: (project: string) => get<Service[]>(`/projects/${seg(project)}/services`),
+			get: (project: string, service: string) => get<Service>(servicePath(project, service)),
+			create: (project: string, body: ServiceBody) =>
+				post<Service>(`/projects/${seg(project)}/services`, body),
+			update: (project: string, service: string, body: ServiceBody) =>
+				put<Service>(servicePath(project, service), body),
+			remove: (project: string, service: string) => del(servicePath(project, service)),
+			start: (project: string, service: string) => post<void>(`${servicePath(project, service)}/start`),
+			stop: (project: string, service: string) => post<void>(`${servicePath(project, service)}/stop`),
+			restart: (project: string, service: string) =>
+				post<void>(`${servicePath(project, service)}/restart`),
+			rotateWebhookSecret: (project: string, service: string) =>
+				post<{ secret: string }>(`${servicePath(project, service)}/webhook-secret`),
+			health: (project: string, service: string) =>
+				get<ServiceHealth>(`${servicePath(project, service)}/health`),
+			metrics: (project: string, service: string, query: MetricsQuery = {}) =>
+				get<MetricSeries>(`${servicePath(project, service)}/metrics`, { ...query })
+		},
+		secrets: {
+			listProject: (project: string) => get<MaskedSecret[]>(`/projects/${seg(project)}/secrets`),
+			setProject: (project: string, key: string, value: string) =>
+				put<MaskedSecret>(`/projects/${seg(project)}/secrets/${seg(key)}`, { value }),
+			removeProject: (project: string, key: string) =>
+				del(`/projects/${seg(project)}/secrets/${seg(key)}`),
+			listService: (project: string, service: string) =>
+				get<MaskedSecret[]>(`${servicePath(project, service)}/secrets`),
+			setService: (project: string, service: string, key: string, value: string) =>
+				put<MaskedSecret>(`${servicePath(project, service)}/secrets/${seg(key)}`, { value }),
+			removeService: (project: string, service: string, key: string) =>
+				del(`${servicePath(project, service)}/secrets/${seg(key)}`)
+		},
+		deployments: {
+			create: (project: string, service: string, image: string) =>
+				post<DeploymentAccepted>(`${servicePath(project, service)}/deployments`, { image }),
+			listForService: (project: string, service: string, limit = 20) =>
+				get<Deployment[]>(`${servicePath(project, service)}/deployments`, { limit }),
+			list: (limit = 20) => get<Deployment[]>('/deployments', { limit }),
+			get: (id: string) => get<Deployment>(`/deployments/${seg(id)}`),
+			events: (id: string) => get<DeploymentEvent[]>(`/deployments/${seg(id)}/events`),
+			releases: (project: string, service: string) =>
+				get<Release[]>(`${servicePath(project, service)}/releases`),
+			rollback: (project: string, service: string, releaseId?: string) =>
+				post<DeploymentAccepted>(
+					`${servicePath(project, service)}/rollback`,
+					releaseId ? { release_id: releaseId } : undefined
+				)
+		},
+		monitoring: {
+			hostMetrics: (query: MetricsQuery = {}) => get<MetricSeries>('/metrics/host', { ...query }),
+			health: () => get<ServiceHealth[]>('/health'),
+			nodes: () => get<NodeInfo[]>('/nodes'),
+			alerts: (query: { limit?: number; before?: number; open?: boolean } = {}) =>
+				get<Alert[]>('/alerts', { ...query, open: query.open ? true : undefined })
+		},
+		channels: {
+			list: () => get<AlertChannel[]>('/alert-channels'),
+			get: (id: string) => get<AlertChannel>(`/alert-channels/${seg(id)}`),
+			create: (body: AlertChannelCreate) => post<AlertChannel>('/alert-channels', body),
+			update: (id: string, body: AlertChannelPatch) => patch<AlertChannel>(`/alert-channels/${seg(id)}`, body),
+			remove: (id: string) => del(`/alert-channels/${seg(id)}`),
+			test: (id: string) => post<void>(`/alert-channels/${seg(id)}/test`)
+		},
+		shedding: {
+			status: () => get<SheddingStatus>('/shedding/status'),
+			policy: () => get<SheddingPolicyResponse>('/shedding/policy'),
+			setPolicy: (policy: SheddingPolicy) => put<SheddingPolicyResponse>('/shedding/policy', policy),
+			resetPolicy: () => del<SheddingPolicyResponse>('/shedding/policy'),
+			releaseAll: () => post<SheddingStatus>('/shedding/release-all'),
+			pause: () => post<SheddingStatus>('/shedding/pause'),
+			resume: () => post<SheddingStatus>('/shedding/resume')
+		}
+	};
+}
+
+export type Api = ReturnType<typeof makeApi>;
+
+/** SSE endpoint URLs (consumed with `EventSource`). */
+export const streams = {
+	events: (base: string) => `${base}/events`,
+	logs: (
+		base: string,
+		project: string,
+		service: string,
+		opts: { follow: boolean; tail?: number; since?: number }
+	): string => {
+		const params = new URLSearchParams({ follow: String(opts.follow) });
+		if (opts.tail !== undefined) params.set('tail', String(opts.tail));
+		if (opts.since !== undefined) params.set('since', String(opts.since));
+		return `${base}${servicePath(project, service)}/logs?${params.toString()}`;
+	}
+};
