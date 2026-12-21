@@ -1,0 +1,92 @@
+# Development
+
+This guide covers setting up a development environment, the everyday commands, and
+the testing conventions used across the Zefir workspace.
+
+## Prerequisites
+
+| Tool | Why | Notes |
+|---|---|---|
+| Rust (stable) | Everything | Installed via [rustup](https://rustup.rs). `rust-toolchain.toml` pins the `stable` channel with `clippy` and `rustfmt`. Edition 2024. |
+| Docker | Integration tests, running services | Only needed for `cargo test -- --ignored`. |
+| Node.js + npm | Dashboard (`web/`) | Only from milestone M5 on. |
+
+No database server is needed: Zefir uses SQLite (bundled through `sqlx`).
+
+## Everyday commands
+
+```bash
+cargo build --workspace                                  # build everything
+cargo test --workspace                                   # unit + SQLite integration tests (no Docker)
+cargo test --workspace -- --ignored                      # Docker-backed integration tests
+cargo clippy --workspace --all-targets -- -D warnings    # lints (must be clean)
+cargo fmt --all                                          # format
+```
+
+Run all four before every commit. CI (`.github/workflows/ci.yml`) runs the same
+checks in four jobs: `fmt`, `clippy`, `test` and `integration`.
+
+## Workspace layout
+
+```
+crates/
+├── zefir-domain     # pure domain + ports (no I/O)
+├── zefir-proto      # Agent <-> Control Plane protocol (placeholder until M6)
+├── zefir-adapters   # Docker, Caddy, SQLite (feature-gated modules)
+├── zefir-agent      # per-server agent: use cases + binary
+├── zefir-control    # Control Plane: API, webhooks, dashboard + binary
+└── zefir-cli        # `zefir` command-line client
+```
+
+See [`architecture.md`](architecture.md) for the dependency rules.
+
+## Lints
+
+Lints are configured once in the root `Cargo.toml` (`[workspace.lints]`) and inherited
+by every crate with `[lints] workspace = true`:
+
+- `clippy::pedantic` is enabled as `warn` (CI turns warnings into errors).
+- `clippy::unwrap_used` and `clippy::expect_used` are **denied**. They are allowed in
+  tests (`clippy.toml`). In production code, return an error instead. If a call is
+  provably infallible, use `#[allow(...)]` on the smallest scope with a comment
+  explaining why.
+- `unsafe_code` is forbidden.
+- `missing_docs` warns: every public item gets a `///` doc comment and every crate a
+  `//!` header.
+
+## Testing conventions
+
+| Kind | Where | Runs with | Rules |
+|---|---|---|---|
+| Domain unit tests | `#[cfg(test)]` modules in `zefir-domain` | `cargo test` | Pure. No sleeps, no I/O. Use `ManualClock` for time. |
+| Use-case unit tests | `#[cfg(test)]` modules in `zefir-agent` | `cargo test` | Ports replaced by `mockall` mocks (enable `zefir-domain/mocks`). |
+| SQLite integration tests | `crates/zefir-adapters/tests/sqlite_*.rs` | `cargo test` | In-memory databases; every test gets a fresh, migrated pool. |
+| Docker / Caddy integration tests | `crates/*/tests/*.rs`, marked `#[ignore]` | `cargo test -- --ignored` | See below. |
+
+### Rules for Docker-backed tests
+
+Integration tests run on developer machines that also run unrelated containers, so
+they must be good citizens:
+
+- Mark them `#[ignore = "requires Docker"]` so plain `cargo test` never needs Docker.
+- Every resource they create (containers, networks, images) is **named
+  `zefir-test-*`** and **labeled `dev.zefir.test=true`**. Use a random suffix so
+  parallel runs never collide.
+- They clean up after themselves, including on failure (use a guard that removes
+  resources in `Drop`, or clean up before asserting).
+- Never stop, remove or prune anything that is not labeled `dev.zefir.test=true`.
+  Never run an unfiltered `docker system prune` / `docker image prune`.
+
+To remove leftovers from an interrupted run:
+
+```bash
+docker ps -aq --filter label=dev.zefir.test=true | xargs -r docker rm -f
+docker network ls -q --filter label=dev.zefir.test=true | xargs -r docker network rm
+docker image prune -af --filter label=dev.zefir.test=true
+```
+
+## Commits
+
+Conventional, atomic commits (see [`CLAUDE.md`](../CLAUDE.md)): one logical change
+per commit, each one building and passing fmt, clippy and tests, with tests and docs
+in the same commit as the code they cover.
