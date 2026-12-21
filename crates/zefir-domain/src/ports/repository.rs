@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use thiserror::Error;
 
 use crate::monitor::{MetricSubject, Rollup};
+use crate::shedding::{ShedPolicy, ShedSnapshot};
 use crate::{
     AlertChannel, AlertChannelId, AlertRecord, ApiToken, ApiTokenId, Deployment, DeploymentEvent,
     DeploymentId, DomainId, EnvKey, Hostname, ImageRef, Project, ProjectId, ProjectName, Release,
@@ -290,4 +291,19 @@ pub trait MetricRollupRepository: Send + Sync {
     ) -> Result<Vec<Rollup>, RepositoryError>;
     /// Deletes rollups of buckets starting before `before`; returns how many.
     async fn delete_before(&self, before: Timestamp) -> Result<u64, RepositoryError>;
+}
+
+/// Stores the Priority Shedding state and policy override of this node (agent
+/// side, a single record).
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait ShedStateRepository: Send + Sync {
+    /// The persisted controller state, if any was ever saved.
+    async fn load_state(&self) -> Result<Option<ShedSnapshot>, RepositoryError>;
+    /// Replaces the persisted controller state.
+    async fn save_state(&self, state: &ShedSnapshot) -> Result<(), RepositoryError>;
+    /// The policy set through the API, overriding the configuration file.
+    async fn load_policy(&self) -> Result<Option<ShedPolicy>, RepositoryError>;
+    /// Stores (or, with `None`, clears) the policy override.
+    async fn save_policy(&self, policy: Option<ShedPolicy>) -> Result<(), RepositoryError>;
 }

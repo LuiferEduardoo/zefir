@@ -31,6 +31,7 @@ mod time;
 
 pub mod monitor;
 pub mod ports;
+pub mod shedding;
 
 pub use alert::{
     Alert, AlertChannel, AlertKind, AlertManager, AlertPolicy, AlertRecord, AlertStatus,

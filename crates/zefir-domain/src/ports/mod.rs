@@ -36,7 +36,8 @@ pub use proxy::{
 pub use repository::{
     AlertChannelRepository, AlertQuery, AlertRepository, ApiTokenRepository, DeploymentRepository,
     DomainRepository, InstanceRepository, MetricRollupRepository, ProjectRepository,
-    ReleaseRepository, RepositoryError, SecretRepository, ServiceRepository, WebhookRepository,
+    ReleaseRepository, RepositoryError, SecretRepository, ServiceRepository, ShedStateRepository,
+    WebhookRepository,
 };
 pub use runtime::{
     BindMount, ContainerEvent, ContainerEventKind, ContainerId, ContainerInfo, ContainerRuntime,
@@ -57,7 +58,8 @@ pub use {
         MockAlertChannelRepository, MockAlertRepository, MockApiTokenRepository,
         MockDeploymentRepository, MockDomainRepository, MockInstanceRepository,
         MockMetricRollupRepository, MockProjectRepository, MockReleaseRepository,
-        MockSecretRepository, MockServiceRepository, MockWebhookRepository,
+        MockSecretRepository, MockServiceRepository, MockShedStateRepository,
+        MockWebhookRepository,
     },
     runtime::MockContainerRuntime,
     secrets::MockSecretCipher,

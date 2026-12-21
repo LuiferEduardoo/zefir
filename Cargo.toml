@@ -59,6 +59,7 @@ tracing-subscriber = { version = "0.3.20", features = ["env-filter", "fmt", "jso
 
 # Testing
 mockall = "0.15.0"
+proptest = "1.12"
 tempfile = "3.27"
 
 [workspace.lints.rust]
