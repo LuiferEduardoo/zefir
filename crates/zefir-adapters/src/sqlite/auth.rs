@@ -1,9 +1,11 @@
 //! SQLite implementations of the API token and webhook repositories (`cp.db`).
 
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use sqlx::sqlite::{SqlitePool, SqliteRow};
 use zefir_domain::ports::{ApiTokenRepository, RepositoryError, WebhookRepository};
-use zefir_domain::{ApiToken, ApiTokenId, SealedSecret, ServiceId, Timestamp};
+use zefir_domain::{ApiToken, ApiTokenId, Scope, SealedSecret, ServiceId, Timestamp, UserId};
 
 use super::rows::{get, map_err, parse, timestamp};
 
@@ -24,10 +26,28 @@ impl SqliteApiTokenRepository {
 macro_rules! select_tokens {
     ($tail:literal) => {
         concat!(
-            "SELECT id, name, token_hash, created_at, expires_at, last_used_at FROM api_tokens ",
+            "SELECT id, name, token_hash, scopes, user_id, created_at, expires_at, last_used_at \
+             FROM api_tokens ",
             $tail
         )
     };
+}
+
+fn scopes_from_json(raw: &str) -> Result<BTreeSet<Scope>, RepositoryError> {
+    let names: Vec<String> = serde_json::from_str(raw)
+        .map_err(|e| RepositoryError::Corrupt(format!("api_tokens.scopes: {e}")))?;
+    names
+        .iter()
+        .map(|n| {
+            n.parse::<Scope>()
+                .map_err(|e| RepositoryError::Corrupt(format!("api_tokens.scopes: {e}")))
+        })
+        .collect()
+}
+
+fn scopes_to_json(scopes: &BTreeSet<Scope>) -> String {
+    let names: Vec<&str> = scopes.iter().map(|s| s.as_str()).collect();
+    serde_json::Value::from(names).to_string()
 }
 
 fn token_from_row(row: &SqliteRow) -> Result<ApiToken, RepositoryError> {
@@ -35,6 +55,11 @@ fn token_from_row(row: &SqliteRow) -> Result<ApiToken, RepositoryError> {
         id: parse(row, "id")?,
         name: get(row, "name")?,
         token_hash: get(row, "token_hash")?,
+        scopes: scopes_from_json(&get::<String>(row, "scopes")?)?,
+        user_id: get::<Option<String>>(row, "user_id")?
+            .map(|id| id.parse::<UserId>())
+            .transpose()
+            .map_err(|e| RepositoryError::Corrupt(format!("api_tokens.user_id: {e}")))?,
         created_at: timestamp(row, "created_at")?,
         expires_at: get::<Option<i64>>(row, "expires_at")?.map(Timestamp::from_millis),
         last_used_at: get::<Option<i64>>(row, "last_used_at")?.map(Timestamp::from_millis),
@@ -45,12 +70,14 @@ fn token_from_row(row: &SqliteRow) -> Result<ApiToken, RepositoryError> {
 impl ApiTokenRepository for SqliteApiTokenRepository {
     async fn insert(&self, token: &ApiToken) -> Result<(), RepositoryError> {
         sqlx::query(
-            "INSERT INTO api_tokens (id, name, token_hash, created_at, expires_at, last_used_at) \
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO api_tokens (id, name, token_hash, scopes, user_id, created_at, \
+             expires_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(token.id.to_string())
         .bind(&token.name)
         .bind(&token.token_hash)
+        .bind(scopes_to_json(&token.scopes))
+        .bind(token.user_id.map(|id| id.to_string()))
         .bind(token.created_at.as_millis())
         .bind(token.expires_at.map(Timestamp::as_millis))
         .bind(token.last_used_at.map(Timestamp::as_millis))
@@ -98,6 +125,15 @@ impl ApiTokenRepository for SqliteApiTokenRepository {
             .await
             .map_err(map_err)?;
         Ok(result.rows_affected() > 0)
+    }
+
+    async fn delete_by_user(&self, user: UserId) -> Result<u64, RepositoryError> {
+        let result = sqlx::query("DELETE FROM api_tokens WHERE user_id = ?")
+            .bind(user.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(map_err)?;
+        Ok(result.rows_affected())
     }
 }
 

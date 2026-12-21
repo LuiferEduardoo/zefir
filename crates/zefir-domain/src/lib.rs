@@ -37,13 +37,16 @@ pub use alert::{
     Alert, AlertChannel, AlertKind, AlertManager, AlertPolicy, AlertRecord, AlertStatus,
     ChannelConfig, ChannelKind, Severity, Suppression,
 };
-pub use auth::ApiToken;
+pub use auth::{
+    Actor, ActorKind, ApiToken, AuditEntry, LoginThrottle, MAX_PASSWORD_LEN, MIN_PASSWORD_LEN,
+    Scope, Session, User, Username, scopes_allow, validate_password,
+};
 pub use deploy::{DeployMachine, InvalidTransition};
 pub use error::ValidationError;
 pub use hostname::Hostname;
 pub use id::{
     AlertChannelId, AlertId, ApiTokenId, DeploymentId, DomainId, NodeId, ProjectId, ReleaseId,
-    SecretId, ServiceId,
+    SecretId, ServiceId, SessionId, UserId,
 };
 pub use image::ImageRef;
 pub use instance::ServiceInstance;

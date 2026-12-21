@@ -45,3 +45,17 @@ pub trait SecretCipher: Send + Sync {
         associated_data: &[u8],
     ) -> Result<SecretValue, CipherError>;
 }
+
+/// Hashes and verifies passwords (a slow, salted, memory-hard function such as
+/// Argon2id). CPU-bound: callers run it off the async executor.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+pub trait PasswordHasher: Send + Sync {
+    /// Hashes a password into a self-describing string (PHC format).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CipherError`] if hashing fails (RNG failure, bad parameters).
+    fn hash(&self, password: &SecretValue) -> Result<String, CipherError>;
+    /// `true` if `password` matches `hash`. A malformed hash is `false`.
+    fn verify(&self, password: &SecretValue, hash: &str) -> bool;
+}

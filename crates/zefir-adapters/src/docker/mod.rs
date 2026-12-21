@@ -469,6 +469,7 @@ impl ContainerRuntime for DockerRuntime {
                     future::ok(line.map(|(stream, message)| LogLine {
                         stream,
                         message: String::from_utf8_lossy(&message).into_owned(),
+                        at: None,
                     }))
                 }))
         }

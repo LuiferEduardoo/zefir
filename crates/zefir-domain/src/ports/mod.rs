@@ -34,10 +34,10 @@ pub use proxy::{
     ProxyError, ProxyGateway, ProxyRoute, ReconcileReport, RouteId, RouteTarget, Upstream,
 };
 pub use repository::{
-    AlertChannelRepository, AlertQuery, AlertRepository, ApiTokenRepository, DeploymentRepository,
-    DomainRepository, InstanceRepository, MetricRollupRepository, ProjectRepository,
-    ReleaseRepository, RepositoryError, SecretRepository, ServiceRepository, ShedStateRepository,
-    WebhookRepository,
+    AlertChannelRepository, AlertQuery, AlertRepository, ApiTokenRepository, AuditRepository,
+    DeploymentRepository, DomainRepository, InstanceRepository, MetricRollupRepository,
+    ProjectRepository, ReleaseRepository, RepositoryError, SecretRepository, ServiceRepository,
+    SessionRepository, ShedStateRepository, UserRepository, WebhookRepository,
 };
 pub use runtime::{
     BindMount, ContainerEvent, ContainerEventKind, ContainerId, ContainerInfo, ContainerRuntime,
@@ -45,7 +45,7 @@ pub use runtime::{
     LogStream, NetworkAttachment, NetworkSpec, PortProtocol, PruneReport, PublishedPort,
     RestartPolicy, RuntimeError,
 };
-pub use secrets::{CipherError, SecretCipher};
+pub use secrets::{CipherError, PasswordHasher, SecretCipher};
 
 #[cfg(feature = "mocks")]
 pub use {
@@ -56,13 +56,13 @@ pub use {
     proxy::MockProxyGateway,
     repository::{
         MockAlertChannelRepository, MockAlertRepository, MockApiTokenRepository,
-        MockDeploymentRepository, MockDomainRepository, MockInstanceRepository,
-        MockMetricRollupRepository, MockProjectRepository, MockReleaseRepository,
-        MockSecretRepository, MockServiceRepository, MockShedStateRepository,
-        MockWebhookRepository,
+        MockAuditRepository, MockDeploymentRepository, MockDomainRepository,
+        MockInstanceRepository, MockMetricRollupRepository, MockProjectRepository,
+        MockReleaseRepository, MockSecretRepository, MockServiceRepository, MockSessionRepository,
+        MockShedStateRepository, MockUserRepository, MockWebhookRepository,
     },
     runtime::MockContainerRuntime,
-    secrets::MockSecretCipher,
+    secrets::{MockPasswordHasher, MockSecretCipher},
 };
 
 /// A boxed, `Send` stream, used by ports that produce unbounded sequences (logs,

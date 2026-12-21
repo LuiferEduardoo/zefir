@@ -2,6 +2,8 @@
 #![cfg(feature = "sqlite")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeSet;
+
 use zefir_adapters::sqlite::{
     self, Schema, SqliteApiTokenRepository, SqliteProjectRepository, SqliteServiceRepository,
     SqliteWebhookRepository,
@@ -10,7 +12,7 @@ use zefir_domain::ports::{
     ApiTokenRepository, ProjectRepository, RepositoryError, ServiceRepository, WebhookRepository,
 };
 use zefir_domain::{
-    ApiToken, ApiTokenId, ImageRef, Project, ProjectId, ProjectName, SealedSecret, Service,
+    ApiToken, ApiTokenId, ImageRef, Project, ProjectId, ProjectName, Scope, SealedSecret, Service,
     ServiceId, ServiceName, Timestamp,
 };
 
@@ -22,6 +24,8 @@ async fn tokens_are_found_by_hash_touched_and_revoked() {
         id: ApiTokenId::generate(),
         name: "ci".into(),
         token_hash: vec![1; 32],
+        scopes: BTreeSet::from([Scope::Read, Scope::Deploy]),
+        user_id: None,
         created_at: Timestamp::from_millis(1),
         expires_at: Some(Timestamp::from_millis(100)),
         last_used_at: None,

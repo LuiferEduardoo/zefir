@@ -227,6 +227,8 @@ pub struct LogLine {
     pub stream: LogStream,
     /// Content, lossily decoded as UTF-8.
     pub message: String,
+    /// When the runtime recorded it, if it reports timestamps.
+    pub at: Option<Timestamp>,
 }
 
 /// What logs to read.

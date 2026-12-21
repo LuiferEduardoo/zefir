@@ -7,10 +7,10 @@ use thiserror::Error;
 use crate::monitor::{MetricSubject, Rollup};
 use crate::shedding::{ShedPolicy, ShedSnapshot};
 use crate::{
-    AlertChannel, AlertChannelId, AlertRecord, ApiToken, ApiTokenId, Deployment, DeploymentEvent,
-    DeploymentId, DomainId, EnvKey, Hostname, ImageRef, Project, ProjectId, ProjectName, Release,
-    ReleaseId, SealedSecret, Secret, SecretScope, Service, ServiceDomain, ServiceId,
-    ServiceInstance, ServiceName, Timestamp,
+    AlertChannel, AlertChannelId, AlertRecord, ApiToken, ApiTokenId, AuditEntry, Deployment,
+    DeploymentEvent, DeploymentId, DomainId, EnvKey, Hostname, ImageRef, Project, ProjectId,
+    ProjectName, Release, ReleaseId, SealedSecret, Secret, SecretScope, Service, ServiceDomain,
+    ServiceId, ServiceInstance, ServiceName, Session, SessionId, Timestamp, User, UserId, Username,
 };
 
 /// A persistence failure.
@@ -163,6 +163,8 @@ pub trait DeploymentRepository: Send + Sync {
         service: ServiceId,
         limit: usize,
     ) -> Result<Vec<Deployment>, RepositoryError>;
+    /// The last `limit` deployments of every service, most recent first.
+    async fn list_recent(&self, limit: usize) -> Result<Vec<Deployment>, RepositoryError>;
     /// Every deployment that is not finished, oldest first.
     async fn list_active(&self) -> Result<Vec<Deployment>, RepositoryError>;
     /// Appends a progress event.
@@ -199,6 +201,73 @@ pub trait ApiTokenRepository: Send + Sync {
     async fn list(&self) -> Result<Vec<ApiToken>, RepositoryError>;
     /// Revokes a token; returns `false` if it did not exist.
     async fn delete(&self, id: ApiTokenId) -> Result<bool, RepositoryError>;
+    /// Revokes every token created by a user; returns how many.
+    async fn delete_by_user(&self, user: UserId) -> Result<u64, RepositoryError>;
+}
+
+/// Stores dashboard [`User`]s.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait UserRepository: Send + Sync {
+    /// Records a new user; [`RepositoryError::Conflict`] if the name is taken.
+    async fn insert(&self, user: &User) -> Result<(), RepositoryError>;
+    /// Replaces a user's password hash.
+    async fn set_password(
+        &self,
+        id: UserId,
+        password_hash: &str,
+        at: Timestamp,
+    ) -> Result<(), RepositoryError>;
+    /// Loads a user.
+    async fn get(&self, id: UserId) -> Result<Option<User>, RepositoryError>;
+    /// Finds a user by login name.
+    async fn find_by_username(&self, username: &Username) -> Result<Option<User>, RepositoryError>;
+    /// Every user, by name.
+    async fn list(&self) -> Result<Vec<User>, RepositoryError>;
+    /// Number of users.
+    async fn count(&self) -> Result<u64, RepositoryError>;
+    /// Deletes a user; returns `false` if it did not exist.
+    async fn delete(&self, id: UserId) -> Result<bool, RepositoryError>;
+}
+
+/// Stores browser [`Session`]s (server-side session store).
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait SessionRepository: Send + Sync {
+    /// Records a new session.
+    async fn insert(&self, session: &Session) -> Result<(), RepositoryError>;
+    /// Finds a session by the hash of its cookie value.
+    async fn find_by_hash(&self, hash: &[u8]) -> Result<Option<Session>, RepositoryError>;
+    /// Records activity on a session.
+    async fn touch(&self, id: SessionId, at: Timestamp) -> Result<(), RepositoryError>;
+    /// The sessions of a user, most recent first.
+    async fn list_by_user(&self, user: UserId) -> Result<Vec<Session>, RepositoryError>;
+    /// Revokes one session; returns `false` if it did not exist.
+    async fn delete(&self, id: SessionId) -> Result<bool, RepositoryError>;
+    /// Revokes every session of a user except `keep`; returns how many.
+    async fn delete_by_user(
+        &self,
+        user: UserId,
+        keep: Option<SessionId>,
+    ) -> Result<u64, RepositoryError>;
+    /// Deletes sessions whose absolute expiry is before `now`, or idle since before
+    /// `idle_before`; returns how many.
+    async fn purge(&self, now: Timestamp, idle_before: Timestamp) -> Result<u64, RepositoryError>;
+}
+
+/// Stores the append-only audit log.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait AuditRepository: Send + Sync {
+    /// Appends an entry (its `id` is ignored) and returns the assigned id.
+    async fn record(&self, entry: &AuditEntry) -> Result<i64, RepositoryError>;
+    /// The last `limit` entries with an id below `before` (all when `None`),
+    /// newest first.
+    async fn list(
+        &self,
+        limit: usize,
+        before: Option<i64>,
+    ) -> Result<Vec<AuditEntry>, RepositoryError>;
 }
 
 /// Stores per-service webhook signing secrets (sealed) and the replay-protection

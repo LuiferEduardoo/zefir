@@ -51,6 +51,8 @@ impl ControlPlane {
             id: ApiTokenId::generate(),
             name: name.to_owned(),
             token_hash: hash_token(&plaintext),
+            scopes: std::collections::BTreeSet::from([zefir_domain::Scope::Admin]),
+            user_id: None,
             created_at: now,
             expires_at: ttl.map(|ttl| now.saturating_add(ttl)),
             last_used_at: None,

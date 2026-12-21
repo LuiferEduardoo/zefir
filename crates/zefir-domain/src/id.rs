@@ -106,6 +106,17 @@ define_id!(
     "alert channel id"
 );
 
+define_id!(
+    /// Identifies a [`crate::User`].
+    UserId,
+    "user id"
+);
+define_id!(
+    /// Identifies a [`crate::Session`] (public; never the cookie value).
+    SessionId,
+    "session id"
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

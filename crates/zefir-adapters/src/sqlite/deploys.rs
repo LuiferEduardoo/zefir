@@ -275,6 +275,19 @@ impl DeploymentRepository for SqliteDeploymentRepository {
         .collect()
     }
 
+    async fn list_recent(&self, count: usize) -> Result<Vec<Deployment>, RepositoryError> {
+        sqlx::query(select_deployments!(
+            "ORDER BY started_at DESC, id DESC LIMIT ?"
+        ))
+        .bind(limit(count))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_err)?
+        .iter()
+        .map(deployment_from_row)
+        .collect()
+    }
+
     async fn list_active(&self) -> Result<Vec<Deployment>, RepositoryError> {
         sqlx::query(select_deployments!(
             "WHERE status NOT IN ('succeeded', 'failed') ORDER BY started_at, id"
