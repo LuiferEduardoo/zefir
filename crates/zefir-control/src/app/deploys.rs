@@ -1,0 +1,269 @@
+//! Deployments: queueing, rollback, history and crash recovery.
+
+use tracing::{error, info, warn};
+use zefir_agent::DeployRequest;
+use zefir_domain::{
+    DeployTrigger, Deployment, DeploymentEvent, DeploymentId, DeploymentStatus, DesiredState,
+    ImageRef, Project, Release, ReleaseId, Service,
+};
+
+use super::{AppError, ControlPlane};
+
+impl ControlPlane {
+    /// Queues a deployment of `image` and returns it (`queued`). The deployment runs
+    /// in the background; follow it with [`Self::deployment`] and
+    /// [`Self::deployment_events`].
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` service, `Invalid` image or definition (for example a referenced
+    /// secret that is not set), `Conflict` if a deployment is already running,
+    /// `Unavailable` without an agent.
+    pub async fn deploy(
+        &self,
+        project: &str,
+        service: &str,
+        image: &str,
+        trigger: DeployTrigger,
+    ) -> Result<Deployment, AppError> {
+        let image = ImageRef::new(image)?;
+        let (project, service) = self.find_service(project, service).await?;
+        self.queue_image(project, service, image, trigger).await
+    }
+
+    /// Redeploys a previous release (by default the one before the current
+    /// release), pinned to the digest it ran with.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` service or release, `Conflict` if there is no previous release or
+    /// a deployment is already running, `Unavailable` without an agent.
+    pub async fn rollback(
+        &self,
+        project: &str,
+        service: &str,
+        release: Option<ReleaseId>,
+    ) -> Result<Deployment, AppError> {
+        let (project, service) = self.find_service(project, service).await?;
+        let deployed = self
+            .repos
+            .releases
+            .list_deployed(service.id, self.options.retained_releases)
+            .await?;
+        let target = match release {
+            Some(id) => deployed.into_iter().find(|r| r.id == id).ok_or_else(|| {
+                AppError::NotFound(format!(
+                    "release `{id}` among the last {} deployed releases",
+                    self.options.retained_releases
+                ))
+            })?,
+            None => deployed.into_iter().nth(1).ok_or_else(|| {
+                AppError::Conflict(format!(
+                    "service `{}` has no previous release",
+                    service.name
+                ))
+            })?,
+        };
+        self.queue(project, service, target, false, DeployTrigger::Rollback)
+            .await
+    }
+
+    pub(super) async fn queue_image(
+        &self,
+        project: Project,
+        service: Service,
+        image: ImageRef,
+        trigger: DeployTrigger,
+    ) -> Result<Deployment, AppError> {
+        let release = Release::new(ReleaseId::generate(), service.id, image, self.clock.now());
+        self.queue(project, service, release, true, trigger).await
+    }
+
+    async fn queue(
+        &self,
+        project: Project,
+        mut service: Service,
+        release: Release,
+        new_release: bool,
+        trigger: DeployTrigger,
+    ) -> Result<Deployment, AppError> {
+        let agent = self.agent()?;
+        if service.shed {
+            return Err(AppError::Conflict(format!(
+                "service `{}` is shed to protect the node",
+                service.name
+            )));
+        }
+        if let Some(active) = self
+            .repos
+            .deployments
+            .list_by_service(service.id, 1)
+            .await?
+            .into_iter()
+            .find(|d| d.status.is_active())
+        {
+            return Err(AppError::Conflict(format!(
+                "deployment {} of `{}` is still {}",
+                active.id, service.name, active.status
+            )));
+        }
+
+        // Deploying records the image as the service's intent and implies running.
+        let now = self.clock.now();
+        if new_release {
+            service.image = release.image.clone();
+        }
+        service.desired_state = DesiredState::Running;
+        service.updated_at = now;
+        let definition = self.definition(project, service.clone()).await?;
+        definition.validate()?;
+
+        if new_release {
+            self.repos.releases.insert(&release).await?;
+        }
+        let deployment = Deployment {
+            id: DeploymentId::generate(),
+            service_id: service.id,
+            release_id: release.id,
+            status: DeploymentStatus::Queued,
+            trigger,
+            started_at: now,
+            finished_at: None,
+            error: None,
+        };
+        self.repos.deployments.insert(&deployment).await?;
+        self.repos.services.update(&service).await?;
+        self.repos
+            .deployments
+            .append_event(&DeploymentEvent {
+                deployment_id: deployment.id,
+                status: DeploymentStatus::Queued,
+                message: format!("{trigger} deployment of {} queued", release.pinned_image()),
+                at: now,
+            })
+            .await?;
+        info!(deployment = %deployment.id, service = %service.name, trigger = %trigger, "deployment queued");
+
+        let request = DeployRequest {
+            deployment: deployment.clone(),
+            release,
+            definition,
+        };
+        self.spawn(async move {
+            let id = request.deployment.id;
+            match agent.deploy(request).await {
+                Ok(done) => info!(deployment = %id, status = %done.status, "deployment finished"),
+                Err(err) => error!(deployment = %id, error = %err, "deployment could not run"),
+            }
+        });
+        Ok(deployment)
+    }
+
+    /// The last `limit` deployments of a service, most recent first.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` service.
+    pub async fn deployments(
+        &self,
+        project: &str,
+        service: &str,
+        limit: usize,
+    ) -> Result<Vec<Deployment>, AppError> {
+        let (_, service) = self.find_service(project, service).await?;
+        Ok(self
+            .repos
+            .deployments
+            .list_by_service(service.id, limit)
+            .await?)
+    }
+
+    /// A deployment and the release it rolls out.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`.
+    pub async fn deployment(&self, id: DeploymentId) -> Result<(Deployment, Release), AppError> {
+        let deployment = self
+            .repos
+            .deployments
+            .get(id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("deployment `{id}`")))?;
+        let release = self
+            .repos
+            .releases
+            .get(deployment.release_id)
+            .await?
+            .ok_or_else(|| AppError::Internal(format!("release of deployment {id} missing")))?;
+        Ok((deployment, release))
+    }
+
+    /// The progress events of a deployment.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`.
+    pub async fn deployment_events(
+        &self,
+        id: DeploymentId,
+    ) -> Result<Vec<DeploymentEvent>, AppError> {
+        self.deployment(id).await?;
+        Ok(self.repos.deployments.events(id).await?)
+    }
+
+    /// The rollback targets of a service: its last deployed releases, most recent
+    /// (live) first.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` service.
+    pub async fn releases(&self, project: &str, service: &str) -> Result<Vec<Release>, AppError> {
+        let (_, service) = self.find_service(project, service).await?;
+        Ok(self
+            .repos
+            .releases
+            .list_deployed(service.id, self.options.retained_releases)
+            .await?)
+    }
+
+    /// Cleans up deployments interrupted by a restart. Call once at startup, before
+    /// serving requests.
+    ///
+    /// # Errors
+    ///
+    /// Persistence failures listing deployments. Failures to recover a single
+    /// deployment are logged and skipped.
+    pub async fn recover(&self) -> Result<usize, AppError> {
+        let Some(agent) = self.agent.clone() else {
+            return Ok(0);
+        };
+        let active = self.repos.deployments.list_active().await?;
+        let count = active.len();
+        for deployment in active {
+            let id = deployment.id;
+            let result = async {
+                let service = self
+                    .repos
+                    .services
+                    .get(deployment.service_id)
+                    .await?
+                    .ok_or_else(|| AppError::NotFound(format!("service of deployment {id}")))?;
+                let project = self
+                    .repos
+                    .projects
+                    .get(service.project_id)
+                    .await?
+                    .ok_or_else(|| AppError::NotFound(format!("project of deployment {id}")))?;
+                let definition = self.definition(project, service).await?;
+                Ok::<_, AppError>(agent.recover(deployment, definition).await?)
+            }
+            .await;
+            match result {
+                Ok(done) => info!(deployment = %id, status = %done.status, "recovered deployment"),
+                Err(err) => warn!(deployment = %id, error = %err, "could not recover deployment"),
+            }
+        }
+        Ok(count)
+    }
+}

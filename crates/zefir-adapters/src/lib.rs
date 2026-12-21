@@ -10,6 +10,7 @@
 
 #[cfg(feature = "caddy")]
 pub mod caddy;
+pub mod clock;
 #[cfg(feature = "crypto")]
 pub mod crypto;
 #[cfg(feature = "docker")]

@@ -1,0 +1,459 @@
+//! Configuration: a TOML file overridden by `ZEFIR_*` environment variables.
+//!
+//! ```toml
+//! listen = "127.0.0.1:8443"
+//! data_dir = "/var/lib/zefir"
+//! master_key_file = "/etc/zefir/master.key"   # or ZEFIR_MASTER_KEY (base64)
+//! naming_prefix = "zefir"
+//!
+//! [caddy]
+//! admin_socket = "/run/zefir/caddy/caddy-admin.sock"   # default
+//! # admin_url = "http://127.0.0.1:2019"               # loopback only
+//! acme_email = "ops@example.com"
+//!
+//! [deploy]
+//! pull_policy = "always"          # always | if-missing | never
+//! readiness_timeout_secs = 120
+//! probe_interval_ms = 1000
+//! drain_delay_secs = 2
+//! retained_releases = 5
+//! ```
+//!
+//! See `docs/configuration.md` for every option and its environment variable.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+use thiserror::Error;
+use zefir_adapters::caddy::{AdminEndpoint, TlsIssuer};
+use zefir_agent::{DeployOptions, PullPolicy};
+
+/// Path read when no `--config` is given (if it exists).
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/zefir/zefir.toml";
+/// Default Caddy Admin API socket.
+pub const DEFAULT_ADMIN_SOCKET: &str = "/run/zefir/caddy/caddy-admin.sock";
+
+/// An invalid configuration.
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    /// The file could not be read.
+    #[error("cannot read {path}: {source}")]
+    Read {
+        /// The file.
+        path: String,
+        /// The I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The file is not valid TOML for this schema.
+    #[error("invalid configuration: {0}")]
+    Parse(String),
+    /// A value is invalid.
+    #[error("invalid configuration value `{key}`: {reason}")]
+    Invalid {
+        /// The option.
+        key: &'static str,
+        /// Why.
+        reason: String,
+    },
+}
+
+fn invalid(key: &'static str, reason: impl Into<String>) -> ConfigError {
+    ConfigError::Invalid {
+        key,
+        reason: reason.into(),
+    }
+}
+
+/// Top-level configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Config {
+    /// Address of the HTTP API (`ZEFIR_LISTEN`).
+    pub listen: SocketAddr,
+    /// Directory of `cp.db` and `agent.db` (`ZEFIR_DATA_DIR`).
+    pub data_dir: PathBuf,
+    /// Master key file, mode `0600` (`ZEFIR_MASTER_KEY_FILE`). `ZEFIR_MASTER_KEY`
+    /// (base64) takes precedence when set.
+    pub master_key_file: PathBuf,
+    /// Prefix of every Docker resource and Caddy route (`ZEFIR_NAMING_PREFIX`).
+    pub naming_prefix: String,
+    /// Caddy settings.
+    pub caddy: CaddySection,
+    /// Deploy pipeline settings.
+    pub deploy: DeploySection,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            listen: SocketAddr::from(([127, 0, 0, 1], 8443)),
+            data_dir: PathBuf::from("/var/lib/zefir"),
+            master_key_file: PathBuf::from("/etc/zefir/master.key"),
+            naming_prefix: "zefir".to_owned(),
+            caddy: CaddySection::default(),
+            deploy: DeploySection::default(),
+        }
+    }
+}
+
+/// `[caddy]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CaddySection {
+    /// Admin API Unix socket (`ZEFIR_CADDY_ADMIN_SOCKET`). Default
+    /// [`DEFAULT_ADMIN_SOCKET`].
+    pub admin_socket: Option<PathBuf>,
+    /// Admin API TCP URL, loopback only (`ZEFIR_CADDY_ADMIN_URL`). Mutually
+    /// exclusive with `admin_socket`.
+    pub admin_url: Option<String>,
+    /// ACME account email (`ZEFIR_ACME_EMAIL`).
+    pub acme_email: Option<String>,
+    /// ACME directory URL; default Let's Encrypt (`ZEFIR_ACME_CA`).
+    pub acme_ca: Option<String>,
+    /// Use Caddy's internal CA instead of ACME (tests and private networks).
+    pub internal_tls: bool,
+}
+
+/// `[deploy]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DeploySection {
+    /// `always`, `if-missing` or `never` (`ZEFIR_PULL_POLICY`).
+    pub pull_policy: String,
+    /// Time a candidate has to become ready (`ZEFIR_READINESS_TIMEOUT_SECS`).
+    pub readiness_timeout_secs: u64,
+    /// Time between readiness probes.
+    pub probe_interval_ms: u64,
+    /// Delay between cutover and stopping the old container.
+    pub drain_delay_secs: u64,
+    /// Deployed releases kept per service (`ZEFIR_RETAINED_RELEASES`).
+    pub retained_releases: usize,
+}
+
+impl Default for DeploySection {
+    fn default() -> Self {
+        let defaults = DeployOptions::default();
+        Self {
+            pull_policy: "always".to_owned(),
+            readiness_timeout_secs: defaults.readiness_timeout.as_secs(),
+            probe_interval_ms: u64::try_from(defaults.probe_interval.as_millis()).unwrap_or(1_000),
+            drain_delay_secs: defaults.drain_delay.as_secs(),
+            retained_releases: defaults.retained_releases,
+        }
+    }
+}
+
+impl Config {
+    /// Parses a TOML document (without environment overrides or validation).
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Parse`] for invalid TOML or unknown keys.
+    pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
+        toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))
+    }
+
+    /// Loads `path` (or [`DEFAULT_CONFIG_PATH`] if it exists, or the defaults),
+    /// applies `ZEFIR_*` environment overrides and validates the result.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ConfigError`].
+    pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
+        let default = Path::new(DEFAULT_CONFIG_PATH);
+        let path = path.or_else(|| default.exists().then_some(default));
+        let mut config = match path {
+            Some(path) => {
+                let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+                    path: path.display().to_string(),
+                    source,
+                })?;
+                Self::from_toml(&text)?
+            }
+            None => Self::default(),
+        };
+        config.apply_env(|key| std::env::var(key).ok())?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Applies `ZEFIR_*` overrides read through `env`.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Invalid`] for unparsable values.
+    pub fn apply_env(&mut self, env: impl Fn(&str) -> Option<String>) -> Result<(), ConfigError> {
+        if let Some(v) = env("ZEFIR_LISTEN") {
+            self.listen = v
+                .parse()
+                .map_err(|e| invalid("ZEFIR_LISTEN", format!("{e}")))?;
+        }
+        if let Some(v) = env("ZEFIR_DATA_DIR") {
+            self.data_dir = v.into();
+        }
+        if let Some(v) = env("ZEFIR_MASTER_KEY_FILE") {
+            self.master_key_file = v.into();
+        }
+        if let Some(v) = env("ZEFIR_NAMING_PREFIX") {
+            self.naming_prefix = v;
+        }
+        if let Some(v) = env("ZEFIR_CADDY_ADMIN_SOCKET") {
+            self.caddy.admin_socket = Some(v.into());
+            self.caddy.admin_url = None;
+        }
+        if let Some(v) = env("ZEFIR_CADDY_ADMIN_URL") {
+            self.caddy.admin_url = Some(v);
+            self.caddy.admin_socket = None;
+        }
+        if let Some(v) = env("ZEFIR_ACME_EMAIL") {
+            self.caddy.acme_email = Some(v);
+        }
+        if let Some(v) = env("ZEFIR_ACME_CA") {
+            self.caddy.acme_ca = Some(v);
+        }
+        if let Some(v) = env("ZEFIR_PULL_POLICY") {
+            self.deploy.pull_policy = v;
+        }
+        if let Some(v) = env("ZEFIR_READINESS_TIMEOUT_SECS") {
+            self.deploy.readiness_timeout_secs = v
+                .parse()
+                .map_err(|e| invalid("ZEFIR_READINESS_TIMEOUT_SECS", format!("{e}")))?;
+        }
+        if let Some(v) = env("ZEFIR_RETAINED_RELEASES") {
+            self.deploy.retained_releases = v
+                .parse()
+                .map_err(|e| invalid("ZEFIR_RETAINED_RELEASES", format!("{e}")))?;
+        }
+        Ok(())
+    }
+
+    /// Checks cross-field rules.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Invalid`] when:
+    /// - both a Caddy admin socket and URL are set;
+    /// - the admin URL is not plain HTTP on a loopback address (a TCP admin API
+    ///   reachable from containers can reconfigure all routing);
+    /// - the pull policy is unknown, or a deploy duration or retention is zero.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.caddy.admin_socket.is_some() && self.caddy.admin_url.is_some() {
+            return Err(invalid(
+                "caddy.admin_url",
+                "set either caddy.admin_socket or caddy.admin_url, not both",
+            ));
+        }
+        if let Some(url) = &self.caddy.admin_url
+            && !is_loopback_http(url)
+        {
+            return Err(invalid(
+                "caddy.admin_url",
+                "the Caddy Admin API must be a Unix socket or http:// on 127.0.0.1, [::1] or localhost",
+            ));
+        }
+        self.pull_policy()?;
+        if self.deploy.readiness_timeout_secs == 0 || self.deploy.probe_interval_ms == 0 {
+            return Err(invalid(
+                "deploy",
+                "readiness_timeout_secs and probe_interval_ms must be positive",
+            ));
+        }
+        if self.deploy.retained_releases == 0 {
+            return Err(invalid(
+                "deploy.retained_releases",
+                "keep at least one release (the live one)",
+            ));
+        }
+        zefir_domain::naming::ResourceNaming::new(self.naming_prefix.as_str())
+            .map_err(|e| invalid("naming_prefix", e.to_string()))?;
+        Ok(())
+    }
+
+    fn pull_policy(&self) -> Result<PullPolicy, ConfigError> {
+        match self.deploy.pull_policy.as_str() {
+            "always" => Ok(PullPolicy::Always),
+            "if-missing" => Ok(PullPolicy::IfMissing),
+            "never" => Ok(PullPolicy::Never),
+            other => Err(invalid(
+                "deploy.pull_policy",
+                format!("`{other}`: expected always, if-missing or never"),
+            )),
+        }
+    }
+
+    /// Where the Caddy Admin API listens.
+    #[must_use]
+    pub fn admin_endpoint(&self) -> AdminEndpoint {
+        match (&self.caddy.admin_url, &self.caddy.admin_socket) {
+            (Some(url), _) => AdminEndpoint::Http(url.clone()),
+            (None, Some(socket)) => AdminEndpoint::Unix(socket.clone()),
+            (None, None) => AdminEndpoint::Unix(PathBuf::from(DEFAULT_ADMIN_SOCKET)),
+        }
+    }
+
+    /// The certificate issuer for routed hostnames.
+    #[must_use]
+    pub fn tls_issuer(&self) -> TlsIssuer {
+        if self.caddy.internal_tls {
+            TlsIssuer::Internal
+        } else {
+            TlsIssuer::Acme {
+                email: self.caddy.acme_email.clone(),
+                ca: self.caddy.acme_ca.clone(),
+            }
+        }
+    }
+
+    /// The deploy pipeline options.
+    #[must_use]
+    pub fn deploy_options(&self) -> DeployOptions {
+        DeployOptions {
+            // `validate` rejected unknown policies.
+            pull_policy: self.pull_policy().unwrap_or_default(),
+            readiness_timeout: Duration::from_secs(self.deploy.readiness_timeout_secs),
+            probe_interval: Duration::from_millis(self.deploy.probe_interval_ms),
+            drain_delay: Duration::from_secs(self.deploy.drain_delay_secs),
+            retained_releases: self.deploy.retained_releases,
+        }
+    }
+
+    /// Path of the Control Plane database.
+    #[must_use]
+    pub fn control_db(&self) -> PathBuf {
+        self.data_dir.join("cp.db")
+    }
+
+    /// Path of the agent database.
+    #[must_use]
+    pub fn agent_db(&self) -> PathBuf {
+        self.data_dir.join("agent.db")
+    }
+}
+
+fn is_loopback_http(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    #[test]
+    fn defaults_are_secure_and_valid() {
+        let config = Config::default();
+        config.validate().unwrap();
+        assert!(config.listen.ip().is_loopback());
+        assert_eq!(
+            config.admin_endpoint(),
+            AdminEndpoint::Unix(DEFAULT_ADMIN_SOCKET.into())
+        );
+        assert_eq!(config.deploy_options(), DeployOptions::default());
+    }
+
+    #[test]
+    fn parses_a_full_file() {
+        let config = Config::from_toml(
+            r#"
+            listen = "0.0.0.0:9000"
+            data_dir = "/srv/zefir"
+            [caddy]
+            admin_url = "http://127.0.0.1:2019"
+            acme_email = "ops@example.com"
+            [deploy]
+            pull_policy = "if-missing"
+            readiness_timeout_secs = 30
+            retained_releases = 3
+            "#,
+        )
+        .unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.control_db(), PathBuf::from("/srv/zefir/cp.db"));
+        assert_eq!(
+            config.admin_endpoint(),
+            AdminEndpoint::Http("http://127.0.0.1:2019".into())
+        );
+        let options = config.deploy_options();
+        assert_eq!(options.pull_policy, PullPolicy::IfMissing);
+        assert_eq!(options.readiness_timeout, Duration::from_secs(30));
+        assert_eq!(options.retained_releases, 3);
+        assert!(Config::from_toml("unknown = 1").is_err());
+    }
+
+    #[test]
+    fn environment_overrides_the_file() {
+        let env: HashMap<&str, &str> = HashMap::from([
+            ("ZEFIR_LISTEN", "127.0.0.1:7000"),
+            ("ZEFIR_CADDY_ADMIN_URL", "http://localhost:2019"),
+            ("ZEFIR_RETAINED_RELEASES", "9"),
+        ]);
+        let mut config = Config::from_toml("[caddy]\nadmin_socket = \"/tmp/a.sock\"").unwrap();
+        config
+            .apply_env(|k| env.get(k).map(|v| (*v).to_owned()))
+            .unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.listen.port(), 7000);
+        assert_eq!(config.caddy.admin_socket, None);
+        assert_eq!(config.deploy.retained_releases, 9);
+        assert!(
+            config
+                .apply_env(|k| (k == "ZEFIR_LISTEN").then(|| "nope".to_owned()))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_admin_api_must_stay_local() {
+        for url in [
+            "http://127.0.0.1:2019",
+            "http://localhost:2019",
+            "http://[::1]:2019/",
+        ] {
+            assert!(is_loopback_http(url), "{url}");
+        }
+        for url in [
+            "http://0.0.0.0:2019",
+            "http://10.0.0.5:2019",
+            "http://caddy:2019",
+            "https://127.0.0.1:2019",
+            "127.0.0.1:2019",
+        ] {
+            assert!(!is_loopback_http(url), "{url}");
+            let mut config = Config::default();
+            config.caddy.admin_url = Some(url.to_owned());
+            assert!(config.validate().is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn rejects_bad_deploy_settings() {
+        for toml in [
+            "[deploy]\npull_policy = \"sometimes\"",
+            "[deploy]\nretained_releases = 0",
+            "[deploy]\nreadiness_timeout_secs = 0",
+            "naming_prefix = \"Bad_Prefix\"",
+            "[caddy]\nadmin_socket = \"/a\"\nadmin_url = \"http://127.0.0.1:1\"",
+        ] {
+            assert!(
+                Config::from_toml(toml).unwrap().validate().is_err(),
+                "{toml}"
+            );
+        }
+    }
+}

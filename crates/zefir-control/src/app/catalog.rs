@@ -1,0 +1,466 @@
+//! Projects, services and their domains.
+
+use std::collections::BTreeMap;
+use std::num::{NonZeroU16, NonZeroU32};
+use std::time::Duration;
+
+use serde::Deserialize;
+use tracing::{info, warn};
+use zefir_domain::{
+    DesiredState, DomainId, EnvKey, Exposure, Hostname, ImageRef, ProbeKind, ProbeSpec, Project,
+    ProjectId, ProjectName, SecretRef, Service, ServiceDomain, ServiceId, ServiceName, Tier,
+    ValidationError,
+};
+
+use super::{AppError, ControlPlane};
+
+/// Body of `POST /projects`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectInput {
+    /// Project name (slug).
+    pub name: String,
+    /// Create the project network without egress.
+    #[serde(default)]
+    pub internal_network: bool,
+}
+
+/// A readiness/health probe in a service body.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeInput {
+    /// `http` or `tcp`.
+    pub kind: String,
+    /// Path for HTTP probes.
+    pub path: Option<String>,
+    /// Container port; defaults to the public port.
+    pub port: Option<u16>,
+    /// Interval between health checks, in milliseconds.
+    pub interval_ms: Option<u64>,
+    /// Per-probe timeout, in milliseconds.
+    pub timeout_ms: Option<u64>,
+    /// Consecutive successes to become healthy (deploy readiness threshold).
+    pub healthy_threshold: Option<u32>,
+    /// Consecutive failures to become unhealthy.
+    pub unhealthy_threshold: Option<u32>,
+}
+
+/// Body of `POST /projects/{project}/services` and `PUT …/services/{service}` (a
+/// full replacement).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceInput {
+    /// Service name; required on creation, must match the path on update.
+    pub name: Option<String>,
+    /// Image to deploy by default.
+    pub image: String,
+    /// `critical`, `normal` (default) or `expendable`.
+    pub tier: Option<String>,
+    /// Container port served through Caddy; omit for internal services.
+    pub port: Option<u16>,
+    /// Plain environment variables.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Keys of the secrets injected as environment variables.
+    #[serde(default)]
+    pub secrets: Vec<String>,
+    /// Readiness/health probe.
+    pub probe: Option<ProbeInput>,
+    /// Grace period between `SIGTERM` and `SIGKILL`, in seconds (default 20).
+    pub stop_grace_secs: Option<u64>,
+    /// Migration command run before each deployment.
+    pub migrate_cmd: Option<Vec<String>>,
+    /// Hostnames routed to the service (public services only).
+    #[serde(default)]
+    pub domains: Vec<String>,
+}
+
+fn non_zero_port(port: u16, what: &'static str) -> Result<NonZeroU16, ValidationError> {
+    NonZeroU16::new(port).ok_or_else(|| ValidationError::new(what, "0", "must be 1-65535"))
+}
+
+fn threshold(value: Option<u32>) -> Result<NonZeroU32, ValidationError> {
+    match value {
+        None => Ok(ProbeSpec::DEFAULT_THRESHOLD),
+        Some(v) => NonZeroU32::new(v)
+            .ok_or_else(|| ValidationError::new("probe threshold", "0", "must be positive")),
+    }
+}
+
+impl ProbeInput {
+    fn to_spec(&self) -> Result<ProbeSpec, ValidationError> {
+        let defaults = ProbeSpec::tcp();
+        let kind = match (self.kind.as_str(), &self.path) {
+            ("http", Some(path)) => ProbeKind::Http { path: path.clone() },
+            ("http", None) => ProbeKind::Http { path: "/".into() },
+            ("tcp", None) => ProbeKind::Tcp,
+            ("tcp", Some(_)) => {
+                return Err(ValidationError::new(
+                    "probe",
+                    "tcp",
+                    "tcp probes take no path",
+                ));
+            }
+            (other, _) => {
+                return Err(ValidationError::new(
+                    "probe kind",
+                    other,
+                    "expected http or tcp",
+                ));
+            }
+        };
+        let spec = ProbeSpec {
+            kind,
+            port: self
+                .port
+                .map(|p| non_zero_port(p, "probe port"))
+                .transpose()?,
+            interval: self
+                .interval_ms
+                .map_or(defaults.interval, Duration::from_millis),
+            timeout: self
+                .timeout_ms
+                .map_or(defaults.timeout, Duration::from_millis),
+            healthy_threshold: threshold(self.healthy_threshold)?,
+            unhealthy_threshold: threshold(self.unhealthy_threshold)?,
+        };
+        spec.validate()?;
+        Ok(spec)
+    }
+}
+
+impl ServiceInput {
+    /// Applies the input to `service` (everything except identity, desired state
+    /// and shedding) and returns the requested hostnames.
+    fn apply(&self, service: &mut Service) -> Result<Vec<Hostname>, ValidationError> {
+        service.image = ImageRef::new(self.image.as_str())?;
+        service.tier = self
+            .tier
+            .as_deref()
+            .map_or(Ok(Tier::default()), str::parse)?;
+        service.exposure = match self.port {
+            Some(port) => Exposure::Public {
+                port: non_zero_port(port, "port")?,
+            },
+            None => Exposure::Internal,
+        };
+        service.env = self
+            .env
+            .iter()
+            .map(|(k, v)| Ok((EnvKey::new(k.as_str())?, v.clone())))
+            .collect::<Result<_, ValidationError>>()?;
+        service.secrets = self
+            .secrets
+            .iter()
+            .map(|k| {
+                Ok(SecretRef {
+                    key: EnvKey::new(k.as_str())?,
+                })
+            })
+            .collect::<Result<_, ValidationError>>()?;
+        service.probe = self.probe.as_ref().map(ProbeInput::to_spec).transpose()?;
+        service.stop_grace = self
+            .stop_grace_secs
+            .map_or(Service::DEFAULT_STOP_GRACE, Duration::from_secs);
+        service.migrate_cmd.clone_from(&self.migrate_cmd);
+        service.validate()?;
+        let hostnames = self
+            .domains
+            .iter()
+            .map(|h| Hostname::new(h.as_str()))
+            .collect::<Result<Vec<_>, _>>()?;
+        if !hostnames.is_empty() && !service.exposure.is_public() {
+            return Err(ValidationError::new(
+                "service",
+                service.name.as_str(),
+                "internal services cannot have domains",
+            ));
+        }
+        Ok(hostnames)
+    }
+}
+
+impl ControlPlane {
+    /// Creates a project.
+    ///
+    /// # Errors
+    ///
+    /// `Invalid` for a bad name, `Conflict` if it exists.
+    pub async fn create_project(&self, input: ProjectInput) -> Result<Project, AppError> {
+        let mut project = Project::new(
+            ProjectId::generate(),
+            ProjectName::new(input.name)?,
+            self.clock.now(),
+        );
+        project.internal_network = input.internal_network;
+        self.repos.projects.insert(&project).await?;
+        info!(project = %project.name, "project created");
+        Ok(project)
+    }
+
+    /// Lists projects.
+    ///
+    /// # Errors
+    ///
+    /// Persistence failures.
+    pub async fn projects(&self) -> Result<Vec<Project>, AppError> {
+        Ok(self.repos.projects.list().await?)
+    }
+
+    /// Loads a project.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` if it does not exist.
+    pub async fn project(&self, name: &str) -> Result<Project, AppError> {
+        self.find_project(name).await
+    }
+
+    /// Deletes a project after removing every one of its services from the node.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`, or agent/persistence failures.
+    pub async fn delete_project(&self, name: &str) -> Result<(), AppError> {
+        let project = self.find_project(name).await?;
+        for service in self.repos.services.list_by_project(project.id).await? {
+            self.remove_from_node(&project, service).await?;
+        }
+        self.repos.projects.delete(project.id).await?;
+        info!(project = %project.name, "project deleted");
+        Ok(())
+    }
+
+    /// Creates a service. It runs nothing until its first deployment; its domains
+    /// answer `503` until then.
+    ///
+    /// # Errors
+    ///
+    /// `Invalid` input, `Conflict` for duplicate names or hostnames.
+    pub async fn create_service(
+        &self,
+        project: &str,
+        input: ServiceInput,
+    ) -> Result<(Service, Vec<ServiceDomain>), AppError> {
+        let project = self.find_project(project).await?;
+        let name = input
+            .name
+            .as_deref()
+            .ok_or_else(|| ValidationError::new("service", "", "a name is required"))?;
+        let mut service = Service::new(
+            ServiceId::generate(),
+            project.id,
+            ServiceName::new(name)?,
+            ImageRef::new(input.image.as_str())?,
+            self.clock.now(),
+        );
+        let hostnames = input.apply(&mut service)?;
+        self.check_hostnames_free(service.id, &hostnames).await?;
+        self.repos.services.insert(&service).await?;
+        let domains = match self.replace_domains(&service, hostnames).await {
+            Ok(domains) => domains,
+            Err(err) => {
+                // Lost a race for a hostname: do not leave a half-created service.
+                self.repos.services.delete(service.id).await?;
+                return Err(err);
+            }
+        };
+        self.sync_route(&project, &service).await;
+        info!(service = %service.name, project = %project.name, "service created");
+        Ok((service, domains))
+    }
+
+    /// Lists the services of a project.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` project, persistence failures.
+    pub async fn services(&self, project: &str) -> Result<Vec<Service>, AppError> {
+        let project = self.find_project(project).await?;
+        Ok(self.repos.services.list_by_project(project.id).await?)
+    }
+
+    /// Loads a service and its domains.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`.
+    pub async fn service(
+        &self,
+        project: &str,
+        name: &str,
+    ) -> Result<(Service, Vec<ServiceDomain>), AppError> {
+        let (_, service) = self.find_service(project, name).await?;
+        let domains = self.repos.domains.list_by_service(service.id).await?;
+        Ok((service, domains))
+    }
+
+    /// Replaces a service's configuration. Takes effect for containers at the next
+    /// deployment; domain changes are routed immediately.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`, `Invalid` input, `Conflict` for hostnames used elsewhere.
+    pub async fn update_service(
+        &self,
+        project: &str,
+        name: &str,
+        input: ServiceInput,
+    ) -> Result<(Service, Vec<ServiceDomain>), AppError> {
+        let (project, mut service) = self.find_service(project, name).await?;
+        if input
+            .name
+            .as_deref()
+            .is_some_and(|n| n != service.name.as_str())
+        {
+            return Err(ValidationError::new(
+                "service",
+                service.name.as_str(),
+                "renaming a service is not supported",
+            )
+            .into());
+        }
+        let hostnames = input.apply(&mut service)?;
+        self.check_hostnames_free(service.id, &hostnames).await?;
+        service.updated_at = self.clock.now();
+        self.repos.services.update(&service).await?;
+        let domains = self.replace_domains(&service, hostnames).await?;
+        self.sync_route(&project, &service).await;
+        Ok((service, domains))
+    }
+
+    /// Removes a service from the node and deletes it.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`, agent or persistence failures.
+    pub async fn delete_service(&self, project: &str, name: &str) -> Result<(), AppError> {
+        let (project, service) = self.find_service(project, name).await?;
+        let id = service.id;
+        self.remove_from_node(&project, service).await?;
+        self.repos.services.delete(id).await?;
+        Ok(())
+    }
+
+    /// Starts a deployed service.
+    ///
+    /// # Errors
+    ///
+    /// `Unavailable` without an agent, `Conflict` if never deployed.
+    pub async fn start_service(&self, project: &str, name: &str) -> Result<(), AppError> {
+        let def = self
+            .set_desired_state(project, name, DesiredState::Running)
+            .await?;
+        self.agent()?.start(def).await?;
+        Ok(())
+    }
+
+    /// Stops a deployed service; its domains answer `503`.
+    ///
+    /// # Errors
+    ///
+    /// `Unavailable` without an agent, `Conflict` if never deployed.
+    pub async fn stop_service(&self, project: &str, name: &str) -> Result<(), AppError> {
+        let def = self
+            .set_desired_state(project, name, DesiredState::Stopped)
+            .await?;
+        self.agent()?.stop(def).await?;
+        Ok(())
+    }
+
+    /// Restarts a deployed service.
+    ///
+    /// # Errors
+    ///
+    /// `Unavailable` without an agent, `Conflict` if never deployed.
+    pub async fn restart_service(&self, project: &str, name: &str) -> Result<(), AppError> {
+        let def = self
+            .set_desired_state(project, name, DesiredState::Running)
+            .await?;
+        self.agent()?.restart(def).await?;
+        Ok(())
+    }
+
+    async fn set_desired_state(
+        &self,
+        project: &str,
+        name: &str,
+        state: DesiredState,
+    ) -> Result<zefir_agent::ServiceDefinition, AppError> {
+        self.agent()?;
+        let (project, mut service) = self.find_service(project, name).await?;
+        if service.desired_state != state {
+            service.desired_state = state;
+            service.updated_at = self.clock.now();
+            self.repos.services.update(&service).await?;
+        }
+        self.definition(project, service).await
+    }
+
+    async fn check_hostnames_free(
+        &self,
+        service: ServiceId,
+        hostnames: &[Hostname],
+    ) -> Result<(), AppError> {
+        for hostname in hostnames {
+            if let Some(owner) = self.repos.domains.find_by_hostname(hostname).await?
+                && owner.service_id != service
+            {
+                return Err(AppError::Conflict(format!(
+                    "hostname `{hostname}` is already routed to another service"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    async fn replace_domains(
+        &self,
+        service: &Service,
+        wanted: Vec<Hostname>,
+    ) -> Result<Vec<ServiceDomain>, AppError> {
+        let existing = self.repos.domains.list_by_service(service.id).await?;
+        for domain in &existing {
+            if !wanted.contains(&domain.hostname) {
+                self.repos.domains.delete(domain.id).await?;
+            }
+        }
+        for hostname in wanted {
+            if existing.iter().any(|d| d.hostname == hostname) {
+                continue;
+            }
+            self.repos
+                .domains
+                .insert(&ServiceDomain {
+                    id: DomainId::generate(),
+                    service_id: service.id,
+                    hostname,
+                    created_at: self.clock.now(),
+                })
+                .await?;
+        }
+        Ok(self.repos.domains.list_by_service(service.id).await?)
+    }
+
+    /// Best effort: a route that fails to sync is fixed by the next deployment.
+    async fn sync_route(&self, project: &Project, service: &Service) {
+        let Some(agent) = self.agent.clone() else {
+            return;
+        };
+        let result = match self.definition(project.clone(), service.clone()).await {
+            Ok(def) => agent.sync_route(def).await.map_err(AppError::from),
+            Err(err) => Err(err),
+        };
+        if let Err(err) = result {
+            warn!(service = %service.name, error = %err, "could not sync the route");
+        }
+    }
+
+    async fn remove_from_node(&self, project: &Project, service: Service) -> Result<(), AppError> {
+        if let Some(agent) = self.agent.clone() {
+            let def = self.definition(project.clone(), service).await?;
+            agent.remove(def).await?;
+        }
+        Ok(())
+    }
+}

@@ -5,6 +5,91 @@ deployments**: the new release starts next to the live one, must pass readiness
 probes, and only then receives traffic through an atomic proxy switch. A release
 that never becomes ready never receives a single request.
 
+## Triggering a deployment
+
+- **API**: `POST /api/v1/projects/{project}/services/{service}/deployments` with
+  `{"image": "…"}` and a bearer token (see [API](api.md)).
+- **Signed webhook** from CI: `POST /api/v1/hooks/deploy/{project}/{service}`,
+  authenticated with an HMAC-SHA256 signature instead of a token (below).
+
+Both return `202 Accepted` with the deployment id immediately; the deployment runs
+in the background. Follow it with `GET /api/v1/deployments/{id}` and
+`GET /api/v1/deployments/{id}/events`.
+
+### CI: GitHub Actions
+
+Create the service's signing secret once and store it in the repository's secrets
+(for example `ZEFIR_WEBHOOK_SECRET`), together with the Control Plane URL
+(`ZEFIR_URL`):
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $ZEFIR_TOKEN" \
+  https://zefir.example.com/api/v1/projects/shop/services/api/webhook-secret
+# {"secret":"<64 hex chars>", ...}  (shown once; calling it again rotates it)
+```
+
+Then build, push and deploy:
+
+```yaml
+name: deploy
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          push: true
+          tags: ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
+
+      - name: Deploy with Zefir
+        env:
+          ZEFIR_URL: ${{ secrets.ZEFIR_URL }}
+          ZEFIR_WEBHOOK_SECRET: ${{ secrets.ZEFIR_WEBHOOK_SECRET }}
+          # Deploy the exact digest that was just pushed.
+          IMAGE: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          body=$(printf '{"image":"%s"}' "$IMAGE")
+          ts=$(date +%s)
+          sig=$(printf '%s.%s' "$ts" "$body" \
+            | openssl dgst -sha256 -hmac "$ZEFIR_WEBHOOK_SECRET" \
+            | sed 's/^.*= //')
+          curl --fail-with-body -sS -X POST \
+            -H "Content-Type: application/json" \
+            -H "X-Zefir-Timestamp: $ts" \
+            -H "X-Zefir-Signature: sha256=$sig" \
+            --data "$body" \
+            "$ZEFIR_URL/api/v1/hooks/deploy/shop/api"
+```
+
+Notes:
+
+- The signature covers `"<timestamp>.<body>"` byte for byte: sign exactly the body
+  you send (`--data "$body"`, no reformatting).
+- The timestamp must be within 5 minutes of the server clock, and each signature is
+  accepted only once, so a captured request cannot be replayed.
+- `repository` names must be lowercase for GHCR; use a fixed image name if your
+  repository has uppercase letters.
+- The registry must be pullable from the server (public image, or
+  `docker login ghcr.io` on the server).
+
 ## The state machine
 
 Every deployment is a row in `deployments` that walks this state machine (pure code
@@ -62,6 +147,25 @@ without a probe gets a TCP probe on its public port; an internal service without
 probe only needs its container to keep running. The agent probes container
 addresses directly from the host, so the candidate is checked before Caddy ever
 sends it traffic.
+
+## Secrets
+
+Secrets are set through the API (`PUT …/secrets/{KEY}`), sealed with
+XChaCha20-Poly1305 under the master key, and only decrypted by the agent while it
+builds the environment of a candidate or migration container. A service lists the
+keys it needs in `secrets`; a deployment is refused (`400`) while a referenced key
+has no value. Changing a secret takes effect at the next deployment. See
+[security](security.md).
+
+## Migrations
+
+With `migrate_cmd` set (for example `["./api", "migrate"]`), every deployment runs
+the command in an ephemeral container of the **new** image before the candidate
+starts, with the same environment, secrets and networks as the service (so it can
+reach the database on the project network). The live release keeps serving while
+the migration runs, so migrations must be backwards compatible with it
+(expand/contract). A non-zero exit code fails the deployment before any candidate
+starts; the migration container is always removed.
 
 ## Automatic rollback
 

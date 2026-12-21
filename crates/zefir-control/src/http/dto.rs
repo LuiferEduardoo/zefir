@@ -1,0 +1,231 @@
+//! JSON response bodies. Timestamps are Unix milliseconds; secret values never
+//! appear. Field meanings are documented in `docs/api.md`.
+#![allow(missing_docs)]
+
+use serde::Serialize;
+use zefir_domain::{
+    ApiToken, Deployment, DeploymentEvent, Exposure, ProbeKind, Project, Release, Secret,
+    SecretScope, Service, ServiceDomain,
+};
+
+/// The placeholder shown instead of a secret value.
+pub const MASK: &str = "********";
+
+/// A project.
+#[derive(Debug, Serialize)]
+pub struct ProjectDto {
+    pub id: String,
+    pub name: String,
+    pub internal_network: bool,
+    pub created_at: i64,
+}
+
+impl From<&Project> for ProjectDto {
+    fn from(p: &Project) -> Self {
+        Self {
+            id: p.id.to_string(),
+            name: p.name.to_string(),
+            internal_network: p.internal_network,
+            created_at: p.created_at.as_millis(),
+        }
+    }
+}
+
+/// A probe.
+#[derive(Debug, Serialize)]
+pub struct ProbeDto {
+    pub kind: &'static str,
+    pub path: Option<String>,
+    pub port: Option<u16>,
+    pub interval_ms: u128,
+    pub timeout_ms: u128,
+    pub healthy_threshold: u32,
+    pub unhealthy_threshold: u32,
+}
+
+/// A service with its domains.
+#[derive(Debug, Serialize)]
+pub struct ServiceDto {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub image: String,
+    pub tier: String,
+    /// Public port; `null` for internal services.
+    pub port: Option<u16>,
+    /// Plain environment variable names (values are not returned).
+    pub env: Vec<String>,
+    /// Referenced secret keys.
+    pub secrets: Vec<String>,
+    pub probe: Option<ProbeDto>,
+    pub stop_grace_secs: u64,
+    pub migrate_cmd: Option<Vec<String>>,
+    pub desired_state: &'static str,
+    pub shed: bool,
+    pub domains: Vec<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl ServiceDto {
+    /// Builds the DTO of a service and its domains.
+    #[must_use]
+    pub fn new(s: &Service, domains: &[ServiceDomain]) -> Self {
+        Self {
+            id: s.id.to_string(),
+            project_id: s.project_id.to_string(),
+            name: s.name.to_string(),
+            image: s.image.to_string(),
+            tier: s.tier.to_string(),
+            port: match s.exposure {
+                Exposure::Public { port } => Some(port.get()),
+                Exposure::Internal => None,
+            },
+            env: s.env.iter().map(|(k, _)| k.to_string()).collect(),
+            secrets: s.secrets.iter().map(|r| r.key.to_string()).collect(),
+            probe: s.probe.as_ref().map(|p| ProbeDto {
+                kind: match p.kind {
+                    ProbeKind::Http { .. } => "http",
+                    ProbeKind::Tcp => "tcp",
+                },
+                path: match &p.kind {
+                    ProbeKind::Http { path } => Some(path.clone()),
+                    ProbeKind::Tcp => None,
+                },
+                port: p.port.map(std::num::NonZeroU16::get),
+                interval_ms: p.interval.as_millis(),
+                timeout_ms: p.timeout.as_millis(),
+                healthy_threshold: p.healthy_threshold.get(),
+                unhealthy_threshold: p.unhealthy_threshold.get(),
+            }),
+            stop_grace_secs: s.stop_grace.as_secs(),
+            migrate_cmd: s.migrate_cmd.clone(),
+            desired_state: s.desired_state.as_str(),
+            shed: s.shed,
+            domains: domains.iter().map(|d| d.hostname.to_string()).collect(),
+            created_at: s.created_at.as_millis(),
+            updated_at: s.updated_at.as_millis(),
+        }
+    }
+}
+
+/// A secret, masked.
+#[derive(Debug, Serialize)]
+pub struct SecretDto {
+    pub key: String,
+    /// `project` or `service`.
+    pub scope: &'static str,
+    /// Always [`MASK`].
+    pub value: &'static str,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl From<&Secret> for SecretDto {
+    fn from(s: &Secret) -> Self {
+        Self {
+            key: s.key.to_string(),
+            scope: match s.scope {
+                SecretScope::Project(_) => "project",
+                SecretScope::Service(_) => "service",
+            },
+            value: MASK,
+            created_at: s.created_at.as_millis(),
+            updated_at: s.updated_at.as_millis(),
+        }
+    }
+}
+
+/// A deployment.
+#[derive(Debug, Serialize)]
+pub struct DeploymentDto {
+    pub id: String,
+    pub service_id: String,
+    pub release_id: String,
+    pub status: &'static str,
+    pub trigger: &'static str,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub error: Option<String>,
+    /// The image being deployed, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+impl From<&Deployment> for DeploymentDto {
+    fn from(d: &Deployment) -> Self {
+        Self {
+            id: d.id.to_string(),
+            service_id: d.service_id.to_string(),
+            release_id: d.release_id.to_string(),
+            status: d.status.as_str(),
+            trigger: d.trigger.as_str(),
+            started_at: d.started_at.as_millis(),
+            finished_at: d.finished_at.map(zefir_domain::Timestamp::as_millis),
+            error: d.error.clone(),
+            image: None,
+        }
+    }
+}
+
+/// A deployment progress event.
+#[derive(Debug, Serialize)]
+pub struct EventDto {
+    pub status: &'static str,
+    pub message: String,
+    pub at: i64,
+}
+
+impl From<&DeploymentEvent> for EventDto {
+    fn from(e: &DeploymentEvent) -> Self {
+        Self {
+            status: e.status.as_str(),
+            message: e.message.clone(),
+            at: e.at.as_millis(),
+        }
+    }
+}
+
+/// A release.
+#[derive(Debug, Serialize)]
+pub struct ReleaseDto {
+    pub id: String,
+    pub image: String,
+    pub digest: Option<String>,
+    pub created_at: i64,
+    pub deployed_at: Option<i64>,
+}
+
+impl From<&Release> for ReleaseDto {
+    fn from(r: &Release) -> Self {
+        Self {
+            id: r.id.to_string(),
+            image: r.image.to_string(),
+            digest: r.digest.as_ref().map(ToString::to_string),
+            created_at: r.created_at.as_millis(),
+            deployed_at: r.deployed_at.map(zefir_domain::Timestamp::as_millis),
+        }
+    }
+}
+
+/// An API token's metadata (never its value).
+#[derive(Debug, Serialize)]
+pub struct TokenDto {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub expires_at: Option<i64>,
+    pub last_used_at: Option<i64>,
+}
+
+impl From<&ApiToken> for TokenDto {
+    fn from(t: &ApiToken) -> Self {
+        Self {
+            id: t.id.to_string(),
+            name: t.name.clone(),
+            created_at: t.created_at.as_millis(),
+            expires_at: t.expires_at.map(zefir_domain::Timestamp::as_millis),
+            last_used_at: t.last_used_at.map(zefir_domain::Timestamp::as_millis),
+        }
+    }
+}

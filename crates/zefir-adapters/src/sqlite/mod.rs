@@ -14,9 +14,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use sqlx::migrate::Migrator;
-use sqlx::sqlite::{
-    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
-};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use thiserror::Error;
 
 mod auth;
@@ -31,6 +29,8 @@ pub use deploys::{SqliteDeploymentRepository, SqliteReleaseRepository};
 pub use instances::SqliteInstanceRepository;
 pub use repositories::{SqliteDomainRepository, SqliteProjectRepository, SqliteServiceRepository};
 pub use secrets::SqliteSecretRepository;
+/// The connection pool type returned by [`open`] and [`open_in_memory`].
+pub use sqlx::sqlite::SqlitePool;
 
 static CONTROL_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/control");
 static AGENT_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/agent");

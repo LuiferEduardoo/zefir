@@ -24,7 +24,7 @@ flowchart TD
 | `zefir-domain` | Domain | Entities (`Project`, `Service`, `ServiceDomain`, `Release`, `Deployment`, `Secret`, `Node`), validated value objects (`ServiceName`, `Hostname`, `ImageRef`, …), policies, resource naming, and the **ports**. Pure: no I/O, no async runtime. |
 | `zefir-adapters` | Adapters | Implementations of the ports, each behind a cargo feature: `docker` (bollard), `caddy` (Caddy Admin API via reqwest), `sqlite` (sqlx + migrations), `crypto` (XChaCha20-Poly1305 secret cipher), `probe` (TCP/HTTP readiness probes). Later: procfs, notifiers. |
 | `zefir-agent` | Application | Per-node use cases: `Deployer` (blue-green deployments, rollback, crash recovery, image pruning; see [`deployments.md`](deployments.md)) and `ServiceManager` (start/stop/restart/remove, route sync). Later: reconcilers, shedder, health monitor. Library + binary. |
-| `zefir-control` | Application | Control Plane: HTTP API, deploy webhooks, auth, alert routing, embedded dashboard. Library + binary. Placeholder until M2/M5. |
+| `zefir-control` | Application | Control Plane: HTTP API (axum), signed deploy webhooks, API tokens, deploy queue, crash recovery at startup; later alert routing and the embedded dashboard (M5). Talks to agents through the `NodeAgent` seam (`InProcessAgent` in all-in-one mode). Library + binary. |
 | `zefir-proto` | Protocol | gRPC `AgentService` for remote agents. Placeholder until M6. |
 | `zefir-cli` | Application | The `zefir` command-line client. Placeholder until M5. |
 

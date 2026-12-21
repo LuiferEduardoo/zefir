@@ -14,6 +14,7 @@ authors = ["LuiferEduardoo"]
 # Internal crates
 zefir-domain = { path = "crates/zefir-domain" }
 zefir-adapters = { path = "crates/zefir-adapters" }
+zefir-agent = { path = "crates/zefir-agent" }
 
 # Errors
 anyhow = "1.0.105"
@@ -39,9 +40,20 @@ getrandom = { version = "0.4", features = ["std"] }
 base64 = "0.22"
 sha2 = "0.11"
 hex = "0.4"
+hmac = "0.13"
+subtle = "2.6"
+
+# Control Plane
+axum = "0.8.9"
+tower = { version = "0.5.3", features = ["util"] }
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2"
+clap = { version = "4.6", features = ["derive", "env"] }
+http-body-util = "0.1.5"
 
 # Observability
 tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.20", features = ["env-filter", "fmt", "json"] }
 
 # Testing
 mockall = "0.15.0"
