@@ -104,6 +104,52 @@ impl FromStr for DeploymentStatus {
     }
 }
 
+/// What started a deployment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DeployTrigger {
+    /// An operator, through the API, CLI or dashboard.
+    #[default]
+    Manual,
+    /// A signed CI webhook.
+    Webhook,
+    /// A manual rollback to a previous release.
+    Rollback,
+}
+
+impl DeployTrigger {
+    /// Every trigger.
+    pub const ALL: [Self; 3] = [Self::Manual, Self::Webhook, Self::Rollback];
+
+    /// Stable string form, used for persistence.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Webhook => "webhook",
+            Self::Rollback => "rollback",
+        }
+    }
+}
+
+impl fmt::Display for DeployTrigger {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for DeployTrigger {
+    type Err = ValidationError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|t| t.as_str() == s)
+            .ok_or_else(|| {
+                ValidationError::new("deploy trigger", s, "expected manual, webhook or rollback")
+            })
+    }
+}
+
 /// One attempt to roll a [`Release`] out to a service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deployment {
@@ -115,6 +161,8 @@ pub struct Deployment {
     pub release_id: ReleaseId,
     /// Current state.
     pub status: DeploymentStatus,
+    /// What started the deployment.
+    pub trigger: DeployTrigger,
     /// When the deployment was queued.
     pub started_at: Timestamp,
     /// When the deployment reached a terminal state.
@@ -133,6 +181,14 @@ mod tests {
             assert_eq!(status.as_str().parse::<DeploymentStatus>().unwrap(), status);
         }
         assert!("nope".parse::<DeploymentStatus>().is_err());
+    }
+
+    #[test]
+    fn trigger_round_trips_through_strings() {
+        for trigger in DeployTrigger::ALL {
+            assert_eq!(trigger.as_str().parse::<DeployTrigger>().unwrap(), trigger);
+        }
+        assert!("cron".parse::<DeployTrigger>().is_err());
     }
 
     #[test]

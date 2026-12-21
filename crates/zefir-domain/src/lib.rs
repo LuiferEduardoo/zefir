@@ -11,6 +11,7 @@
 //! [`ServiceName`], [`Hostname`] or [`ImageRef`] that exists is valid. Aggregates such
 //! as [`Service`] additionally expose `validate` methods for cross-field rules.
 
+mod deploy;
 mod error;
 mod hostname;
 mod id;
@@ -27,6 +28,7 @@ mod time;
 
 pub mod ports;
 
+pub use deploy::{DeployMachine, InvalidTransition};
 pub use error::ValidationError;
 pub use hostname::Hostname;
 pub use id::{DeploymentId, DomainId, NodeId, ProjectId, ReleaseId, SecretId, ServiceId};
@@ -35,7 +37,7 @@ pub use name::{MAX_SLUG_LEN, NodeName, NodeTag, ProjectName, ServiceName};
 pub use node::Node;
 pub use probe::{ProbeKind, ProbeSpec};
 pub use project::Project;
-pub use release::{Deployment, DeploymentStatus, Release};
+pub use release::{DeployTrigger, Deployment, DeploymentStatus, Release};
 pub use secret::{EnvKey, SealedSecret, Secret, SecretRef, SecretScope, SecretValue};
 pub use service::{DesiredState, EnvVars, Exposure, Service, ServiceDomain, Tier};
 pub use time::Timestamp;
