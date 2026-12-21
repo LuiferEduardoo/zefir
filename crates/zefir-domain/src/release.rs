@@ -1,0 +1,149 @@
+//! Releases (immutable image versions of a service) and deployments (attempts to roll
+//! a release out).
+
+use std::fmt;
+use std::str::FromStr;
+
+use crate::{DeploymentId, ImageRef, ReleaseId, ServiceId, Timestamp, ValidationError};
+
+/// An immutable, deployable version of a service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    /// Identifier.
+    pub id: ReleaseId,
+    /// The service this release belongs to.
+    pub service_id: ServiceId,
+    /// The image to run, ideally pinned by digest.
+    pub image: ImageRef,
+    /// Creation time.
+    pub created_at: Timestamp,
+}
+
+/// The state of a deployment. Transitions are implemented with blue-green deploys
+/// (milestone M2):
+///
+/// `Queued → Pulling → Migrating? → StartingCandidate → Probing → CuttingOver →
+/// Draining → Succeeded`; any failure goes through `RollingBack → Failed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeploymentStatus {
+    /// Waiting for the service's deploy lock.
+    Queued,
+    /// Pulling the release image.
+    Pulling,
+    /// Running the optional migration container.
+    Migrating,
+    /// Starting the candidate container.
+    StartingCandidate,
+    /// Waiting for the candidate to pass its readiness probe.
+    Probing,
+    /// Switching proxy upstreams to the candidate.
+    CuttingOver,
+    /// Gracefully stopping the previous container.
+    Draining,
+    /// Finished successfully.
+    Succeeded,
+    /// Undoing a failed deployment.
+    RollingBack,
+    /// Finished unsuccessfully; the previous release keeps serving.
+    Failed,
+}
+
+impl DeploymentStatus {
+    /// Every status, in lifecycle order.
+    pub const ALL: [Self; 10] = [
+        Self::Queued,
+        Self::Pulling,
+        Self::Migrating,
+        Self::StartingCandidate,
+        Self::Probing,
+        Self::CuttingOver,
+        Self::Draining,
+        Self::Succeeded,
+        Self::RollingBack,
+        Self::Failed,
+    ];
+
+    /// Stable string form, used for persistence.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Pulling => "pulling",
+            Self::Migrating => "migrating",
+            Self::StartingCandidate => "starting_candidate",
+            Self::Probing => "probing",
+            Self::CuttingOver => "cutting_over",
+            Self::Draining => "draining",
+            Self::Succeeded => "succeeded",
+            Self::RollingBack => "rolling_back",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// Returns `true` once the deployment can no longer change.
+    #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Succeeded | Self::Failed)
+    }
+}
+
+impl fmt::Display for DeploymentStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for DeploymentStatus {
+    type Err = ValidationError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == s)
+            .ok_or_else(|| ValidationError::new("deployment status", s, "unknown status"))
+    }
+}
+
+/// One attempt to roll a [`Release`] out to a service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deployment {
+    /// Identifier.
+    pub id: DeploymentId,
+    /// Target service.
+    pub service_id: ServiceId,
+    /// Release being deployed.
+    pub release_id: ReleaseId,
+    /// Current state.
+    pub status: DeploymentStatus,
+    /// When the deployment was queued.
+    pub started_at: Timestamp,
+    /// When the deployment reached a terminal state.
+    pub finished_at: Option<Timestamp>,
+    /// Failure reason, when `status` is [`DeploymentStatus::Failed`].
+    pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_round_trips_through_strings() {
+        for status in DeploymentStatus::ALL {
+            assert_eq!(status.as_str().parse::<DeploymentStatus>().unwrap(), status);
+        }
+        assert!("nope".parse::<DeploymentStatus>().is_err());
+    }
+
+    #[test]
+    fn only_succeeded_and_failed_are_terminal() {
+        let terminal: Vec<_> = DeploymentStatus::ALL
+            .into_iter()
+            .filter(|s| s.is_terminal())
+            .collect();
+        assert_eq!(
+            terminal,
+            [DeploymentStatus::Succeeded, DeploymentStatus::Failed]
+        );
+    }
+}

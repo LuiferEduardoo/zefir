@@ -1,0 +1,117 @@
+//! Strongly typed identifiers.
+//!
+//! Every aggregate has its own identifier type so that a [`ServiceId`] can never be
+//! passed where a [`ProjectId`] is expected. Identifiers are UUIDs; new ones are
+//! time-ordered (`UUIDv7`) so they sort by creation time in SQLite indexes.
+
+use std::fmt;
+use std::str::FromStr;
+
+use uuid::Uuid;
+
+use crate::ValidationError;
+
+macro_rules! define_id {
+    ($(#[$meta:meta])* $name:ident, $kind:literal) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(Uuid);
+
+        impl $name {
+            /// Generates a new, time-ordered (`UUIDv7`) identifier.
+            #[must_use]
+            pub fn generate() -> Self {
+                Self(Uuid::now_v7())
+            }
+
+            /// Wraps an existing UUID.
+            #[must_use]
+            pub const fn from_uuid(uuid: Uuid) -> Self {
+                Self(uuid)
+            }
+
+            /// Returns the underlying UUID.
+            #[must_use]
+            pub const fn as_uuid(&self) -> Uuid {
+                self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.0, f)
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = ValidationError;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                Uuid::parse_str(s)
+                    .map(Self)
+                    .map_err(|e| ValidationError::new($kind, s, e.to_string()))
+            }
+        }
+    };
+}
+
+define_id!(
+    /// Identifies a [`crate::Node`] (a server running an agent).
+    NodeId,
+    "node id"
+);
+define_id!(
+    /// Identifies a [`crate::Project`].
+    ProjectId,
+    "project id"
+);
+define_id!(
+    /// Identifies a [`crate::Service`].
+    ServiceId,
+    "service id"
+);
+define_id!(
+    /// Identifies a [`crate::ServiceDomain`].
+    DomainId,
+    "domain id"
+);
+define_id!(
+    /// Identifies a [`crate::Release`].
+    ReleaseId,
+    "release id"
+);
+define_id!(
+    /// Identifies a [`crate::Deployment`].
+    DeploymentId,
+    "deployment id"
+);
+define_id!(
+    /// Identifies a [`crate::Secret`].
+    SecretId,
+    "secret id"
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_round_trip_through_strings() {
+        let id = ServiceId::generate();
+        let parsed: ServiceId = id.to_string().parse().unwrap();
+        assert_eq!(id, parsed);
+    }
+
+    #[test]
+    fn invalid_id_is_rejected() {
+        let err = "not-a-uuid".parse::<ProjectId>().unwrap_err();
+        assert_eq!(err.kind, "project id");
+    }
+
+    #[test]
+    fn generated_ids_are_time_ordered() {
+        let a = ReleaseId::generate();
+        let b = ReleaseId::generate();
+        assert!(a < b);
+    }
+}

@@ -1,0 +1,30 @@
+//! Domain errors.
+
+use thiserror::Error;
+
+/// A value or an aggregate violates a domain rule.
+///
+/// Validation happens at construction time: once a value object (such as
+/// [`crate::ServiceName`] or [`crate::Hostname`]) exists, it is valid.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("invalid {kind} `{value}`: {reason}")]
+pub struct ValidationError {
+    /// What was being validated (for example `"service name"`).
+    pub kind: &'static str,
+    /// The offending input (never a secret value).
+    pub value: String,
+    /// Human-readable explanation of the violated rule.
+    pub reason: String,
+}
+
+impl ValidationError {
+    /// Builds a new validation error.
+    #[must_use]
+    pub fn new(kind: &'static str, value: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            kind,
+            value: value.into(),
+            reason: reason.into(),
+        }
+    }
+}

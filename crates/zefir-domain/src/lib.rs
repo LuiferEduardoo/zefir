@@ -6,3 +6,33 @@
 //! This crate performs no I/O, owns no async runtime and knows nothing about Docker,
 //! HTTP or SQL. Adapters (`zefir-adapters`) and applications (`zefir-agent`,
 //! `zefir-control`, `zefir-cli`) depend on it; it never depends on them.
+//!
+//! Values are validated when they are constructed ("parse, don't validate"): a
+//! [`ServiceName`], [`Hostname`] or [`ImageRef`] that exists is valid. Aggregates such
+//! as [`Service`] additionally expose `validate` methods for cross-field rules.
+
+mod error;
+mod hostname;
+mod id;
+mod image;
+mod name;
+mod node;
+mod probe;
+mod project;
+mod release;
+mod secret;
+mod service;
+mod time;
+
+pub use error::ValidationError;
+pub use hostname::Hostname;
+pub use id::{DeploymentId, DomainId, NodeId, ProjectId, ReleaseId, SecretId, ServiceId};
+pub use image::ImageRef;
+pub use name::{MAX_SLUG_LEN, NodeName, NodeTag, ProjectName, ServiceName};
+pub use node::Node;
+pub use probe::{ProbeKind, ProbeSpec};
+pub use project::Project;
+pub use release::{Deployment, DeploymentStatus, Release};
+pub use secret::{EnvKey, SealedSecret, Secret, SecretRef, SecretScope, SecretValue};
+pub use service::{DesiredState, EnvVars, Exposure, Service, ServiceDomain, Tier};
+pub use time::Timestamp;
