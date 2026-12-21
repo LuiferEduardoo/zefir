@@ -4,7 +4,9 @@
 
 Zefir gives you the parts of a PaaS that actually matter on a $5–$40 VPS — **zero-downtime deploys from GitHub Actions, automatic HTTPS, encrypted secrets, native monitoring and alerts, and smart resource protection** — without Kubernetes, without Prometheus/Grafana, and without SSH-ing into servers.
 
-> **Status:** early development. APIs and configuration may change before `v1.0`.
+> **Status:** early development — not usable yet. The foundation (domain model, SQLite
+> schema, Docker and Caddy adapters, service lifecycle) is in place; deploys, the
+> Control Plane API, the dashboard and the CLI are not. See [Roadmap](#roadmap).
 
 ## Why Zefir?
 
@@ -57,28 +59,51 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 
 | Crate | Role |
 |---|---|
-| `zefir-domain` | Pure domain: entities, deploy state machine, shedding controller, ports |
-| `zefir-adapters` | Docker, Caddy, procfs, SQLite, crypto, notifiers |
-| `zefir-proto` | Agent ↔ Control Plane protocol |
-| `zefir-agent` | Per-server agent |
-| `zefir-control` | Control Plane: API, webhooks, embedded dashboard |
-| `zefir-cli` | `zefir` command-line client |
-| `web/` | SvelteKit dashboard (embedded in `zefir-control`) |
+| `zefir-domain` | Pure domain: entities, validation, policies, ports (traits) |
+| `zefir-adapters` | Docker (bollard), Caddy Admin API, SQLite (sqlx); later procfs, crypto, notifiers |
+| `zefir-proto` | Agent ↔ Control Plane protocol (placeholder until M6) |
+| `zefir-agent` | Per-server agent: service lifecycle use cases |
+| `zefir-control` | Control Plane: API, webhooks, embedded dashboard (placeholder) |
+| `zefir-cli` | `zefir` command-line client (placeholder) |
+| `web/` | SvelteKit dashboard, embedded in `zefir-control` (M5) |
+
+## Roadmap
+
+| Milestone | Scope | Status |
+|---|---|---|
+| M0 | Workspace, lints, CI, domain model and ports, SQLite migrations | Done |
+| M1 | Docker and Caddy adapters, service create/start/stop, domains + TLS, network isolation | Done |
+| M2 | Deploy webhook, blue-green deploys, rollback, encrypted secrets, image pruning | Planned |
+| M3 | Metrics, health checks, crash-loop detection, notifiers, heartbeats | Planned |
+| M4 | Priority Shedding | Planned |
+| M5 | Dashboard and CLI | Planned |
+| M6 | Multi-server: remote agents over gRPC/mTLS, onboarding, placement | Planned |
+
+The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](docs/plans/0001-zefir-architecture-and-roadmap.md).
 
 ## Quick start
 
-> Installation instructions will be published with the first release. To build from source:
+> There is nothing to install yet: the binaries are placeholders until the Control
+> Plane and agent are wired up (M2). Installation instructions will be published with
+> the first release.
+
+To build and test from source (Rust stable; Docker only for integration tests):
 
 ```bash
 git clone https://github.com/LuiferEduardoo/zefir.git
 cd zefir
-(cd web && npm ci && npm run build)
-cargo build --release
+cargo build --workspace
+cargo test --workspace                 # unit + SQLite tests
+cargo test --workspace -- --ignored    # Docker + Caddy integration tests
 ```
+
+See [`docs/development.md`](docs/development.md) for details.
 
 ## Documentation
 
-- [Architecture](docs/architecture.md)
+- [Architecture](docs/architecture.md) — crates, ports, dependency rule, ownership
+- [Networking, domains & TLS](docs/networking.md) — isolation model and Caddy integration
+- [Development](docs/development.md) — setup, commands, test conventions
 - [Plans & roadmap](docs/plans/)
 
 ## Contributing
