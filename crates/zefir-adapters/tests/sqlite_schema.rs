@@ -39,6 +39,7 @@ async fn control_schema_has_every_planned_table() {
         "alerts",
         "metric_rollups",
         "audit_log",
+        "sessions",
         "webhook_nonces",
         "enroll_tokens",
         "service_webhooks",

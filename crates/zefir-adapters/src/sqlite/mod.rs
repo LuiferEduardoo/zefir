@@ -27,6 +27,7 @@ mod rollups;
 mod rows;
 mod secrets;
 mod shedding;
+mod users;
 
 pub use alerts::{SqliteAlertChannelRepository, SqliteAlertRepository};
 pub use auth::{SqliteApiTokenRepository, SqliteWebhookRepository};
@@ -38,6 +39,7 @@ pub use secrets::SqliteSecretRepository;
 pub use shedding::SqliteShedStateRepository;
 /// The connection pool type returned by [`open`] and [`open_in_memory`].
 pub use sqlx::sqlite::SqlitePool;
+pub use users::{SqliteAuditRepository, SqliteSessionRepository, SqliteUserRepository};
 
 static CONTROL_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/control");
 static AGENT_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/agent");
