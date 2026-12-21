@@ -22,7 +22,7 @@ flowchart TD
 | Crate | Layer | Role |
 |---|---|---|
 | `zefir-domain` | Domain | Entities (`Project`, `Service`, `ServiceDomain`, `Release`, `Deployment`, `Secret`, `Node`), validated value objects (`ServiceName`, `Hostname`, `ImageRef`, …), policies, resource naming, and the **ports**. Pure: no I/O, no async runtime. |
-| `zefir-adapters` | Adapters | Implementations of the ports, each behind a cargo feature: `docker` (bollard), `caddy` (Caddy Admin API via reqwest), `sqlite` (sqlx + migrations). Later: procfs, crypto, notifiers. |
+| `zefir-adapters` | Adapters | Implementations of the ports, each behind a cargo feature: `docker` (bollard), `caddy` (Caddy Admin API via reqwest), `sqlite` (sqlx + migrations), `crypto` (XChaCha20-Poly1305 secret cipher). Later: procfs, notifiers. |
 | `zefir-agent` | Application | Per-node use cases (`ServiceManager`: create/start/stop/restart/remove a service) and, later, reconcilers, deployer, shedder, prober. Library + binary. |
 | `zefir-control` | Application | Control Plane: HTTP API, deploy webhooks, auth, alert routing, embedded dashboard. Library + binary. Placeholder until M2/M5. |
 | `zefir-proto` | Protocol | gRPC `AgentService` for remote agents. Placeholder until M6. |
@@ -51,7 +51,8 @@ All ports live in `zefir_domain::ports`.
 | `ContainerRuntime` | Networks, containers, images, logs, stats, events | `adapters::docker::DockerRuntime` (M1) |
 | `ProxyGateway` | Host-based routes, atomic upstream switch, maintenance (503) | `adapters::caddy::CaddyGateway` (M1) |
 | `ProjectRepository`, `ServiceRepository`, `DomainRepository` | Control Plane intent | `adapters::sqlite::Sqlite*Repository` (M1) |
-| `SecretCipher` | Authenticated encryption of secrets at rest | XChaCha20-Poly1305 (M2) |
+| `SecretCipher` | Authenticated encryption of secrets at rest | `adapters::crypto::XChaChaCipher` (M2) |
+| `SecretRepository` | Sealed secrets per project or service | `adapters::sqlite::SqliteSecretRepository` (M2) |
 | `MetricsSource` | Host CPU / RAM / disk / network | procfs (M3) |
 | `Notifier` | Alert delivery | Telegram, Discord, Slack (M3) |
 | `Clock` | Current time; `ManualClock` for deterministic tests | system clock |

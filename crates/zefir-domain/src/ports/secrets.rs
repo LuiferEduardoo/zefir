@@ -1,4 +1,5 @@
-//! The secret encryption port (XChaCha20-Poly1305 adapter arrives in milestone M2).
+//! The secret encryption port (implemented with XChaCha20-Poly1305 in
+//! `zefir_adapters::crypto`).
 
 use thiserror::Error;
 

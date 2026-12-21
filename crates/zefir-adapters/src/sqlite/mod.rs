@@ -20,8 +20,11 @@ use sqlx::sqlite::{
 use thiserror::Error;
 
 mod repositories;
+mod rows;
+mod secrets;
 
 pub use repositories::{SqliteDomainRepository, SqliteProjectRepository, SqliteServiceRepository};
+pub use secrets::SqliteSecretRepository;
 
 static CONTROL_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/control");
 static AGENT_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/agent");

@@ -6,6 +6,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use zeroize::Zeroizing;
+
 use crate::{ProjectId, SecretId, ServiceId, Timestamp, ValidationError};
 
 /// The name of an environment variable (`[A-Za-z_][A-Za-z0-9_]*`, at most 128 chars).
@@ -76,9 +78,30 @@ pub enum SecretScope {
     Service(ServiceId),
 }
 
+impl fmt::Display for SecretScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Project(id) => write!(f, "project/{id}"),
+            Self::Service(id) => write!(f, "service/{id}"),
+        }
+    }
+}
+
+impl SecretScope {
+    /// The associated data that binds a sealed value to its scope and key, so a
+    /// ciphertext copied to another row (another service, another key) fails to
+    /// authenticate.
+    #[must_use]
+    pub fn associated_data(&self, key: &EnvKey) -> Vec<u8> {
+        format!("zefir:secret:v1:{self}:{key}").into_bytes()
+    }
+}
+
 /// An encrypted secret value as produced by a [`crate::ports::SecretCipher`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct SealedSecret {
+    /// Identifies the master key that sealed the value, so keys can be rotated.
+    pub key_id: String,
     /// The nonce used for this value (unique per encryption).
     pub nonce: Vec<u8>,
     /// The authenticated ciphertext.
@@ -88,21 +111,23 @@ pub struct SealedSecret {
 impl fmt::Debug for SealedSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SealedSecret")
+            .field("key_id", &self.key_id)
             .field("nonce_len", &self.nonce.len())
             .field("ciphertext_len", &self.ciphertext.len())
             .finish()
     }
 }
 
-/// A plaintext secret value. Its `Debug` output is always redacted.
+/// A plaintext secret value. Its `Debug` output is always redacted and its memory
+/// is zeroed when dropped.
 #[derive(Clone, PartialEq, Eq)]
-pub struct SecretValue(Vec<u8>);
+pub struct SecretValue(Zeroizing<Vec<u8>>);
 
 impl SecretValue {
     /// Wraps plaintext bytes.
     #[must_use]
     pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
-        Self(bytes.into())
+        Self(Zeroizing::new(bytes.into()))
     }
 
     /// Exposes the plaintext. Call only at the point of use (container creation).
@@ -150,10 +175,29 @@ mod tests {
     }
 
     #[test]
+    fn associated_data_binds_scope_and_key() {
+        let project = SecretScope::Project(ProjectId::generate());
+        let service = SecretScope::Service(ServiceId::generate());
+        let key = EnvKey::new("TOKEN").unwrap();
+        let other = EnvKey::new("OTHER").unwrap();
+        assert_ne!(project.associated_data(&key), service.associated_data(&key));
+        assert_ne!(
+            service.associated_data(&key),
+            service.associated_data(&other)
+        );
+        assert!(
+            String::from_utf8(service.associated_data(&key))
+                .unwrap()
+                .starts_with("zefir:secret:v1:service/")
+        );
+    }
+
+    #[test]
     fn secret_material_is_never_printed() {
         let value = SecretValue::new("hunter2");
         assert!(!format!("{value:?}").contains("hunter2"));
         let sealed = SealedSecret {
+            key_id: "k1".into(),
             nonce: vec![1, 2, 3],
             ciphertext: b"opaque".to_vec(),
         };

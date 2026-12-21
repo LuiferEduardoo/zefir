@@ -21,3 +21,4 @@ futures-core.workspace = true
 mockall = { workspace = true, optional = true }
 thiserror.workspace = true
 uuid.workspace = true
+zeroize.workspace = true

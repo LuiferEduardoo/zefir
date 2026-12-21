@@ -1,95 +1,23 @@
 //! SQLite implementations of the Control Plane repositories.
 
 use std::collections::BTreeMap;
-use std::num::{NonZeroU16, NonZeroU32};
-use std::str::FromStr;
-use std::time::Duration;
+use std::num::NonZeroU16;
 
 use async_trait::async_trait;
 use sqlx::sqlite::{SqlitePool, SqliteRow};
-use sqlx::{Row, Sqlite, Transaction};
+use sqlx::{Sqlite, Transaction};
 use zefir_domain::ports::{
     DomainRepository, ProjectRepository, RepositoryError, ServiceRepository,
 };
 use zefir_domain::{
     DesiredState, DomainId, EnvKey, EnvVars, Exposure, Hostname, ImageRef, ProbeKind, ProbeSpec,
     Project, ProjectId, ProjectName, SecretRef, Service, ServiceDomain, ServiceId, ServiceName,
-    Tier, Timestamp,
+    Tier,
 };
 
-// ---------------------------------------------------------------------------
-// Error and value mapping helpers
-// ---------------------------------------------------------------------------
-
-fn map_err(err: sqlx::Error) -> RepositoryError {
-    if let sqlx::Error::Database(db) = &err
-        && (db.is_unique_violation() || db.is_foreign_key_violation() || db.is_check_violation())
-    {
-        return RepositoryError::Conflict(db.message().to_owned());
-    }
-    RepositoryError::Backend(Box::new(err))
-}
-
-fn corrupt(what: &str, err: impl std::fmt::Display) -> RepositoryError {
-    RepositoryError::Corrupt(format!("{what}: {err}"))
-}
-
-fn not_found(entity: &'static str, id: &impl ToString) -> RepositoryError {
-    RepositoryError::NotFound {
-        entity,
-        id: id.to_string(),
-    }
-}
-
-fn get<'r, T>(row: &'r SqliteRow, column: &str) -> Result<T, RepositoryError>
-where
-    T: sqlx::Decode<'r, Sqlite> + sqlx::Type<Sqlite>,
-{
-    row.try_get(column).map_err(|e| corrupt(column, e))
-}
-
-fn parse<T>(row: &SqliteRow, column: &str) -> Result<T, RepositoryError>
-where
-    T: FromStr,
-    T::Err: std::fmt::Display,
-{
-    let raw: String = get(row, column)?;
-    raw.parse().map_err(|e| corrupt(column, e))
-}
-
-fn millis(duration: Duration) -> Result<i64, RepositoryError> {
-    i64::try_from(duration.as_millis()).map_err(|e| corrupt("duration", e))
-}
-
-fn duration(row: &SqliteRow, column: &str) -> Result<Duration, RepositoryError> {
-    let ms: i64 = get(row, column)?;
-    u64::try_from(ms)
-        .map(Duration::from_millis)
-        .map_err(|e| corrupt(column, e))
-}
-
-fn timestamp(row: &SqliteRow, column: &str) -> Result<Timestamp, RepositoryError> {
-    get::<i64>(row, column).map(Timestamp::from_millis)
-}
-
-fn port(row: &SqliteRow, column: &str) -> Result<Option<NonZeroU16>, RepositoryError> {
-    get::<Option<i64>>(row, column)?
-        .map(|p| {
-            u16::try_from(p)
-                .ok()
-                .and_then(NonZeroU16::new)
-                .ok_or_else(|| corrupt(column, format!("invalid port {p}")))
-        })
-        .transpose()
-}
-
-fn threshold(row: &SqliteRow, column: &str) -> Result<NonZeroU32, RepositoryError> {
-    let value: i64 = get(row, column)?;
-    u32::try_from(value)
-        .ok()
-        .and_then(NonZeroU32::new)
-        .ok_or_else(|| corrupt(column, format!("invalid threshold {value}")))
-}
+use super::rows::{
+    corrupt, duration, get, map_err, millis, not_found, parse, port, threshold, timestamp,
+};
 
 // ---------------------------------------------------------------------------
 // Projects

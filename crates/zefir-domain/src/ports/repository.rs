@@ -1,11 +1,12 @@
-//! Persistence ports for the Control Plane's intent (projects, services, domains).
+//! Persistence ports for the Control Plane's intent (projects, services, domains,
+//! secrets) and history.
 
 use async_trait::async_trait;
 use thiserror::Error;
 
 use crate::{
-    DomainId, Hostname, Project, ProjectId, ProjectName, Service, ServiceDomain, ServiceId,
-    ServiceName,
+    DomainId, EnvKey, Hostname, Project, ProjectId, ProjectName, Secret, SecretScope, Service,
+    ServiceDomain, ServiceId, ServiceName,
 };
 
 /// A persistence failure.
@@ -89,4 +90,23 @@ pub trait DomainRepository: Send + Sync {
     ) -> Result<Option<ServiceDomain>, RepositoryError>;
     /// Detaches a hostname.
     async fn delete(&self, id: DomainId) -> Result<(), RepositoryError>;
+}
+
+/// Stores encrypted [`Secret`]s. Keys are unique per scope.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait SecretRepository: Send + Sync {
+    /// Inserts a secret, or replaces the sealed value of the secret with the same
+    /// scope and key (keeping its id and creation time).
+    async fn upsert(&self, secret: &Secret) -> Result<(), RepositoryError>;
+    /// Loads one secret.
+    async fn get(
+        &self,
+        scope: SecretScope,
+        key: &EnvKey,
+    ) -> Result<Option<Secret>, RepositoryError>;
+    /// Lists the secrets of a scope, ordered by key.
+    async fn list(&self, scope: SecretScope) -> Result<Vec<Secret>, RepositoryError>;
+    /// Deletes a secret; returns `false` if it did not exist.
+    async fn delete(&self, scope: SecretScope, key: &EnvKey) -> Result<bool, RepositoryError>;
 }

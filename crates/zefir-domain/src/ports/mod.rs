@@ -31,7 +31,9 @@ pub use notify::{Alert, Notifier, NotifyError, Severity};
 pub use proxy::{
     ProxyError, ProxyGateway, ProxyRoute, ReconcileReport, RouteId, RouteTarget, Upstream,
 };
-pub use repository::{DomainRepository, ProjectRepository, RepositoryError, ServiceRepository};
+pub use repository::{
+    DomainRepository, ProjectRepository, RepositoryError, SecretRepository, ServiceRepository,
+};
 pub use runtime::{
     ContainerEvent, ContainerEventKind, ContainerId, ContainerInfo, ContainerRuntime,
     ContainerSpec, ContainerState, ContainerStats, ImagePruneFilter, Labels, LogLine, LogOptions,
@@ -46,7 +48,9 @@ pub use {
     metrics::MockMetricsSource,
     notify::MockNotifier,
     proxy::MockProxyGateway,
-    repository::{MockDomainRepository, MockProjectRepository, MockServiceRepository},
+    repository::{
+        MockDomainRepository, MockProjectRepository, MockSecretRepository, MockServiceRepository,
+    },
     runtime::MockContainerRuntime,
     secrets::MockSecretCipher,
 };
