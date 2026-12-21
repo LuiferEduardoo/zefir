@@ -21,6 +21,11 @@
 //! [`MasterKey::load_file`] reads a base64 key from a file that must not be
 //! readable by group or others (`0600`), and [`MasterKey::from_env`] from an
 //! environment variable. Key material is zeroed on drop and never printed.
+//!
+//! # Passwords
+//!
+//! [`Argon2idHasher`] implements [`zefir_domain::ports::PasswordHasher`] with
+//! Argon2id PHC strings.
 
 use std::fmt;
 use std::io::Write as _;
@@ -35,6 +40,10 @@ use thiserror::Error;
 use zefir_domain::ports::{CipherError, SecretCipher};
 use zefir_domain::{SealedSecret, SecretValue};
 use zeroize::Zeroizing;
+
+mod password;
+
+pub use password::Argon2idHasher;
 
 /// Length of a master key, in bytes.
 pub const KEY_LEN: usize = 32;

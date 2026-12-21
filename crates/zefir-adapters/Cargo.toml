@@ -16,7 +16,7 @@ default = ["caddy", "crypto", "docker", "host", "notify", "probe", "sqlite"]
 ## Caddy Admin API proxy gateway (reqwest).
 caddy = ["dep:reqwest", "dep:serde_json"]
 ## XChaCha20-Poly1305 secret cipher and master key handling.
-crypto = ["dep:chacha20poly1305", "dep:getrandom", "dep:base64", "dep:sha2", "dep:hex", "dep:zeroize"]
+crypto = ["dep:argon2", "dep:chacha20poly1305", "dep:getrandom", "dep:base64", "dep:sha2", "dep:hex", "dep:zeroize"]
 ## Docker container runtime (bollard).
 docker = ["dep:bollard", "dep:futures-util"]
 ## Host metrics from /proc and statvfs.
@@ -35,6 +35,7 @@ test-support = ["caddy", "docker", "probe", "reqwest/rustls", "reqwest/http2", "
 zefir-domain.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
+argon2 = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 bollard = { workspace = true, optional = true }
 chacha20poly1305 = { workspace = true, optional = true }
