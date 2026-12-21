@@ -1,0 +1,176 @@
+# Networking, domains and TLS
+
+How Zefir connects services to each other and to the internet, and how it drives
+Caddy. Status: implemented in milestone M1 (`zefir-adapters::docker`,
+`zefir-adapters::caddy`, `zefir-agent::ServiceManager`).
+
+## Topology
+
+```
+                    internet (80/443)
+                           │
+                 ┌─────────▼─────────┐
+                 │   Caddy (edge)    │  automatic HTTPS, one route per service
+                 └─────────┬─────────┘
+   zefir-edge ─────────────┼──────────────────────────────────────
+                   ┌───────┴──────┐                ┌──────────────┐
+                   │ shop--api    │                │ blog--web    │   public services
+                   └───────┬──────┘                └──────┬───────┘
+   zefir-p-shop ───────────┼─────────────    zefir-p-blog ┼──────────
+                   ┌───────┴──────┐                ┌──────┴───────┐
+                   │ shop--db     │                │ blog--redis  │   internal services
+                   └──────────────┘                └──────────────┘
+```
+
+| Network | Members | Purpose |
+|---|---|---|
+| `zefir-edge` | Caddy + every **public** service | Caddy reaches upstreams by container name. |
+| `zefir-p-<project>` | every service of the project | Siblings reach each other by **service name** (a DNS alias), e.g. `db:5432`. |
+
+## Isolation model
+
+- **Internal services** (`Exposure::Internal`, the plan's `expose=false`: databases,
+  caches, workers) join **only** their project network. They never join
+  `zefir-edge`, never get a proxy route, and never publish a host port.
+- **Public services** (`Exposure::Public { port }`) join their project network and
+  `zefir-edge`, and are reachable from the internet only through Caddy, on the
+  hostnames assigned to them.
+- **No service container publishes host ports.** Only infrastructure (Caddy) does.
+- **Projects are isolated from each other**: separate bridge networks. Two public
+  services of different projects share `zefir-edge`, so they can reach each other's
+  HTTP port; put anything sensitive behind an internal service.
+- **Optional no-egress projects**: a project with `internal_network = true` gets a
+  Docker `internal` network (no route to the outside world). Its internal services
+  have no internet access at all; its public services still have egress through
+  `zefir-edge`.
+- Domains can only be attached to public services (validated in the domain).
+
+## Names and labels
+
+Names come from `zefir_domain::naming::ResourceNaming` (prefix `zefir` in
+production; tests use `zefir-test-<random>`):
+
+| Resource | Name |
+|---|---|
+| Edge network | `zefir-edge` |
+| Project network | `zefir-p-<project>` |
+| Service container | `zefir-<project>--<service>` (blue-green candidates add `-<instance>` in M2) |
+| Caddy route `@id` | `zefir-svc-<project>--<service>` |
+
+Project and service names are slugs of at most 20 characters without `--`, so the
+double hyphen is an unambiguous separator and every container name stays a valid
+63-character DNS label (Caddy dials upstreams by container name).
+
+Every container and network Zefir creates is labeled:
+
+| Label | Value |
+|---|---|
+| `dev.zefir.managed` | `true` |
+| `dev.zefir.project` | project name |
+| `dev.zefir.service` | service name (containers) |
+| `dev.zefir.service-id` | service id (containers) |
+| `dev.zefir.tier` | `critical` / `normal` / `expendable` (containers) |
+
+The Docker adapter refuses to start, stop, remove, inspect, stream logs or stats of,
+or join a network that lacks `dev.zefir.managed=true` (`RuntimeError::NotManaged`),
+lists and streams events only for labeled containers, and prunes images only through
+a mandatory label filter. Zefir never touches resources it did not create.
+
+## Caddy integration
+
+Zefir drives Caddy exclusively through its [Admin API](https://caddyserver.com/docs/api)
+and treats Caddy's config as a **cache of the agent's desired state**: every call is
+idempotent, and `ProxyGateway::reconcile` can rebuild all routes from scratch.
+
+### Managed configuration
+
+`CaddyGateway::bootstrap` loads (via `POST /load`) a config with one HTTP server,
+preserving any routes already present:
+
+```json
+{
+  "admin": { "listen": "<configured admin address>" },
+  "apps": {
+    "http": { "servers": { "zefir": { "listen": [":443"], "routes": [ … ] } } },
+    "tls": { "automation": { "policies": [
+      { "issuers": [{ "module": "acme", "email": "ops@example.com" }] }
+    ] } }
+  }
+}
+```
+
+Caddy's automatic HTTPS obtains certificates for every hostname in the routes and
+adds the HTTP→HTTPS redirect on port 80 by itself. For tests and private networks the
+issuer can be `{"module": "internal"}` (Caddy's local CA).
+
+### Routes
+
+Each service with domains gets one route, identified by `@id`:
+
+```json
+{
+  "@id": "zefir-svc-shop--api",
+  "match": [{ "host": ["shop.example", "www.shop.example"] }],
+  "handle": [{ "handler": "reverse_proxy", "upstreams": [{ "dial": "zefir-shop--api:8080" }] }],
+  "terminal": true
+}
+```
+
+When a service is stopped (or shed, M4) its first handler becomes a maintenance
+response: `static_response` with status `503`, `Retry-After: 30`.
+
+| Operation | Admin API calls |
+|---|---|
+| Bootstrap | `GET /config/`, then `POST /load` only if something changed |
+| Upsert route | `GET /id/<id>`; `PATCH /id/<id>` if it exists, else `PUT …/routes/0` (wildcard hosts: `POST …/routes`, appended) |
+| Remove route | `DELETE /id/<id>` (missing route = success) |
+| Switch upstreams | `GET /id/<id>/handle/0` (must be `reverse_proxy`), then `PATCH /id/<id>/handle/0/upstreams` |
+| List routes | `GET /config/apps/http/servers/zefir/routes`, filtered by the `zefir-svc-` prefix |
+
+Specific hostnames are inserted at the head of the route list and wildcard hostnames
+at the tail, so `api.example.com` wins over `*.example.com`. Routes whose `@id` does
+not start with the managed prefix are never listed, modified or removed.
+
+### Atomic upstream switching
+
+`PATCH /id/<id>/handle/0/upstreams` replaces the upstream list in a single config
+change. Caddy builds the new config and swaps it in; requests already in flight
+finish on the previous upstream. This is the cut-over primitive of the blue-green
+deploys in M2 (start candidate → probe → switch → drain old). It is covered by the
+integration test `crates/zefir-adapters/tests/caddy_gateway.rs`, which switches
+traffic between two live containers over HTTPS.
+
+## Domains and TLS in production
+
+1. Point an `A`/`AAAA` record for each hostname at the node running Caddy.
+2. Open ports 80 and 443 (ACME HTTP-01 and TLS-ALPN-01 challenges need them).
+3. Configure an ACME account email (`TlsIssuer::Acme { email, .. }`).
+4. Attach the hostname to a public service; the route is published and Caddy obtains
+   the certificate on its own.
+
+Hostnames are validated and normalized (lowercase, no trailing dot, no IP addresses
+or single-label names); a hostname can belong to only one service (unique in
+`service_domains`).
+
+## Admin API exposure
+
+The Caddy Admin API can reconfigure all routing, so it must never be reachable by
+services:
+
+- Never publish it on a public interface.
+- **Recommended:** a Unix socket shared only between Caddy and the agent
+  (`admin.listen = "unix//run/zefir/caddy-admin.sock"`,
+  `AdminEndpoint::Unix(path)`).
+- A TCP admin listener inside a Caddy container on `zefir-edge` is reachable by every
+  public service container on that network. The integration tests use that setup
+  for convenience only.
+
+The Docker socket is likewise only ever accessed by the agent.
+
+## Known limitations (M1)
+
+- Packaging Caddy itself (the `zefir-caddy` container, its volumes and the admin
+  socket) is part of the installer, not yet implemented.
+- `create_service` recreates an existing container (brief downtime); zero-downtime
+  replacement arrives with blue-green deploys (M2).
+- Routes serve every path of a hostname; path-based routing is not supported.

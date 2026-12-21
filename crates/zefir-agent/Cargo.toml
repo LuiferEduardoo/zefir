@@ -12,4 +12,12 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+zefir-domain.workspace = true
+thiserror.workspace = true
 anyhow.workspace = true
+
+[dev-dependencies]
+zefir-domain = { workspace = true, features = ["mocks"] }
+zefir-adapters = { workspace = true, features = ["test-support"] }
+mockall.workspace = true
+tokio.workspace = true

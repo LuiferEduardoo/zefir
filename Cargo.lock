@@ -2423,6 +2423,11 @@ name = "zefir-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "mockall",
+ "thiserror",
+ "tokio",
+ "zefir-adapters",
+ "zefir-domain",
 ]
 
 [[package]]

@@ -15,6 +15,10 @@ pub mod labels {
     pub const PROJECT: &str = "dev.zefir.project";
     /// Name of the service a container runs.
     pub const SERVICE: &str = "dev.zefir.service";
+    /// Id of the service a container runs.
+    pub const SERVICE_ID: &str = "dev.zefir.service-id";
+    /// Shedding tier of the service a container runs.
+    pub const TIER: &str = "dev.zefir.tier";
     /// Release (or instance) a container runs.
     pub const RELEASE: &str = "dev.zefir.release";
     /// Marks resources created by automated tests (`"true"`).

@@ -13,6 +13,7 @@ authors = ["LuiferEduardoo"]
 [workspace.dependencies]
 # Internal crates
 zefir-domain = { path = "crates/zefir-domain" }
+zefir-adapters = { path = "crates/zefir-adapters" }
 
 # Errors
 anyhow = "1.0.105"
