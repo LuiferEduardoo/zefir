@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! zefir-control keygen --out /etc/zefir/master.key
-//! zefir-control [--config FILE] token create --name github-actions
+//! zefir-control [--config FILE] token create --name github-actions --scope deploy
 //! zefir-control [--config FILE] serve --with-agent
 //! ```
 
@@ -34,11 +34,14 @@ use zefir_agent::monitor::{ExternalHeartbeat, Monitor, MonitorPorts};
 use zefir_agent::shedding::ShedderPorts;
 use zefir_agent::{DeployPorts, Deployer, ServiceManager, Shedder};
 use zefir_control::agent::{InProcessAgent, NodeAgent};
-use zefir_control::app::{ControlOptions, ControlPlane, Repositories, RepositoryWorkloads};
+use zefir_control::app::{
+    ControlOptions, ControlPlane, NewToken, Repositories, RepositoryWorkloads,
+};
 use zefir_control::config::Config;
 use zefir_control::monitoring::{HubPorts, MonitoringHub};
 use zefir_domain::naming::ResourceNaming;
 use zefir_domain::ports::ProxyGateway;
+use zefir_domain::{Scope, ValidationError};
 
 /// The Zefir Control Plane.
 #[derive(Debug, Parser)]
@@ -79,10 +82,18 @@ enum TokenCommand {
         /// A name to recognize the token by.
         #[arg(long)]
         name: String,
+        /// What the token may do: `read`, `deploy` or `admin` (each includes the
+        /// ones before it). Repeatable.
+        #[arg(long = "scope", value_name = "SCOPE", default_value = "admin", value_parser = parse_scope)]
+        scopes: Vec<Scope>,
         /// Expire the token after this many days.
         #[arg(long)]
         ttl_days: Option<u64>,
     },
+}
+
+fn parse_scope(value: &str) -> Result<Scope, String> {
+    value.parse().map_err(|e: ValidationError| e.to_string())
 }
 
 fn init_tracing() {
@@ -105,13 +116,25 @@ async fn main() -> Result<()> {
     match cli.command {
         Command::Keygen { out } => keygen(&out),
         Command::Token {
-            command: TokenCommand::Create { name, ttl_days },
+            command:
+                TokenCommand::Create {
+                    name,
+                    scopes,
+                    ttl_days,
+                },
         } => {
             let config = Config::load(cli.config.as_deref())?;
             let pool = open_control_db(&config).await?;
             let app = control_plane(&config, &pool, master_key(&config)?, None);
-            let ttl = ttl_days.map(|days| Duration::from_secs(days * 86_400));
-            let (token, plaintext) = app.create_token(&name, ttl).await?;
+            let ttl = ttl_days.map(|days| Duration::from_secs(days.saturating_mul(86_400)));
+            let (token, plaintext) = app
+                .create_token(NewToken {
+                    name,
+                    scopes: scopes.into_iter().collect(),
+                    ttl,
+                    user_id: None,
+                })
+                .await?;
             info!(token = %token.id, "token created");
             // The token must reach the operator: stdout is the only place it is
             // ever shown.

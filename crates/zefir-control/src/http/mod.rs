@@ -4,10 +4,11 @@
 //! - `GET /healthz`: liveness, unauthenticated.
 //! - `POST /api/v1/hooks/deploy/{project}/{service}`: signed deploy webhook
 //!   (HMAC-SHA256, see [`crate::webhook`]).
-//! - Everything else under `/api/v1` requires `Authorization: Bearer <token>`,
-//!   including the monitoring endpoints ([`monitoring`]) and the live event
-//!   stream `GET /api/v1/events` (Server-Sent Events) and Priority Shedding
-//!   ([`shedding`]: `/api/v1/shedding/{status,policy,release-all,pause,resume}`).
+//! - Everything else under `/api/v1` requires `Authorization: Bearer <token>`
+//!   with a minimum scope per route (see [`router`]), including the monitoring
+//!   endpoints ([`monitoring`]) and the live event stream `GET /api/v1/events`
+//!   (Server-Sent Events) and Priority Shedding ([`shedding`]:
+//!   `/api/v1/shedding/{status,policy,release-all,pause,resume}`).
 //!
 //! See `docs/api.md` for the full reference.
 
@@ -23,116 +24,97 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 
 use self::monitoring as mon;
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zefir_domain::{DeployTrigger, DeploymentId, ReleaseId, SecretValue};
+use zefir_domain::{DeployTrigger, DeploymentId, ReleaseId, Scope, SecretValue};
 
 use self::dto::{DeploymentDto, EventDto, ProjectDto, ReleaseDto, SecretDto, ServiceDto};
 pub use self::error::ApiError;
-use crate::app::{AppError, ControlPlane, ProjectInput, SecretTarget, ServiceInput};
+use crate::app::{AppError, ControlPlane, Principal, ProjectInput, SecretTarget, ServiceInput};
 use crate::webhook::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
 type AppState = Arc<ControlPlane>;
 type ApiResult<T> = Result<T, ApiError>;
 
 /// Builds the API router.
+///
+/// Every authenticated route requires a minimum [`Scope`]: `read` for reads,
+/// `deploy` for deployments, rollbacks and start/stop/restart, and `admin` for
+/// everything else (catalog, secrets, webhook secrets, alert channels, shedding).
 pub fn router(app: Arc<ControlPlane>) -> Router {
-    let authenticated = Router::new()
-        .route("/projects", get(list_projects).post(create_project))
-        .route(
-            "/projects/{project}",
-            get(get_project).delete(delete_project),
-        )
+    const SVC: &str = "/projects/{project}/services/{service}";
+    let read = Router::new()
+        .route("/projects", get(list_projects))
+        .route("/projects/{project}", get(get_project))
         .route("/projects/{project}/secrets", get(list_project_secrets))
-        .route(
-            "/projects/{project}/secrets/{key}",
-            put(set_project_secret).delete(delete_project_secret),
-        )
-        .route(
-            "/projects/{project}/services",
-            get(list_services).post(create_service),
-        )
-        .route(
-            "/projects/{project}/services/{service}",
-            get(get_service).put(update_service).delete(delete_service),
-        )
-        .route(
-            "/projects/{project}/services/{service}/secrets",
-            get(list_service_secrets),
-        )
-        .route(
-            "/projects/{project}/services/{service}/secrets/{key}",
-            put(set_service_secret).delete(delete_service_secret),
-        )
-        .route(
-            "/projects/{project}/services/{service}/webhook-secret",
-            post(rotate_webhook_secret),
-        )
-        .route(
-            "/projects/{project}/services/{service}/deployments",
-            get(list_deployments).post(trigger_deploy),
-        )
-        .route(
-            "/projects/{project}/services/{service}/releases",
-            get(list_releases),
-        )
-        .route(
-            "/projects/{project}/services/{service}/rollback",
-            post(rollback),
-        )
-        .route(
-            "/projects/{project}/services/{service}/start",
-            post(start_service),
-        )
-        .route(
-            "/projects/{project}/services/{service}/stop",
-            post(stop_service),
-        )
-        .route(
-            "/projects/{project}/services/{service}/restart",
-            post(restart_service),
-        )
-        .route(
-            "/projects/{project}/services/{service}/metrics",
-            get(mon::service_metrics),
-        )
-        .route(
-            "/projects/{project}/services/{service}/health",
-            get(mon::service_health),
-        )
+        .route("/projects/{project}/services", get(list_services))
+        .route(SVC, get(get_service))
+        .route(&format!("{SVC}/secrets"), get(list_service_secrets))
+        .route(&format!("{SVC}/deployments"), get(list_deployments))
+        .route(&format!("{SVC}/releases"), get(list_releases))
+        .route(&format!("{SVC}/metrics"), get(mon::service_metrics))
+        .route(&format!("{SVC}/health"), get(mon::service_health))
         .route("/metrics/host", get(mon::host_metrics))
         .route("/health", get(mon::health))
         .route("/nodes", get(mon::nodes))
         .route("/alerts", get(mon::alerts))
-        .route(
-            "/alert-channels",
-            get(mon::list_channels).post(mon::create_channel),
-        )
-        .route(
-            "/alert-channels/{id}",
-            get(mon::get_channel)
-                .patch(mon::update_channel)
-                .delete(mon::delete_channel),
-        )
-        .route("/alert-channels/{id}/test", post(mon::test_channel))
+        .route("/alert-channels", get(mon::list_channels))
+        .route("/alert-channels/{id}", get(mon::get_channel))
         .route("/events", get(mon::events))
         .route("/shedding/status", get(shedding::status))
+        .route("/shedding/policy", get(shedding::get_policy))
+        .route("/deployments/{id}", get(get_deployment))
+        .route("/deployments/{id}/events", get(deployment_events))
+        .route_layer(middleware::from_fn_with_state(Scope::Read, require_scope));
+
+    let deploy = Router::new()
+        .route(&format!("{SVC}/deployments"), post(trigger_deploy))
+        .route(&format!("{SVC}/rollback"), post(rollback))
+        .route(&format!("{SVC}/start"), post(start_service))
+        .route(&format!("{SVC}/stop"), post(stop_service))
+        .route(&format!("{SVC}/restart"), post(restart_service))
+        .route_layer(middleware::from_fn_with_state(Scope::Deploy, require_scope));
+
+    let admin = Router::new()
+        .route("/projects", post(create_project))
+        .route("/projects/{project}", delete(delete_project))
+        .route(
+            "/projects/{project}/secrets/{key}",
+            put(set_project_secret).delete(delete_project_secret),
+        )
+        .route("/projects/{project}/services", post(create_service))
+        .route(SVC, put(update_service).delete(delete_service))
+        .route(
+            &format!("{SVC}/secrets/{{key}}"),
+            put(set_service_secret).delete(delete_service_secret),
+        )
+        .route(
+            &format!("{SVC}/webhook-secret"),
+            post(rotate_webhook_secret),
+        )
+        .route("/alert-channels", post(mon::create_channel))
+        .route(
+            "/alert-channels/{id}",
+            patch(mon::update_channel).delete(mon::delete_channel),
+        )
+        .route("/alert-channels/{id}/test", post(mon::test_channel))
         .route(
             "/shedding/policy",
-            get(shedding::get_policy)
-                .put(shedding::put_policy)
-                .delete(shedding::reset_policy),
+            put(shedding::put_policy).delete(shedding::reset_policy),
         )
         .route("/shedding/release-all", post(shedding::release_all))
         .route("/shedding/pause", post(shedding::pause))
         .route("/shedding/resume", post(shedding::resume))
-        .route("/deployments/{id}", get(get_deployment))
-        .route("/deployments/{id}/events", get(deployment_events))
-        .route_layer(middleware::from_fn_with_state(app.clone(), require_token));
+        .route_layer(middleware::from_fn_with_state(Scope::Admin, require_scope));
+
+    let authenticated = read
+        .merge(deploy)
+        .merge(admin)
+        .route_layer(middleware::from_fn_with_state(app.clone(), authenticate));
 
     let api = Router::new()
         .route("/hooks/deploy/{project}/{service}", post(webhook_deploy))
@@ -144,16 +126,33 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .with_state(app)
 }
 
-async fn require_token(
+/// Authenticates the request (`401` otherwise) and makes its [`Principal`]
+/// available to the next layers and handlers as a request extension.
+async fn authenticate(
     State(app): State<AppState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
     let authorization = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
-    app.authenticate(authorization).await?;
+    let principal = app.authenticate(authorization).await?;
+    request.extensions_mut().insert(principal);
+    Ok(next.run(request).await)
+}
+
+/// Answers `403` unless the request's [`Principal`] holds the route's scope.
+async fn require_scope(
+    State(required): State<Scope>,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    request
+        .extensions()
+        .get::<Principal>()
+        .ok_or_else(|| AppError::Unauthorized("no principal".to_owned()))?
+        .require(required)?;
     Ok(next.run(request).await)
 }
 

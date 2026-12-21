@@ -2,6 +2,7 @@
 //! real cipher and a fake agent.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,11 +22,11 @@ use zefir_adapters::sqlite::{
 };
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
 use zefir_control::agent::NodeAgent;
-use zefir_control::app::{ControlOptions, ControlPlane, Repositories};
+use zefir_control::app::{ControlOptions, ControlPlane, NewToken, Repositories};
 use zefir_control::http::router;
 use zefir_control::webhook::sign;
 use zefir_domain::ports::{DeploymentRepository, ManualClock, ReleaseRepository};
-use zefir_domain::{Deployment, DeploymentStatus, Timestamp};
+use zefir_domain::{Deployment, DeploymentStatus, Scope, Timestamp};
 
 const NOW: i64 = 1_800_000_000;
 
@@ -154,7 +155,7 @@ async fn harness_with(with_agent: bool) -> Harness {
         with_agent.then(|| agent.clone() as Arc<dyn NodeAgent>),
         ControlOptions::default(),
     ));
-    let (_, token) = app.create_token("tests", None).await.unwrap();
+    let (_, token) = app.create_token(NewToken::admin("tests")).await.unwrap();
     Harness {
         router: router(app.clone()),
         app,
@@ -256,6 +257,19 @@ impl Harness {
         assert_eq!(status, StatusCode::CREATED, "{body}");
     }
 
+    /// A token holding only `scope`.
+    async fn token_with(&self, scope: Scope) -> String {
+        let (_, token) = self
+            .app
+            .create_token(NewToken {
+                scopes: BTreeSet::from([scope]),
+                ..NewToken::admin(format!("{scope}-token"))
+            })
+            .await
+            .unwrap();
+        token.to_string()
+    }
+
     async fn webhook_secret(&self) -> String {
         let (status, body) = self
             .api("POST", "/projects/shop/services/api/webhook-secret", None)
@@ -285,7 +299,10 @@ async fn expired_tokens_are_rejected() {
     let h = harness().await;
     let (_, token) = h
         .app
-        .create_token("short", Some(Duration::from_secs(60)))
+        .create_token(NewToken {
+            ttl: Some(Duration::from_secs(60)),
+            ..NewToken::admin("short")
+        })
         .await
         .unwrap();
     let (status, _, _) = h.call("GET", "/api/v1/projects", None, Some(&token)).await;
@@ -293,6 +310,107 @@ async fn expired_tokens_are_rejected() {
     h.clock.advance(Duration::from_secs(61));
     let (status, _, _) = h.call("GET", "/api/v1/projects", None, Some(&token)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn routes_require_their_scope() {
+    let h = harness().await;
+    h.shop().await;
+    let read = h.token_with(Scope::Read).await;
+    let deploy = h.token_with(Scope::Deploy).await;
+    let svc = "/api/v1/projects/shop/services/api";
+    let forbidden =
+        |scope: &str| json!({ "error": format!("insufficient scope: {scope} required") });
+
+    // Reads: every scope.
+    for token in [&read, &deploy, &h.token] {
+        for uri in [
+            "/api/v1/projects".to_owned(),
+            svc.to_owned(),
+            format!("{svc}/secrets"),
+            format!("{svc}/deployments"),
+            "/api/v1/shedding/policy".to_owned(),
+        ] {
+            let (status, _, _) = h.call("GET", &uri, None, Some(token)).await;
+            assert_ne!(status, StatusCode::FORBIDDEN, "{uri}");
+            assert_ne!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        }
+    }
+
+    // Deploy actions: `deploy` and `admin`, not `read`.
+    for (method, uri, body) in [
+        (
+            "POST",
+            format!("{svc}/deployments"),
+            Some(json!({ "image": "ghcr.io/acme/api:2" })),
+        ),
+        ("POST", format!("{svc}/restart"), None),
+        ("POST", format!("{svc}/stop"), None),
+        ("POST", format!("{svc}/start"), None),
+        ("POST", format!("{svc}/rollback"), None),
+    ] {
+        let (status, body_out, _) = h.call(method, &uri, body.clone(), Some(&read)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+        assert_eq!(body_out, forbidden("deploy"));
+        let (status, _, _) = h.call(method, &uri, body, Some(&deploy)).await;
+        assert_ne!(status, StatusCode::FORBIDDEN, "{uri}");
+    }
+
+    // Admin actions: only `admin`.
+    for (method, uri, body) in [
+        (
+            "POST",
+            "/api/v1/projects".to_owned(),
+            Some(json!({ "name": "blog" })),
+        ),
+        ("DELETE", "/api/v1/projects/shop".to_owned(), None),
+        (
+            "PUT",
+            svc.to_owned(),
+            Some(json!({ "name": "api", "image": "x:1" })),
+        ),
+        (
+            "PUT",
+            format!("{svc}/secrets/DB_URL"),
+            Some(json!({ "value": "s3cr3t" })),
+        ),
+        ("DELETE", format!("{svc}/secrets/DB_URL"), None),
+        ("POST", format!("{svc}/webhook-secret"), None),
+        ("POST", "/api/v1/alert-channels".to_owned(), Some(json!({}))),
+        ("PUT", "/api/v1/shedding/policy".to_owned(), Some(json!({}))),
+        ("POST", "/api/v1/shedding/pause".to_owned(), None),
+    ] {
+        for token in [&read, &deploy] {
+            let (status, body_out, _) = h.call(method, &uri, body.clone(), Some(token)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert_eq!(body_out, forbidden("admin"));
+        }
+    }
+    // Nothing was changed by the refused requests.
+    let (status, _) = h.api("GET", "/projects/shop", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = h.api("GET", "/projects/blog", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, secrets) = h
+        .api("GET", "/projects/shop/services/api/secrets", None)
+        .await;
+    assert_eq!(secrets, json!([]));
+    assert_eq!(
+        h.agent.requests.lock().unwrap().len(),
+        1,
+        "only the deploy token deployed"
+    );
+
+    // A token without any scope is refused everywhere.
+    let err = h
+        .app
+        .create_token(NewToken {
+            scopes: BTreeSet::new(),
+            ..NewToken::admin("none")
+        })
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("at least one"), "{err}");
 }
 
 #[tokio::test]

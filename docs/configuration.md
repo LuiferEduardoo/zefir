@@ -142,7 +142,7 @@ go to stderr.
 
 ```bash
 zefir-control keygen --out /etc/zefir/master.key     # once; back it up
-zefir-control token create --name github-actions     # prints the token once
+zefir-control token create --name ci --scope deploy  # prints the token once
 zefir-control serve --with-agent                      # all-in-one mode
 ```
 

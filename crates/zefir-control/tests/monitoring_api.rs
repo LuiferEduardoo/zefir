@@ -25,7 +25,7 @@ use zefir_adapters::sqlite::{
 use zefir_agent::monitor::{ControlLink, Heartbeat, MetricsSnapshot, ServiceHealth};
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
 use zefir_control::agent::NodeAgent;
-use zefir_control::app::{ControlOptions, ControlPlane, Repositories};
+use zefir_control::app::{ControlOptions, ControlPlane, NewToken, Repositories};
 use zefir_control::http::router;
 use zefir_control::monitoring::{HubOptions, HubPorts, MonitoringHub};
 use zefir_domain::monitor::{
@@ -210,7 +210,7 @@ async fn harness() -> Harness {
         )
         .with_monitoring(hub.clone()),
     );
-    let (_, token) = app.create_token("tests", None).await.unwrap();
+    let (_, token) = app.create_token(NewToken::admin("tests")).await.unwrap();
     Harness {
         router: router(app.clone()),
         app,
@@ -651,7 +651,7 @@ async fn monitoring_endpoints_need_monitoring_and_a_token() {
         None,
         ControlOptions::default(),
     ));
-    let (_, token) = app.create_token("t", None).await.unwrap();
+    let (_, token) = app.create_token(NewToken::admin("t")).await.unwrap();
     let router = router(app);
     for uri in [
         "/api/v1/alerts",

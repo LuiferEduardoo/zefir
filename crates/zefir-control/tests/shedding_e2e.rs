@@ -42,7 +42,9 @@ use zefir_agent::monitor::{Monitor, MonitorOptions, MonitorPorts};
 use zefir_agent::shedding::ShedderPorts;
 use zefir_agent::{DeployOptions, DeployPorts, Deployer, PullPolicy, ServiceManager, Shedder};
 use zefir_control::agent::InProcessAgent;
-use zefir_control::app::{ControlOptions, ControlPlane, Repositories, RepositoryWorkloads};
+use zefir_control::app::{
+    ControlOptions, ControlPlane, NewToken, Repositories, RepositoryWorkloads,
+};
 use zefir_control::http::router;
 use zefir_control::monitoring::{
     ChannelConfigInput, ChannelInput, HubOptions, HubPorts, MonitoringHub,
@@ -279,7 +281,7 @@ async fn pressure_sheds_tier_3_behind_a_503_and_relief_restores_it() {
                 )
                 .with_monitoring(hub.clone()),
             );
-            let (_, token) = app.create_token("e2e", None).await.unwrap();
+            let (_, token) = app.create_token(NewToken::admin("e2e")).await.unwrap();
             let token = token.to_string();
             let routes = router(app.clone());
 

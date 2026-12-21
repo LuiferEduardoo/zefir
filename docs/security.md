@@ -58,11 +58,16 @@ by an HMAC rather than a long-lived token:
 - Tokens can expire (`--ttl-days`); `last_used_at` is recorded on every use.
 - `Authorization: Bearer <token>` is required on every API endpoint except
   `/healthz` and the webhook.
+- Tokens are **scoped** (`read` < `deploy` < `admin`, see
+  [API scopes](api.md#scopes)): give CI a `deploy` token and monitoring scripts a
+  `read` token, so a leaked token cannot change secrets or the catalog, or
+  create other tokens. Every route declares its minimum
+  scope in the router, and writes default to `admin`. A missing scope is `403`.
 - The API serves plain HTTP on `127.0.0.1:8443` by default; serve it behind TLS
   before exposing it.
 
-Scoped tokens, user accounts (Argon2id), sessions and the audit log arrive with the
-dashboard (M5).
+User accounts (Argon2id), sessions and the audit log arrive with the dashboard
+(M5).
 
 ## Notification channels and heartbeats
 

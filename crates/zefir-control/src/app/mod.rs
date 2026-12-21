@@ -27,6 +27,7 @@ use crate::agent::NodeAgent;
 use crate::monitoring::MonitoringHub;
 use crate::webhook::WebhookError;
 
+pub use auth::{NewToken, Principal};
 pub use catalog::{ProbeInput, ProjectInput, ServiceInput};
 pub use monitoring::RangeInput;
 pub use secrets::SecretTarget;
@@ -42,6 +43,10 @@ pub enum AppError {
     /// never returned.
     #[error("unauthorized")]
     Unauthorized(String),
+    /// Authenticated, but not allowed: a missing scope or a failed CSRF check
+    /// (`403`). The message is returned.
+    #[error("{0}")]
+    Forbidden(String),
     /// The target does not exist (`404`).
     #[error("{0} not found")]
     NotFound(String),

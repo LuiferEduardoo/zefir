@@ -1,11 +1,13 @@
-//! API tokens and signed deploy webhooks.
+//! API tokens, principals and their scopes, and signed deploy webhooks.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde::Deserialize;
 use tracing::{info, warn};
 use zefir_domain::{
-    ApiToken, ApiTokenId, DeployTrigger, Deployment, ImageRef, SecretValue, ServiceId,
+    ApiToken, ApiTokenId, DeployTrigger, Deployment, ImageRef, Scope, SecretValue, ServiceId,
+    UserId,
 };
 use zeroize::Zeroizing;
 
@@ -20,6 +22,72 @@ pub struct WebhookPayload {
     pub image: String,
 }
 
+/// What a new API token is created with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewToken {
+    /// A name to recognize the token by (1-64 characters).
+    pub name: String,
+    /// What the token may do (at least one scope).
+    pub scopes: BTreeSet<Scope>,
+    /// Lifetime; `None` never expires.
+    pub ttl: Option<Duration>,
+    /// The user creating it (`None` on the server's command line).
+    pub user_id: Option<UserId>,
+}
+
+impl NewToken {
+    /// A token named `name` with the `admin` scope, no expiry and no owner.
+    #[must_use]
+    pub fn admin(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            scopes: BTreeSet::from([Scope::Admin]),
+            ttl: None,
+            user_id: None,
+        }
+    }
+}
+
+/// Who an authenticated request acts as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Principal {
+    /// An API token, limited to its scopes.
+    Token(ApiToken),
+}
+
+impl Principal {
+    /// The scopes this principal holds.
+    #[must_use]
+    pub fn scopes(&self) -> BTreeSet<Scope> {
+        match self {
+            Self::Token(token) => token.scopes.clone(),
+        }
+    }
+
+    /// `true` if the principal may do what `required` allows.
+    #[must_use]
+    pub fn allows(&self, required: Scope) -> bool {
+        match self {
+            Self::Token(token) => token.allows(required),
+        }
+    }
+
+    /// Checks that the principal holds `required`.
+    ///
+    /// # Errors
+    ///
+    /// `Forbidden` (`insufficient scope: <scope> required`) otherwise.
+    pub fn require(&self, required: Scope) -> Result<(), AppError> {
+        if self.allows(required) {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden(format!(
+                "insufficient scope: {required} required"
+            )))
+        }
+    }
+}
+
 fn webhook_aad(service: ServiceId) -> Vec<u8> {
     format!("zefir:webhook:v1:service/{service}").into_bytes()
 }
@@ -30,18 +98,25 @@ impl ControlPlane {
     ///
     /// # Errors
     ///
-    /// `Invalid` empty name, `Internal` RNG failure.
+    /// `Invalid` empty name or no scope, `Internal` RNG failure.
     pub async fn create_token(
         &self,
-        name: &str,
-        ttl: Option<Duration>,
+        input: NewToken,
     ) -> Result<(ApiToken, Zeroizing<String>), AppError> {
-        let name = name.trim();
+        let name = input.name.trim();
         if name.is_empty() || name.len() > 64 {
             return Err(zefir_domain::ValidationError::new(
                 "token name",
                 name,
                 "must be 1-64 characters",
+            )
+            .into());
+        }
+        if input.scopes.is_empty() {
+            return Err(zefir_domain::ValidationError::new(
+                "scopes",
+                "",
+                "at least one of read, deploy or admin is required",
             )
             .into());
         }
@@ -51,14 +126,14 @@ impl ControlPlane {
             id: ApiTokenId::generate(),
             name: name.to_owned(),
             token_hash: hash_token(&plaintext),
-            scopes: std::collections::BTreeSet::from([zefir_domain::Scope::Admin]),
-            user_id: None,
+            scopes: input.scopes,
+            user_id: input.user_id,
             created_at: now,
-            expires_at: ttl.map(|ttl| now.saturating_add(ttl)),
+            expires_at: input.ttl.map(|ttl| now.saturating_add(ttl)),
             last_used_at: None,
         };
         self.repos.tokens.insert(&token).await?;
-        info!(token = %token.id, name = %token.name, "api token created");
+        info!(token = %token.id, name = %token.name, scopes = ?token.scopes, "api token created");
         Ok((token, plaintext))
     }
 
@@ -67,7 +142,7 @@ impl ControlPlane {
     /// # Errors
     ///
     /// `Unauthorized` for a missing, unknown or expired token.
-    pub async fn authenticate(&self, authorization: Option<&str>) -> Result<ApiToken, AppError> {
+    pub async fn authenticate(&self, authorization: Option<&str>) -> Result<Principal, AppError> {
         let token = authorization
             .and_then(|h| h.strip_prefix("Bearer "))
             .map(str::trim)
@@ -82,7 +157,7 @@ impl ControlPlane {
             .filter(|t| t.is_valid_at(now))
             .ok_or_else(|| AppError::Unauthorized("unknown or expired token".to_owned()))?;
         self.repos.tokens.touch(found.id, now).await?;
-        Ok(found)
+        Ok(Principal::Token(found))
     }
 
     /// Generates (or rotates) the webhook signing secret of a service and returns

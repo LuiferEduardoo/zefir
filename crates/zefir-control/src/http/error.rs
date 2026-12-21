@@ -26,6 +26,7 @@ impl IntoResponse for ApiError {
                 warn!(reason = %reason, "unauthorized request");
                 (StatusCode::UNAUTHORIZED, "unauthorized".to_owned())
             }
+            AppError::Forbidden(message) => (StatusCode::FORBIDDEN, message.clone()),
             AppError::NotFound(what) => (StatusCode::NOT_FOUND, format!("{what} not found")),
             AppError::Conflict(message) => (StatusCode::CONFLICT, message.clone()),
             AppError::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),

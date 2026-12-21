@@ -15,6 +15,7 @@ tokens travel in headers.
   |---|---|
   | `400` | Invalid input (bad name, image, key, probe, missing secret value…) |
   | `401` | Missing/invalid token, or a rejected webhook (no detail is given) |
+  | `403` | Authenticated, but the token lacks the [scope](#scopes) |
   | `404` | Unknown project, service, secret, deployment or release |
   | `409` | Duplicate name or hostname, a deployment already running, nothing to roll back to, service not deployed yet |
   | `502` | A notification channel rejected a test notification (the message never contains credentials) |
@@ -32,8 +33,23 @@ Authorization: Bearer zft_…
 Create one on the server; it is printed once and only its SHA-256 is stored:
 
 ```bash
-zefir-control token create --name github-actions [--ttl-days 90]
+zefir-control token create --name ci --scope deploy [--ttl-days 90]
 ```
+
+`--scope` defaults to `admin` and can be repeated.
+
+### Scopes
+
+Tokens carry one or more scopes. Each scope includes the ones before it:
+
+| Scope | Allows |
+|---|---|
+| `read` | Every `GET`, including `/events` |
+| `deploy` | `read` + `POST …/deployments`, `…/rollback`, `…/start`, `…/stop`, `…/restart` |
+| `admin` | Everything: catalog, secrets, webhook secrets, alert channels, shedding |
+
+A request whose token lacks the scope gets `403 {"error": "insufficient scope: <scope> required"}`.
+Tokens created before scopes existed were migrated to `admin`.
 
 ## Deploy webhook
 

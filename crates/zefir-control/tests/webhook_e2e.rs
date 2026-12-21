@@ -24,7 +24,7 @@ use zefir_adapters::sqlite::{
 use zefir_adapters::test_support::{TestScope, WHOAMI, wait_for_https};
 use zefir_agent::{DeployOptions, DeployPorts, Deployer, PullPolicy, ServiceManager};
 use zefir_control::agent::InProcessAgent;
-use zefir_control::app::{ControlOptions, ControlPlane, Repositories};
+use zefir_control::app::{ControlOptions, ControlPlane, NewToken, Repositories};
 use zefir_control::http::router;
 use zefir_control::webhook::sign;
 use zefir_domain::ports::{Clock, ContainerRuntime, Labels, NetworkSpec, ProxyGateway};
@@ -113,7 +113,7 @@ async fn signed_webhook_deploys_behind_caddy() {
                 Some(Arc::new(InProcessAgent::new(deployer, manager))),
                 ControlOptions::default(),
             ));
-            let (_, token) = app.create_token("e2e", None).await.unwrap();
+            let (_, token) = app.create_token(NewToken::admin("e2e")).await.unwrap();
             let routes = router(app.clone());
 
             let (status, _) = call(
