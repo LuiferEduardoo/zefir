@@ -76,6 +76,7 @@ fn info(name: &str, state: ContainerState) -> ContainerInfo {
         state,
         labels: Labels::new(),
         networks: vec![],
+        addresses: std::collections::BTreeMap::new(),
         exit_code: None,
         restart_count: 0,
     }

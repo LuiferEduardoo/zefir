@@ -16,6 +16,7 @@
 mod clock;
 mod metrics;
 mod notify;
+mod probe;
 mod proxy;
 mod repository;
 mod runtime;
@@ -28,6 +29,7 @@ use futures_core::Stream;
 pub use clock::{Clock, ManualClock};
 pub use metrics::{HostMetrics, MetricsError, MetricsSource};
 pub use notify::{Alert, Notifier, NotifyError, Severity};
+pub use probe::{ProbeOutcome, ProbeTarget, Prober};
 pub use proxy::{
     ProxyError, ProxyGateway, ProxyRoute, ReconcileReport, RouteId, RouteTarget, Upstream,
 };
@@ -35,7 +37,7 @@ pub use repository::{
     DomainRepository, ProjectRepository, RepositoryError, SecretRepository, ServiceRepository,
 };
 pub use runtime::{
-    ContainerEvent, ContainerEventKind, ContainerId, ContainerInfo, ContainerRuntime,
+    BindMount, ContainerEvent, ContainerEventKind, ContainerId, ContainerInfo, ContainerRuntime,
     ContainerSpec, ContainerState, ContainerStats, ImagePruneFilter, Labels, LogLine, LogOptions,
     LogStream, NetworkAttachment, NetworkSpec, PortProtocol, PruneReport, PublishedPort,
     RestartPolicy, RuntimeError,
@@ -47,6 +49,7 @@ pub use {
     clock::MockClock,
     metrics::MockMetricsSource,
     notify::MockNotifier,
+    probe::MockProber,
     proxy::MockProxyGateway,
     repository::{
         MockDomainRepository, MockProjectRepository, MockSecretRepository, MockServiceRepository,

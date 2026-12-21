@@ -367,6 +367,7 @@ impl ServiceManager {
             ]),
             networks,
             published_ports: Vec::new(),
+            mounts: Vec::new(),
             restart_policy: RestartPolicy::UnlessStopped,
             stop_grace: def.service.stop_grace,
             memory_limit_bytes: None,

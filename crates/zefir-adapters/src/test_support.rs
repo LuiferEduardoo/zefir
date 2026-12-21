@@ -21,7 +21,7 @@ use std::time::Duration;
 use bollard::Docker;
 use bollard::query_parameters::{
     InspectContainerOptions, ListContainersOptions, ListImagesOptions, ListNetworksOptions,
-    RemoveContainerOptions, RemoveImageOptions,
+    RemoveContainerOptions, RemoveImageOptions, TagImageOptions,
 };
 use futures_util::FutureExt;
 
@@ -143,6 +143,22 @@ impl TestScope {
             );
             let _ = self.docker.remove_network(&name).await;
         }
+        // Local tags created by `tag_image` live under `<prefix>/`: untag them.
+        let all_images = self
+            .docker
+            .list_images(None::<ListImagesOptions>)
+            .await
+            .unwrap_or_default();
+        let own_tags = all_images
+            .iter()
+            .flat_map(|image| &image.repo_tags)
+            .filter(|tag| tag.starts_with(&format!("{}/", self.prefix)));
+        for tag in own_tags {
+            let _ = self
+                .docker
+                .remove_image(tag, None::<RemoveImageOptions>, None)
+                .await;
+        }
         let images = self
             .docker
             .list_images(Some(ListImagesOptions {
@@ -206,6 +222,25 @@ impl CaddyHarness {
 }
 
 impl TestScope {
+    /// Tags the local image `source` as `<prefix>/<name>:<tag>` (removed by
+    /// [`Self::cleanup`]) and returns the new reference. Lets tests deploy distinct
+    /// "versions" without a registry.
+    pub async fn tag_image(&self, source: &str, name: &str, tag: &str) -> ImageRef {
+        self.ensure_image(source).await;
+        let repo = format!("{}/{name}", self.prefix);
+        self.docker
+            .tag_image(
+                source,
+                Some(TagImageOptions {
+                    repo: Some(repo.clone()),
+                    tag: Some(tag.to_owned()),
+                }),
+            )
+            .await
+            .unwrap();
+        ImageRef::new(format!("{repo}:{tag}")).unwrap()
+    }
+
     /// Ensures `image` is present locally.
     pub async fn ensure_image(&self, image: &str) {
         let image = ImageRef::new(image).unwrap();
@@ -238,6 +273,7 @@ impl TestScope {
                 aliases: vec![],
             }],
             published_ports: vec![published(443), published(2019)],
+            mounts: vec![],
             restart_policy: RestartPolicy::No,
             stop_grace: Duration::from_secs(1),
             memory_limit_bytes: None,

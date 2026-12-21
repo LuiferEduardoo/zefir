@@ -36,6 +36,7 @@ async fn start_whoami(scope: &TestScope, network: &str, label: &str) -> Upstream
                 aliases: vec![],
             }],
             published_ports: vec![],
+            mounts: vec![],
             restart_policy: RestartPolicy::No,
             stop_grace: Duration::from_secs(1),
             memory_limit_bytes: None,

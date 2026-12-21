@@ -12,18 +12,20 @@ authors.workspace = true
 workspace = true
 
 [features]
-default = ["caddy", "crypto", "docker", "sqlite"]
+default = ["caddy", "crypto", "docker", "probe", "sqlite"]
 ## Caddy Admin API proxy gateway (reqwest).
 caddy = ["dep:reqwest", "dep:serde_json"]
 ## XChaCha20-Poly1305 secret cipher and master key handling.
 crypto = ["dep:chacha20poly1305", "dep:getrandom", "dep:base64", "dep:sha2", "dep:hex", "dep:zeroize"]
 ## Docker container runtime (bollard).
 docker = ["dep:bollard", "dep:futures-util"]
+## TCP and HTTP readiness prober (reqwest, tokio).
+probe = ["dep:reqwest", "dep:tokio"]
 ## SQLite repositories and migrations (sqlx).
 sqlite = ["dep:sqlx", "dep:serde_json"]
 ## Helpers for Docker-backed integration tests (test scopes, a Caddy harness and an
 ## HTTPS client). Never enable this in production builds.
-test-support = ["caddy", "docker", "reqwest/rustls", "dep:tokio"]
+test-support = ["caddy", "docker", "probe", "reqwest/rustls", "dep:tokio"]
 
 [dependencies]
 zefir-domain.workspace = true
@@ -40,7 +42,7 @@ futures-util = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["net"] }
 
 [dev-dependencies]
 reqwest.workspace = true

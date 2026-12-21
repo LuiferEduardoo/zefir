@@ -22,8 +22,8 @@ use bollard::models::{
 use bollard::query_parameters::{
     CreateContainerOptions, CreateImageOptions, EventsOptions, InspectContainerOptions,
     InspectImageOptions, InspectNetworkOptions, ListContainersOptions, LogsOptions,
-    PruneImagesOptions, RemoveContainerOptions, StartContainerOptions, StatsOptions,
-    StopContainerOptions,
+    PruneImagesOptions, RemoveContainerOptions, RemoveImageOptions, StartContainerOptions,
+    StatsOptions, StopContainerOptions, WaitContainerOptions,
 };
 use futures_util::{StreamExt, TryFutureExt, TryStreamExt, future};
 use zefir_domain::naming::labels;
@@ -190,6 +190,15 @@ impl DockerRuntime {
             stop_timeout: Some(i64::try_from(spec.stop_grace.as_secs()).unwrap_or(i64::MAX)),
             host_config: Some(HostConfig {
                 network_mode: primary.map(|n| n.network.clone()),
+                binds: (!spec.mounts.is_empty()).then(|| {
+                    spec.mounts
+                        .iter()
+                        .map(|m| {
+                            let mode = if m.read_only { ":ro" } else { "" };
+                            format!("{}:{}{mode}", m.source.display(), m.target)
+                        })
+                        .collect()
+                }),
                 port_bindings: (!port_bindings.is_empty()).then_some(port_bindings),
                 restart_policy: Some(convert::restart_policy(spec.restart_policy)),
                 memory: spec
@@ -541,11 +550,102 @@ impl ContainerRuntime for DockerRuntime {
                 .unwrap_or(0),
         })
     }
+
+    async fn wait_container(&self, name: &str) -> Result<i64, RuntimeError> {
+        self.managed_container(name).await?;
+        let what = format!("container `{name}`");
+        let outcome = self
+            .docker
+            .wait_container(
+                name,
+                Some(WaitContainerOptions {
+                    condition: "not-running".to_owned(),
+                }),
+            )
+            .next()
+            .await;
+        match outcome {
+            Some(Ok(response)) => Ok(response.status_code),
+            // bollard reports non-zero exit codes as errors.
+            Some(Err(bollard::errors::Error::DockerContainerWaitError { code, .. })) => Ok(code),
+            Some(Err(e)) => Err(map_err(e, &what)),
+            None => Err(RuntimeError::Other(format!(
+                "{what}: wait returned nothing"
+            ))),
+        }
+    }
+
+    async fn image_digest(&self, image: &ImageRef) -> Result<Option<ImageRef>, RuntimeError> {
+        let inspect = self
+            .docker
+            .inspect_image(image.as_str(), None::<InspectImageOptions>)
+            .await
+            .map_err(|e| map_err(e, &format!("image `{image}`")))?;
+        Ok(matching_digest(
+            image,
+            inspect.repo_digests.as_deref().unwrap_or_default(),
+        ))
+    }
+
+    async fn remove_image(&self, image: &ImageRef) -> Result<bool, RuntimeError> {
+        match self
+            .docker
+            .remove_image(
+                image.as_str(),
+                Some(RemoveImageOptions {
+                    force: false,
+                    noprune: false,
+                    ..Default::default()
+                }),
+                None,
+            )
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(e) if is_not_found(&e) => Ok(false),
+            Err(e) => Err(map_err(e, &format!("image `{image}`"))),
+        }
+    }
+}
+
+/// Picks the repo digest of `image`'s repository; Docker lists one per repository
+/// the image was pulled from.
+fn matching_digest(image: &ImageRef, repo_digests: &[String]) -> Option<ImageRef> {
+    let wanted = image.repository();
+    // Docker Hub official images are listed without the `docker.io/library/` prefix.
+    let normalized = wanted
+        .strip_prefix("docker.io/")
+        .map_or(wanted, |r| r.strip_prefix("library/").unwrap_or(r));
+    repo_digests
+        .iter()
+        .filter_map(|d| ImageRef::new(d.as_str()).ok())
+        .find(|d| d.repository() == wanted || d.repository() == normalized)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn digests_match_the_image_repository() {
+        let digests = vec![
+            "ghcr.io/acme/other@sha256:aa".to_owned(),
+            "ghcr.io/acme/api@sha256:bb".to_owned(),
+        ];
+        let image = ImageRef::new("ghcr.io/acme/api:1.0").unwrap();
+        assert_eq!(
+            matching_digest(&image, &digests).unwrap().as_str(),
+            "ghcr.io/acme/api@sha256:bb"
+        );
+        let hub = ImageRef::new("docker.io/library/nginx:1").unwrap();
+        assert_eq!(
+            matching_digest(&hub, &["nginx@sha256:cc".to_owned()])
+                .unwrap()
+                .as_str(),
+            "nginx@sha256:cc"
+        );
+        assert_eq!(matching_digest(&image, &[]), None);
+    }
 
     #[test]
     fn pulls_pin_latest_only_when_untagged() {

@@ -88,11 +88,18 @@ fn container_state(status: Option<ContainerStateStatusEnum>) -> ContainerState {
 pub(super) fn container_info(inspect: ContainerInspectResponse) -> ContainerInfo {
     let state = inspect.state.unwrap_or_default();
     let config = inspect.config.unwrap_or_default();
-    let mut networks: Vec<String> = inspect
+    let endpoints = inspect
         .network_settings
         .and_then(|n| n.networks)
-        .map(|n| n.into_keys().collect())
         .unwrap_or_default();
+    let addresses = endpoints
+        .iter()
+        .filter_map(|(network, endpoint)| {
+            let ip = endpoint.ip_address.as_deref()?.parse().ok()?;
+            Some((network.clone(), ip))
+        })
+        .collect();
+    let mut networks: Vec<String> = endpoints.into_keys().collect();
     networks.sort();
     let lifecycle = container_state(state.status);
     ContainerInfo {
@@ -106,6 +113,7 @@ pub(super) fn container_info(inspect: ContainerInspectResponse) -> ContainerInfo
         state: lifecycle,
         labels: to_labels(config.labels.as_ref()),
         networks,
+        addresses,
         exit_code: match lifecycle {
             ContainerState::Exited | ContainerState::Dead => state.exit_code,
             _ => None,

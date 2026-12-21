@@ -59,6 +59,22 @@ impl ImageRef {
         &self.0
     }
 
+    /// The repository part: the reference without its tag and digest (for example
+    /// `ghcr.io/acme/api` for `ghcr.io/acme/api:1.2@sha256:…`).
+    #[must_use]
+    pub fn repository(&self) -> &str {
+        let name = self
+            .0
+            .split_once('@')
+            .map_or(self.0.as_str(), |(name, _)| name);
+        // A `:` after the last `/` starts the tag; one before it is a registry port.
+        let last_slash = name.rfind('/').map_or(0, |i| i + 1);
+        match name[last_slash..].find(':') {
+            Some(colon) => &name[..last_slash + colon],
+            None => name,
+        }
+    }
+
     /// Returns `true` if the reference pins a content digest (`@sha256:...`).
     #[must_use]
     pub fn has_digest(&self) -> bool {
@@ -97,6 +113,20 @@ mod tests {
             assert!(ImageRef::new(ok).is_ok(), "{ok} should be valid");
         }
         assert!(ImageRef::new("a@sha256:00").unwrap().has_digest());
+    }
+
+    #[test]
+    fn repository_strips_tag_and_digest() {
+        for (reference, repository) in [
+            ("nginx", "nginx"),
+            ("traefik/whoami:v1.10", "traefik/whoami"),
+            ("localhost:5000/app", "localhost:5000/app"),
+            ("localhost:5000/app:2", "localhost:5000/app"),
+            ("ghcr.io/acme/api:1.2@sha256:abcd", "ghcr.io/acme/api"),
+            ("postgres@sha256:0123abcd", "postgres"),
+        ] {
+            assert_eq!(ImageRef::new(reference).unwrap().repository(), repository);
+        }
     }
 
     #[test]

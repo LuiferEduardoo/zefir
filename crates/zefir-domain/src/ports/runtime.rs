@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::IpAddr;
 use std::num::NonZeroU16;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -79,6 +80,20 @@ pub struct PublishedPort {
     pub protocol: PortProtocol,
 }
 
+/// A host path mounted into a container.
+///
+/// Only infrastructure containers use mounts (for example the Caddy Admin API
+/// socket directory); service volumes are a later milestone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindMount {
+    /// Absolute path on the host.
+    pub source: PathBuf,
+    /// Absolute path inside the container.
+    pub target: String,
+    /// Mount read-only.
+    pub read_only: bool,
+}
+
 /// When the runtime restarts a container on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RestartPolicy {
@@ -111,6 +126,8 @@ pub struct ContainerSpec {
     pub networks: Vec<NetworkAttachment>,
     /// Ports published on the host (infrastructure containers only).
     pub published_ports: Vec<PublishedPort>,
+    /// Host paths mounted into the container (infrastructure containers only).
+    pub mounts: Vec<BindMount>,
     /// Runtime restart policy.
     pub restart_policy: RestartPolicy,
     /// Default grace period between `SIGTERM` and `SIGKILL`.
@@ -137,6 +154,13 @@ impl ContainerSpec {
         let mut seen = std::collections::BTreeSet::new();
         if !self.networks.iter().all(|n| seen.insert(&n.network)) {
             return err("a network is attached twice");
+        }
+        if self
+            .mounts
+            .iter()
+            .any(|m| !m.source.is_absolute() || !m.target.starts_with('/'))
+        {
+            return err("mount paths must be absolute");
         }
         Ok(())
     }
@@ -178,6 +202,9 @@ pub struct ContainerInfo {
     pub labels: Labels,
     /// Names of the networks the container is attached to.
     pub networks: Vec<String>,
+    /// The container's address on each network it is attached to (running
+    /// containers only).
+    pub addresses: BTreeMap<String, IpAddr>,
     /// Exit code of the last run, if it exited.
     pub exit_code: Option<i64>,
     /// How many times the runtime restarted the container.
@@ -399,6 +426,23 @@ pub trait ContainerRuntime: Send + Sync {
 
     /// Removes unused images matching `filter`.
     async fn prune_images(&self, filter: &ImagePruneFilter) -> Result<PruneReport, RuntimeError>;
+
+    /// Waits until a managed container stops and returns its exit code.
+    async fn wait_container(&self, name: &str) -> Result<i64, RuntimeError>;
+
+    /// The registry digest reference (`repository@sha256:…`) of a local image, if
+    /// it was pulled from a registry. `None` for images that only exist locally.
+    async fn image_digest(&self, image: &ImageRef) -> Result<Option<ImageRef>, RuntimeError>;
+
+    /// Removes one image reference (a tag or a digest reference) without forcing.
+    /// Returns `false` if it does not exist. If other references point to the same
+    /// image, only this reference is removed; the image itself is deleted only when
+    /// no container (of any owner) uses it, otherwise the call fails with
+    /// [`RuntimeError::Conflict`].
+    ///
+    /// Callers must only pass references Zefir itself deployed: images carry no
+    /// ownership label.
+    async fn remove_image(&self, image: &ImageRef) -> Result<bool, RuntimeError>;
 }
 
 #[cfg(test)]
@@ -420,6 +464,7 @@ mod tests {
                 })
                 .collect(),
             published_ports: vec![],
+            mounts: vec![],
             restart_policy: RestartPolicy::default(),
             stop_grace: Duration::from_secs(1),
             memory_limit_bytes: None,
@@ -431,6 +476,19 @@ mod tests {
         assert!(spec(&["zefir-edge"]).validate().is_ok());
         assert!(spec(&[]).validate().is_err());
         assert!(spec(&["a", "a"]).validate().is_err());
+    }
+
+    #[test]
+    fn container_spec_mounts_must_be_absolute() {
+        let mut with_mount = spec(&["zefir-edge"]);
+        with_mount.mounts = vec![BindMount {
+            source: PathBuf::from("/run/zefir"),
+            target: "/run/caddy".into(),
+            read_only: false,
+        }];
+        assert!(with_mount.validate().is_ok());
+        with_mount.mounts[0].source = PathBuf::from("relative");
+        assert!(with_mount.validate().is_err());
     }
 
     #[test]

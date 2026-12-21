@@ -14,6 +14,8 @@ pub mod caddy;
 pub mod crypto;
 #[cfg(feature = "docker")]
 pub mod docker;
+#[cfg(feature = "probe")]
+pub mod probe;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 #[cfg(feature = "test-support")]

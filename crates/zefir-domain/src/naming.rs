@@ -21,6 +21,14 @@ pub mod labels {
     pub const TIER: &str = "dev.zefir.tier";
     /// Release (or instance) a container runs.
     pub const RELEASE: &str = "dev.zefir.release";
+    /// Deployment that created a container.
+    pub const DEPLOYMENT: &str = "dev.zefir.deployment";
+    /// What a container is for: [`ROLE_SERVICE`] or [`ROLE_MIGRATION`].
+    pub const ROLE: &str = "dev.zefir.role";
+    /// [`ROLE`] value of a long-running service container.
+    pub const ROLE_SERVICE: &str = "service";
+    /// [`ROLE`] value of an ephemeral migration container.
+    pub const ROLE_MIGRATION: &str = "migration";
     /// Marks resources created by automated tests (`"true"`).
     pub const TEST: &str = "dev.zefir.test";
 }
