@@ -1,6 +1,7 @@
 //! The Control Plane's use cases. HTTP handlers are thin wrappers around these.
 
 mod accounts;
+mod audit;
 mod auth;
 mod catalog;
 mod deploys;
@@ -18,9 +19,10 @@ use tracing::error;
 use zefir_agent::monitor::WorkloadSource;
 use zefir_agent::{AgentError, ServiceDefinition};
 use zefir_domain::ports::{
-    ApiTokenRepository, CipherError, Clock, DeploymentRepository, DomainRepository, PasswordHasher,
-    ProjectRepository, ReleaseRepository, RepositoryError, SecretCipher, SecretRepository,
-    ServiceRepository, SessionRepository, UserRepository, WebhookRepository,
+    ApiTokenRepository, AuditRepository, CipherError, Clock, DeploymentRepository,
+    DomainRepository, PasswordHasher, ProjectRepository, ReleaseRepository, RepositoryError,
+    SecretCipher, SecretRepository, ServiceRepository, SessionRepository, UserRepository,
+    WebhookRepository,
 };
 use zefir_domain::{
     LoginThrottle, Project, ProjectName, Release, SecretScope, Service, ServiceName,
@@ -33,6 +35,7 @@ use crate::monitoring::MonitoringHub;
 use crate::webhook::WebhookError;
 
 pub use accounts::{ClientInfo, SessionGrant};
+pub use audit::{AuditEvent, anonymous};
 pub use auth::{Credentials, NewToken, Principal};
 pub use catalog::{ProbeInput, ProjectInput, ServiceInput};
 pub use monitoring::RangeInput;
@@ -131,6 +134,8 @@ pub struct Repositories {
     pub users: Arc<dyn UserRepository>,
     /// Browser sessions.
     pub sessions: Arc<dyn SessionRepository>,
+    /// The audit log.
+    pub audit: Arc<dyn AuditRepository>,
 }
 
 /// Tunables of the Control Plane.

@@ -13,10 +13,12 @@ use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq as _;
-use zefir_domain::{SecretValue, SessionId, Timestamp, User};
+use zefir_domain::{Actor, SecretValue, SessionId, Timestamp, User};
 
 use super::{ApiError, ApiResult, AppState};
-use crate::app::{AppError, AuthOptions, ClientInfo, Principal, SessionGrant};
+use crate::app::{
+    AppError, AuditEvent, AuthOptions, ClientInfo, Principal, SessionGrant, anonymous,
+};
 
 /// Cookie name when `auth.cookie_secure` is on: the `__Host-` prefix makes
 /// browsers require `Secure`, `Path=/` and no `Domain`.
@@ -222,15 +224,21 @@ pub(super) async fn setup(
 ) -> ApiResult<Response> {
     let options = app.auth_options().clone();
     require_origin(&headers, &options)?;
-    let grant = app
+    let ip = client.ip.clone();
+    let result = app
         .setup(
             &body.setup_token,
             &body.username,
             SecretValue::new(body.password),
             client,
         )
-        .await?;
-    granted(StatusCode::CREATED, &options, grant)
+        .await;
+    let actor = match &result {
+        Ok(grant) => principal_of(grant).actor(),
+        Err(_) => anonymous(Some(&body.username)),
+    };
+    record_auth(&app, actor, "auth.setup", "/api/v1/auth/setup", ip, &result).await;
+    granted(StatusCode::CREATED, &options, result?)
 }
 
 /// `POST /auth/login`.
@@ -242,10 +250,48 @@ pub(super) async fn login(
 ) -> ApiResult<Response> {
     let options = app.auth_options().clone();
     require_origin(&headers, &options)?;
-    let grant = app
+    let ip = client.ip.clone();
+    let result = app
         .login(&body.username, SecretValue::new(body.password), client)
-        .await?;
-    granted(StatusCode::OK, &options, grant)
+        .await;
+    let (actor, action) = match &result {
+        Ok(grant) => (principal_of(grant).actor(), "auth.login"),
+        Err(_) => (anonymous(Some(&body.username)), "auth.login_failed"),
+    };
+    record_auth(&app, actor, action, "/api/v1/auth/login", ip, &result).await;
+    granted(StatusCode::OK, &options, result?)
+}
+
+fn principal_of(grant: &SessionGrant) -> Principal {
+    Principal::Session {
+        user: grant.user.clone(),
+        session: grant.session.clone(),
+    }
+}
+
+/// Records a login or setup attempt with its outcome (never the password).
+async fn record_auth(
+    app: &AppState,
+    actor: Actor,
+    action: &str,
+    target: &str,
+    ip: Option<String>,
+    result: &Result<SessionGrant, AppError>,
+) {
+    let status = match result {
+        Ok(_) if action == "auth.setup" => StatusCode::CREATED,
+        Ok(_) => StatusCode::OK,
+        Err(err) => ApiError::status_of(err),
+    };
+    app.record(AuditEvent {
+        actor,
+        action: action.to_owned(),
+        target: target.to_owned(),
+        ip,
+        status: Some(status.as_u16()),
+        details: json!({}),
+    })
+    .await;
 }
 
 /// `POST /auth/logout`.

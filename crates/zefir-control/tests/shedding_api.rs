@@ -13,9 +13,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
-    self, Schema, SqliteApiTokenRepository, SqliteDeploymentRepository, SqliteDomainRepository,
-    SqliteProjectRepository, SqliteReleaseRepository, SqliteSecretRepository,
-    SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
+    self, Schema, SqliteApiTokenRepository, SqliteAuditRepository, SqliteDeploymentRepository,
+    SqliteDomainRepository, SqliteProjectRepository, SqliteReleaseRepository,
+    SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
     SqliteWebhookRepository,
 };
 use zefir_agent::shedding::{PolicySource, ShedStatus};
@@ -180,6 +180,7 @@ async fn harness(agent: Arc<dyn NodeAgent>) -> Harness {
         webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
         users: Arc::new(SqliteUserRepository::new(pool.clone())),
         sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
+        audit: Arc::new(SqliteAuditRepository::new(pool.clone())),
     };
     let app = Arc::new(ControlPlane::new(
         repos,

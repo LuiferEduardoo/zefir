@@ -41,23 +41,15 @@ either:
 
   When an `Authorization` header is present the cookie is ignored.
 
-Create a token on the server; it is printed once and only its SHA-256 is stored:
-
-```bash
-zefir-control token create --name ci --scope deploy [--ttl-days 90]
-```
-
-`--scope` defaults to `admin` and can be repeated.
-
 ### Scopes
 
 Tokens carry one or more scopes. Each scope includes the ones before it:
 
 | Scope | Allows |
 |---|---|
-| `read` | Every `GET`, including `/events` |
+| `read` | Every `GET` except the admin listings below, including `/events` |
 | `deploy` | `read` + `POST …/deployments`, `…/rollback`, `…/start`, `…/stop`, `…/restart` |
-| `admin` | Everything: catalog, secrets, webhook secrets, alert channels, shedding |
+| `admin` | Everything: catalog, secrets, webhook secrets, alert channels, shedding, tokens, users, `GET /tokens`, `GET /users`, `GET /audit` |
 
 A request whose token lacks the scope gets `403 {"error": "insufficient scope: <scope> required"}`.
 Tokens created before scopes existed were migrated to `admin`.
@@ -119,6 +111,72 @@ command line instead (it prompts for the password, or reads it from stdin with
 further attempts are refused with `429` and `Retry-After` for 1 s, doubling per
 failure up to 15 minutes, without checking the password. A success resets the
 username's counter.
+
+### Users
+
+Every user is an administrator (sessions have every scope).
+
+| Method | Path | Scope | Body | Response |
+|---|---|---|---|---|
+| `GET` | `/users` | `admin` | | `200` `[{"id", "username", "created_at", "updated_at"}]` |
+| `POST` | `/users` | `admin` | `{"username", "password"}` | `201` user |
+| `DELETE` | `/users/{id}` | `admin` | | `204`; `409` for yourself or the last user; revokes their sessions and tokens |
+| `PUT` | `/users/me/password` | session | `{"current_password", "new_password"}` | `204`; revokes the user's other sessions |
+
+Usernames are 1-64 characters of `[A-Za-z0-9._-]`; passwords 12-1024 characters.
+Passwords are hashed with Argon2id. A wrong `current_password` is `400` and counts
+towards the username's [login throttling](#auth-endpoints) (`429` once locked).
+
+### API tokens
+
+| Method | Path | Scope | Body | Response |
+|---|---|---|---|---|
+| `GET` | `/tokens` | `admin` | | `200` list |
+| `POST` | `/tokens` | `admin` | `{"name", "scopes": ["deploy"], "ttl_days"?: 90}` | `201` token with `"token": "zft_…"`, shown **once** |
+| `DELETE` | `/tokens/{id}` | `admin` | | `204` |
+
+A token: `{"id", "name", "scopes", "created_at", "expires_at", "last_used_at",
+"user_id"}` (`user_id`: who created it, `null` for `zefir-control token create`).
+`scopes` must not be empty and `ttl_days` is `1`-`3650` (no expiry when omitted). A
+token created with another token belongs to that token's user, so deleting the user
+revokes both.
+Only the SHA-256 of a token is stored. On the server:
+
+```bash
+zefir-control token create --name ci --scope deploy [--ttl-days 90]
+```
+
+`--scope` defaults to `admin` and can be repeated.
+
+### Audit log
+
+Every mutating request (`POST`, `PUT`, `PATCH`, `DELETE`) by a session or token
+is recorded with its outcome, as are logins (successful or not), setup, logout,
+accepted webhooks and `zefir-control user create`/`token create`. Bodies and secret
+values are never recorded.
+
+| Method | Path | Scope | Response |
+|---|---|---|---|
+| `GET` | `/audit?limit=50&before=<id>` | `admin` | `200` newest first |
+
+`limit` is `1`-`500` (default `50`); pass the last `id` of a page as `before` to get
+the next one.
+
+```json
+{
+  "id": 42, "at": 1767225600000,
+  "actor": { "kind": "user", "id": "…", "name": "admin" },   // user | token | webhook | system | anonymous
+  "action": "service.update",
+  "target": "/api/v1/projects/shop/services/api",
+  "ip": "203.0.113.7",                 // null when unknown
+  "status": 200,                        // HTTP status of the request
+  "details": {}
+}
+```
+
+Actions are `<resource>.<verb>` (`project.create`, `service.deploy`,
+`secret.set`, `token.create`, `auth.login`, `auth.login_failed`, …); see
+`docs/security.md#audit-log`.
 
 ## Deploy webhook
 

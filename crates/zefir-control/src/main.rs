@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use serde_json::json;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -28,23 +29,24 @@ use zefir_adapters::notify::{HttpHeartbeatPinger, HttpNotifier};
 use zefir_adapters::probe::NetworkProber;
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
-    SqliteDeploymentRepository, SqliteDomainRepository, SqliteInstanceRepository,
-    SqliteMetricRollupRepository, SqlitePool, SqliteProjectRepository, SqliteReleaseRepository,
-    SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository,
-    SqliteShedStateRepository, SqliteUserRepository, SqliteWebhookRepository,
+    SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository,
+    SqliteInstanceRepository, SqliteMetricRollupRepository, SqlitePool, SqliteProjectRepository,
+    SqliteReleaseRepository, SqliteSecretRepository, SqliteServiceRepository,
+    SqliteSessionRepository, SqliteShedStateRepository, SqliteUserRepository,
+    SqliteWebhookRepository,
 };
 use zefir_agent::monitor::{ExternalHeartbeat, Monitor, MonitorPorts};
 use zefir_agent::shedding::ShedderPorts;
 use zefir_agent::{DeployPorts, Deployer, ServiceManager, Shedder};
 use zefir_control::agent::{InProcessAgent, NodeAgent};
 use zefir_control::app::{
-    ControlOptions, ControlPlane, NewToken, Repositories, RepositoryWorkloads,
+    AuditEvent, ControlOptions, ControlPlane, NewToken, Repositories, RepositoryWorkloads,
 };
 use zefir_control::config::Config;
 use zefir_control::monitoring::{HubPorts, MonitoringHub};
 use zefir_domain::naming::ResourceNaming;
 use zefir_domain::ports::ProxyGateway;
-use zefir_domain::{Scope, SecretValue, ValidationError};
+use zefir_domain::{Actor, Scope, SecretValue, ValidationError};
 use zeroize::Zeroizing;
 
 /// The Zefir Control Plane.
@@ -158,6 +160,11 @@ async fn main() -> Result<()> {
                     user_id: None,
                 })
                 .await?;
+            app.record(cli_event(
+                "token.create",
+                json!({ "id": token.id.to_string(), "name": token.name, "scopes": token.scopes.iter().map(|s| s.as_str()).collect::<Vec<_>>() }),
+            ))
+            .await;
             info!(token = %token.id, "token created");
             // The token must reach the operator: stdout is the only place it is
             // ever shown.
@@ -181,6 +188,11 @@ async fn main() -> Result<()> {
             let user = app
                 .create_user(&username, SecretValue::new(password.as_bytes()))
                 .await?;
+            app.record(cli_event(
+                "user.create",
+                json!({ "id": user.id.to_string(), "username": user.username.as_str() }),
+            ))
+            .await;
             info!(user = %user.username, id = %user.id, "user created");
             Ok(())
         }
@@ -188,6 +200,18 @@ async fn main() -> Result<()> {
             let config = Config::load(cli.config.as_deref())?;
             serve(&config, with_agent).await
         }
+    }
+}
+
+/// An audit event of the server's command line (actor `system`).
+fn cli_event(action: &str, details: serde_json::Value) -> AuditEvent {
+    AuditEvent {
+        actor: Actor::system(),
+        action: action.to_owned(),
+        target: "cli".to_owned(),
+        ip: None,
+        status: None,
+        details,
     }
 }
 
@@ -248,7 +272,8 @@ fn repositories(pool: &SqlitePool) -> Repositories {
         tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),
         webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
         users: Arc::new(SqliteUserRepository::new(pool.clone())),
-        sessions: Arc::new(SqliteSessionRepository::new(pool)),
+        sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
+        audit: Arc::new(SqliteAuditRepository::new(pool)),
     }
 }
 

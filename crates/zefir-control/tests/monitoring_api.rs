@@ -18,9 +18,10 @@ use tower::ServiceExt as _;
 use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
-    SqliteDeploymentRepository, SqliteDomainRepository, SqliteProjectRepository,
-    SqliteReleaseRepository, SqliteSecretRepository, SqliteServiceRepository,
-    SqliteSessionRepository, SqliteUserRepository, SqliteWebhookRepository,
+    SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository,
+    SqliteProjectRepository, SqliteReleaseRepository, SqliteSecretRepository,
+    SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
+    SqliteWebhookRepository,
 };
 use zefir_agent::monitor::{ControlLink, Heartbeat, MetricsSnapshot, ServiceHealth};
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
@@ -179,6 +180,7 @@ async fn harness() -> Harness {
         webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
         users: Arc::new(SqliteUserRepository::new(pool.clone())),
         sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
+        audit: Arc::new(SqliteAuditRepository::new(pool.clone())),
     };
     let clock = Arc::new(ManualClock::new(Timestamp::from_millis(NOW)));
     let cipher = Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap()));
@@ -647,7 +649,8 @@ async fn monitoring_endpoints_need_monitoring_and_a_token() {
         tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),
         webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
         users: Arc::new(SqliteUserRepository::new(pool.clone())),
-        sessions: Arc::new(SqliteSessionRepository::new(pool)),
+        sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
+        audit: Arc::new(SqliteAuditRepository::new(pool)),
     };
     let app = Arc::new(ControlPlane::new(
         repos,

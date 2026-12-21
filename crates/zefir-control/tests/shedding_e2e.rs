@@ -32,10 +32,11 @@ use zefir_adapters::notify::{DEFAULT_TIMEOUT, HttpNotifier};
 use zefir_adapters::probe::NetworkProber;
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
-    SqliteDeploymentRepository, SqliteDomainRepository, SqliteInstanceRepository,
-    SqliteMetricRollupRepository, SqliteProjectRepository, SqliteReleaseRepository,
-    SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository,
-    SqliteShedStateRepository, SqliteUserRepository, SqliteWebhookRepository,
+    SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository,
+    SqliteInstanceRepository, SqliteMetricRollupRepository, SqliteProjectRepository,
+    SqliteReleaseRepository, SqliteSecretRepository, SqliteServiceRepository,
+    SqliteSessionRepository, SqliteShedStateRepository, SqliteUserRepository,
+    SqliteWebhookRepository,
 };
 use zefir_adapters::test_support::{TestScope, WHOAMI, https_get, wait_for_https};
 use zefir_agent::monitor::{Monitor, MonitorOptions, MonitorPorts};
@@ -180,6 +181,7 @@ async fn pressure_sheds_tier_3_behind_a_503_and_relief_restores_it() {
                 webhooks: Arc::new(SqliteWebhookRepository::new(cp.clone())),
                 users: Arc::new(SqliteUserRepository::new(cp.clone())),
                 sessions: Arc::new(SqliteSessionRepository::new(cp.clone())),
+                audit: Arc::new(SqliteAuditRepository::new(cp.clone())),
             };
             let shutdown = CancellationToken::new();
             let hub = Arc::new(MonitoringHub::new(

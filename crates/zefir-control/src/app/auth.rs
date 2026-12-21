@@ -171,6 +171,28 @@ impl ControlPlane {
         Ok((token, plaintext))
     }
 
+    /// Every API token, by name.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` storage failure.
+    pub async fn tokens(&self) -> Result<Vec<ApiToken>, AppError> {
+        Ok(self.repos.tokens.list().await?)
+    }
+
+    /// Revokes an API token.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` token.
+    pub async fn delete_token(&self, id: ApiTokenId) -> Result<(), AppError> {
+        if !self.repos.tokens.delete(id).await? {
+            return Err(AppError::NotFound(format!("token `{id}`")));
+        }
+        info!(token = %id, "api token revoked");
+        Ok(())
+    }
+
     /// Authenticates a request: its bearer token if it sends an `Authorization`
     /// header, its session cookie otherwise. Records the use (`last_used_at`,
     /// `last_seen_at`).

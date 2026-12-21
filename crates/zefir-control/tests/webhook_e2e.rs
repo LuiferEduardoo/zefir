@@ -17,10 +17,10 @@ use zefir_adapters::clock::SystemClock;
 use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::probe::NetworkProber;
 use zefir_adapters::sqlite::{
-    self, Schema, SqliteApiTokenRepository, SqliteDeploymentRepository, SqliteDomainRepository,
-    SqliteInstanceRepository, SqliteProjectRepository, SqliteReleaseRepository,
-    SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
-    SqliteWebhookRepository,
+    self, Schema, SqliteApiTokenRepository, SqliteAuditRepository, SqliteDeploymentRepository,
+    SqliteDomainRepository, SqliteInstanceRepository, SqliteProjectRepository,
+    SqliteReleaseRepository, SqliteSecretRepository, SqliteServiceRepository,
+    SqliteSessionRepository, SqliteUserRepository, SqliteWebhookRepository,
 };
 use zefir_adapters::test_support::{TestScope, WHOAMI, wait_for_https};
 use zefir_agent::{DeployOptions, DeployPorts, Deployer, PullPolicy, ServiceManager};
@@ -109,7 +109,8 @@ async fn signed_webhook_deploys_behind_caddy() {
                     tokens: Arc::new(SqliteApiTokenRepository::new(cp.clone())),
                     webhooks: Arc::new(SqliteWebhookRepository::new(cp.clone())),
                     users: Arc::new(SqliteUserRepository::new(cp.clone())),
-                    sessions: Arc::new(SqliteSessionRepository::new(cp)),
+                    sessions: Arc::new(SqliteSessionRepository::new(cp.clone())),
+                    audit: Arc::new(SqliteAuditRepository::new(cp)),
                 },
                 Arc::new(XChaChaCipher::new(key)),
                 Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),

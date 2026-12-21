@@ -10,7 +10,7 @@ use zefir_domain::{
 };
 use zeroize::Zeroizing;
 
-use super::{AppError, ControlPlane};
+use super::{AppError, ControlPlane, Principal};
 use crate::tokens::{generate_secret, hash_token};
 
 /// The longest `User-Agent` kept with a session.
@@ -215,6 +215,104 @@ impl ControlPlane {
         let user = user.ok_or_else(|| AppError::Unauthorized("bad credentials".to_owned()))?;
         info!(user = %user.username, ip = ?client.ip, "login");
         self.start_session(user, client).await
+    }
+
+    /// Every user, by name.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` storage failure.
+    pub async fn users(&self) -> Result<Vec<User>, AppError> {
+        Ok(self.repos.users.list().await?)
+    }
+
+    /// Deletes a user with their sessions and API tokens. `by` cannot delete
+    /// itself, and the last user cannot be deleted.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` user, `Conflict` for oneself or the last user.
+    pub async fn delete_user(&self, by: &Principal, id: UserId) -> Result<(), AppError> {
+        let user = self
+            .repos
+            .users
+            .get(id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("user `{id}`")))?;
+        if matches!(by, Principal::Session { user, .. } if user.id == id) {
+            return Err(AppError::Conflict("you cannot delete yourself".to_owned()));
+        }
+        if self.repos.users.count().await? <= 1 {
+            return Err(AppError::Conflict(
+                "the last user cannot be deleted".to_owned(),
+            ));
+        }
+        let sessions = self.repos.sessions.delete_by_user(id, None).await?;
+        let tokens = self.repos.tokens.delete_by_user(id).await?;
+        self.repos.users.delete(id).await?;
+        info!(user = %user.username, sessions, tokens, "user deleted");
+        Ok(())
+    }
+
+    /// Changes the password of the session's user after checking the current one,
+    /// and revokes the user's other sessions. Failures count towards the login
+    /// throttle of the username.
+    ///
+    /// # Errors
+    ///
+    /// `TooManyRequests` while throttled, `Invalid` wrong current password or
+    /// new password outside the policy.
+    pub async fn change_password(
+        &self,
+        user: &User,
+        session: SessionId,
+        current: SecretValue,
+        new: SecretValue,
+    ) -> Result<(), AppError> {
+        let key = throttle_keys(user.username.as_str(), &ClientInfo::default()).remove(0);
+        let wait = self
+            .throttle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retry_after(&key, self.clock.now());
+        if let Some(wait) = wait {
+            return Err(AppError::TooManyRequests(wait));
+        }
+        // Reload the hash: it may have changed since the session was loaded.
+        let stored = self
+            .repos
+            .users
+            .get(user.id)
+            .await?
+            .ok_or_else(|| AppError::Unauthorized("deleted user".to_owned()))?;
+        if !self.verify_password(current, stored.password_hash).await? {
+            self.throttle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .record_failure(&key, self.clock.now());
+            return Err(zefir_domain::ValidationError::new(
+                "current_password",
+                "",
+                "does not match",
+            )
+            .into());
+        }
+        let text = std::str::from_utf8(new.expose()).map_err(|_| {
+            zefir_domain::ValidationError::new("password", "", "must be valid UTF-8")
+        })?;
+        validate_password(text)?;
+        let hash = self.hash_password(new).await?;
+        self.repos
+            .users
+            .set_password(user.id, &hash, self.clock.now())
+            .await?;
+        let revoked = self
+            .repos
+            .sessions
+            .delete_by_user(user.id, Some(session))
+            .await?;
+        info!(user = %user.username, revoked, "password changed");
+        Ok(())
     }
 
     /// Revokes a session (logout).

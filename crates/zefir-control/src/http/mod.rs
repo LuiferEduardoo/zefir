@@ -15,6 +15,7 @@
 //!
 //! See `docs/api.md` for the full reference.
 
+pub mod admin;
 pub mod auth;
 pub mod dto;
 mod error;
@@ -24,7 +25,7 @@ pub mod shedding;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{OriginalUri, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -34,12 +35,14 @@ use self::monitoring as mon;
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zefir_domain::{DeployTrigger, DeploymentId, ReleaseId, Scope, SecretValue};
+use zefir_domain::{Actor, ActorKind, DeployTrigger, DeploymentId, ReleaseId, Scope, SecretValue};
 
+use self::auth::Client;
 use self::dto::{DeploymentDto, EventDto, ProjectDto, ReleaseDto, SecretDto, ServiceDto};
 pub use self::error::ApiError;
 use crate::app::{
-    AppError, ControlPlane, Credentials, Principal, ProjectInput, SecretTarget, ServiceInput,
+    AppError, AuditEvent, ControlPlane, Credentials, Principal, ProjectInput, SecretTarget,
+    ServiceInput,
 };
 use crate::webhook::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
@@ -48,9 +51,11 @@ type ApiResult<T> = Result<T, ApiError>;
 
 /// Builds the API router.
 ///
-/// Every authenticated route requires a minimum [`Scope`]: `read` for reads,
-/// `deploy` for deployments, rollbacks and start/stop/restart, and `admin` for
-/// everything else (catalog, secrets, webhook secrets, alert channels, shedding).
+/// Every authenticated route requires a minimum [`Scope`]: `read` for reads and
+/// the caller's own session (`/auth/*`, `/users/me/password`), `deploy` for
+/// deployments, rollbacks and start/stop/restart, and `admin` for everything
+/// else (catalog, secrets, webhook secrets, alert channels, shedding, users,
+/// tokens and the audit log). Mutating requests are recorded in the audit log.
 pub fn router(app: Arc<ControlPlane>) -> Router {
     const SVC: &str = "/projects/{project}/services/{service}";
     let read = Router::new()
@@ -79,6 +84,7 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route("/auth/session", get(auth::session))
         .route("/auth/sessions", get(auth::sessions))
         .route("/auth/sessions/{id}", delete(auth::revoke_session))
+        .route("/users/me/password", put(admin::change_password))
         .route_layer(middleware::from_fn_with_state(Scope::Read, require_scope));
 
     let deploy = Router::new()
@@ -119,11 +125,18 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route("/shedding/release-all", post(shedding::release_all))
         .route("/shedding/pause", post(shedding::pause))
         .route("/shedding/resume", post(shedding::resume))
+        .route("/users", get(admin::list_users).post(admin::create_user))
+        .route("/users/{id}", delete(admin::delete_user))
+        .route("/tokens", get(admin::list_tokens).post(admin::create_token))
+        .route("/tokens/{id}", delete(admin::delete_token))
+        .route("/audit", get(admin::audit_log))
         .route_layer(middleware::from_fn_with_state(Scope::Admin, require_scope));
 
     let authenticated = read
         .merge(deploy)
         .merge(admin)
+        // Layers run outermost (last) first: authenticate, audit, then scope.
+        .route_layer(middleware::from_fn_with_state(app.clone(), admin::audit))
         .route_layer(middleware::from_fn_with_state(app.clone(), authenticate));
 
     let api = Router::new()
@@ -190,6 +203,8 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 async fn webhook_deploy(
     State(app): State<AppState>,
     Path((project, service)): Path<(String, String)>,
+    Client(client): Client,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<impl IntoResponse> {
@@ -202,6 +217,21 @@ async fn webhook_deploy(
             &body,
         )
         .await?;
+    // Rejected webhooks are only logged: recording them would let anyone fill
+    // the audit log.
+    app.record(AuditEvent {
+        actor: Actor {
+            kind: ActorKind::Webhook,
+            id: Some(deployment.service_id.to_string()),
+            name: Some(format!("{project}/{service}")),
+        },
+        action: "service.deploy".to_owned(),
+        target: uri.path().to_owned(),
+        ip: client.ip,
+        status: Some(StatusCode::ACCEPTED.as_u16()),
+        details: json!({ "deployment_id": deployment.id.to_string() }),
+    })
+    .await;
     Ok(accepted(&deployment))
 }
 

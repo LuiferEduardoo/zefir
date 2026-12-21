@@ -16,9 +16,9 @@ use tokio::sync::Semaphore;
 use tower::ServiceExt as _;
 use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
-    self, Schema, SqliteApiTokenRepository, SqliteDeploymentRepository, SqliteDomainRepository,
-    SqliteProjectRepository, SqliteReleaseRepository, SqliteSecretRepository,
-    SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
+    self, Schema, SqliteApiTokenRepository, SqliteAuditRepository, SqliteDeploymentRepository,
+    SqliteDomainRepository, SqliteProjectRepository, SqliteReleaseRepository,
+    SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
     SqliteWebhookRepository,
 };
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
@@ -141,7 +141,8 @@ async fn harness_with(with_agent: bool) -> Harness {
         tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),
         webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
         users: Arc::new(SqliteUserRepository::new(pool.clone())),
-        sessions: Arc::new(SqliteSessionRepository::new(pool)),
+        sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
+        audit: Arc::new(SqliteAuditRepository::new(pool)),
     };
     let agent = Arc::new(FakeAgent {
         deployments,
@@ -803,6 +804,12 @@ async fn valid_webhooks_queue_a_deployment() {
         "ghcr.io/acme/api:sha-abc123"
     );
     assert_eq!(request.deployment.trigger.as_str(), "webhook");
+
+    let audit = h.app.audit_log(1, None).await.unwrap();
+    assert_eq!(audit[0].action, "service.deploy");
+    assert_eq!(audit[0].actor.kind, zefir_domain::ActorKind::Webhook);
+    assert_eq!(audit[0].actor.name.as_deref(), Some("shop/api"));
+    assert_eq!(audit[0].status, Some(202));
 }
 
 #[tokio::test]

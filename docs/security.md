@@ -100,7 +100,28 @@ is an administrator.
   in memory (a restart clears them) and use the TCP peer address: behind a
   reverse proxy every client shares the proxy's address.
 
-The audit log arrives with the dashboard (M5).
+## Audit log
+
+`audit_log` in `cp.db` is append-only (the API has no way to edit or delete
+entries) and readable by `admin` principals at `GET /api/v1/audit`
+([API](api.md#audit-log)). An entry records **who** (actor kind, id and name),
+**what** (`action`, `target` path), **from where** (`ip`, the TCP peer) and the
+**outcome** (HTTP `status`). It never contains request bodies, passwords, secret
+values, tokens, cookies or CSRF tokens. The claimed username of a failed login is
+kept (at most 64 characters) to spot guessing; it can be a password typed in the
+wrong field, so keep access to the audit log to administrators.
+
+| Recorded | Actor | Action |
+|---|---|---|
+| Every `POST`/`PUT`/`PATCH`/`DELETE` of an authenticated session or token, including ones refused for a missing scope (`403`) | `user` or `token` | `<resource>.<verb>`, for example `project.create`, `service.update`, `service.deploy`, `service.rollback`, `secret.set`, `webhook_secret.rotate`, `alert_channel.create`, `shedding.pause`, `user.delete`, `user.password_change`, `token.create`, `session.revoke`, `auth.logout` |
+| Successful and failed logins | `user`, or `anonymous` named after the claimed username | `auth.login`, `auth.login_failed` (`429` when throttled) |
+| First-run setup attempts | `user` or `anonymous` | `auth.setup` |
+| Accepted deploy webhooks | `webhook` (service id, `project/service`) | `service.deploy`, with the deployment id |
+| `zefir-control user create` / `token create` | `system` | `user.create` / `token.create`, with the name and scopes |
+
+Requests rejected before authentication (`401`, failed CSRF checks) and rejected
+webhooks are only logged, so unauthenticated clients cannot fill the table. A
+storage failure while recording is logged and does not fail the request.
 
 ## Notification channels and heartbeats
 
@@ -147,6 +168,5 @@ must only be reachable by the agent:
 - No rate limiting on the API or webhook beyond login throttling (put a reverse
   proxy in front).
 - No built-in TLS for the API listener.
-- No audit log of mutations (M5).
 - Agent ↔ Control Plane mTLS arrives with remote agents (M6); in all-in-one mode
   both run in one process.

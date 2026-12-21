@@ -4,8 +4,8 @@
 
 use serde::Serialize;
 use zefir_domain::{
-    ApiToken, Deployment, DeploymentEvent, Exposure, ProbeKind, Project, Release, Secret,
-    SecretScope, Service, ServiceDomain,
+    ApiToken, AuditEntry, Deployment, DeploymentEvent, Exposure, ProbeKind, Project, Release,
+    Secret, SecretScope, Service, ServiceDomain, User,
 };
 
 /// The placeholder shown instead of a secret value.
@@ -213,9 +213,12 @@ impl From<&Release> for ReleaseDto {
 pub struct TokenDto {
     pub id: String,
     pub name: String,
+    pub scopes: Vec<&'static str>,
     pub created_at: i64,
     pub expires_at: Option<i64>,
     pub last_used_at: Option<i64>,
+    /// Who created it; `null` for `zefir-control token create`.
+    pub user_id: Option<String>,
 }
 
 impl From<&ApiToken> for TokenDto {
@@ -223,9 +226,72 @@ impl From<&ApiToken> for TokenDto {
         Self {
             id: t.id.to_string(),
             name: t.name.clone(),
+            scopes: t.scopes.iter().map(|s| s.as_str()).collect(),
             created_at: t.created_at.as_millis(),
             expires_at: t.expires_at.map(zefir_domain::Timestamp::as_millis),
             last_used_at: t.last_used_at.map(zefir_domain::Timestamp::as_millis),
+            user_id: t.user_id.map(|id| id.to_string()),
+        }
+    }
+}
+
+/// A dashboard user (never its password hash).
+#[derive(Debug, Serialize)]
+pub struct UserDto {
+    pub id: String,
+    pub username: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl From<&User> for UserDto {
+    fn from(u: &User) -> Self {
+        Self {
+            id: u.id.to_string(),
+            username: u.username.to_string(),
+            created_at: u.created_at.as_millis(),
+            updated_at: u.updated_at.as_millis(),
+        }
+    }
+}
+
+/// An audit log entry.
+#[derive(Debug, Serialize)]
+pub struct AuditDto {
+    pub id: i64,
+    pub at: i64,
+    pub actor: ActorDto,
+    pub action: String,
+    pub target: String,
+    pub ip: Option<String>,
+    pub status: Option<u16>,
+    pub details: serde_json::Value,
+}
+
+/// Who performed an audited action.
+#[derive(Debug, Serialize)]
+pub struct ActorDto {
+    pub kind: &'static str,
+    pub id: Option<String>,
+    pub name: Option<String>,
+}
+
+impl From<&AuditEntry> for AuditDto {
+    fn from(e: &AuditEntry) -> Self {
+        Self {
+            id: e.id,
+            at: e.at.as_millis(),
+            actor: ActorDto {
+                kind: e.actor.kind.as_str(),
+                id: e.actor.id.clone(),
+                name: e.actor.name.clone(),
+            },
+            action: e.action.clone(),
+            target: e.target.clone(),
+            ip: e.ip.clone(),
+            status: e.status,
+            details: serde_json::from_str(&e.details)
+                .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new())),
         }
     }
 }

@@ -1,5 +1,6 @@
 //! Dashboard authentication through the HTTP API: first-run setup, login and its
-//! throttling, session cookies, CSRF, logout, expiry and session management.
+//! throttling, session cookies, CSRF, logout, expiry and session management,
+//! plus users, API tokens and the audit log.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use std::net::SocketAddr;
@@ -15,9 +16,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
-    self, Schema, SqliteApiTokenRepository, SqliteDeploymentRepository, SqliteDomainRepository,
-    SqliteProjectRepository, SqliteReleaseRepository, SqliteSecretRepository,
-    SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
+    self, Schema, SqliteApiTokenRepository, SqliteAuditRepository, SqliteDeploymentRepository,
+    SqliteDomainRepository, SqliteProjectRepository, SqliteReleaseRepository,
+    SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
     SqliteWebhookRepository,
 };
 use zefir_control::app::{ControlOptions, ControlPlane, NewToken, Repositories};
@@ -90,7 +91,8 @@ async fn harness() -> Harness {
         tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),
         webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
         users: Arc::new(SqliteUserRepository::new(pool.clone())),
-        sessions: Arc::new(SqliteSessionRepository::new(pool)),
+        sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
+        audit: Arc::new(SqliteAuditRepository::new(pool)),
     };
     let clock = Arc::new(ManualClock::new(Timestamp::from_millis(NOW)));
     let app = Arc::new(ControlPlane::new(
@@ -573,4 +575,339 @@ async fn users_list_and_revoke_their_sessions() {
     assert_eq!(reply.body["kind"], "token");
     assert_eq!(reply.body["token"]["name"], "ci");
     assert_eq!(reply.body["csrf_token"], Value::Null);
+}
+
+/// Signs `username` in and returns (cookie, csrf token).
+async fn signed_in(h: &Harness, username: &str) -> (String, String) {
+    let reply = h.login(username, PASSWORD).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    (reply.session(), reply.csrf())
+}
+
+#[tokio::test]
+async fn users_are_managed_and_deleting_one_revokes_its_credentials() {
+    let h = harness().await;
+    h.user("admin").await;
+    let (admin, csrf) = signed_in(&h, "admin").await;
+    let as_admin = Auth::CookieCsrf(&admin, &csrf);
+
+    let body = json!({ "username": "ops", "password": PASSWORD });
+    let reply = h.call("POST", "/users", Some(body.clone()), as_admin).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    assert_eq!(reply.body["username"], "ops");
+    let ops_id = reply.body["id"].as_str().unwrap().to_owned();
+    let reply = h.call("POST", "/users", Some(body), as_admin).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "duplicate");
+    let reply = h
+        .call(
+            "POST",
+            "/users",
+            Some(json!({ "username": "dev", "password": "short" })),
+            as_admin,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+
+    let reply = h.call("GET", "/users", None, Auth::Cookie(&admin)).await;
+    assert_eq!(reply.body.as_array().unwrap().len(), 2);
+    assert!(!reply.body.to_string().contains("argon2"), "no hashes");
+
+    // ops signs in and creates a token of its own.
+    let (ops, ops_csrf) = signed_in(&h, "ops").await;
+    let reply = h
+        .call(
+            "POST",
+            "/tokens",
+            Some(json!({ "name": "ops-ci", "scopes": ["deploy"] })),
+            Auth::CookieCsrf(&ops, &ops_csrf),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    assert_eq!(reply.body["user_id"], ops_id.as_str());
+    let ops_token = reply.body["token"].as_str().unwrap().to_owned();
+
+    let reply = h
+        .call("DELETE", &format!("/users/{ops_id}"), None, as_admin)
+        .await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    let reply = h.call("GET", "/projects", None, Auth::Cookie(&ops)).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "session revoked");
+    let reply = h
+        .call("GET", "/projects", None, Auth::Bearer(&ops_token))
+        .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "token revoked");
+    let reply = h
+        .call("DELETE", &format!("/users/{ops_id}"), None, as_admin)
+        .await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+
+    // Nobody deletes themselves, and the last user stays.
+    let me = h
+        .call("GET", "/auth/session", None, Auth::Cookie(&admin))
+        .await;
+    let admin_id = me.body["user"]["id"].as_str().unwrap().to_owned();
+    let reply = h
+        .call("DELETE", &format!("/users/{admin_id}"), None, as_admin)
+        .await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    let (_, token) = h.app.create_token(NewToken::admin("root")).await.unwrap();
+    let reply = h
+        .call(
+            "DELETE",
+            &format!("/users/{admin_id}"),
+            None,
+            Auth::Bearer(&token),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "last user");
+}
+
+#[tokio::test]
+async fn changing_the_password_revokes_other_sessions() {
+    let h = harness().await;
+    h.user("admin").await;
+    let (current, csrf) = signed_in(&h, "admin").await;
+    let (other, _) = signed_in(&h, "admin").await;
+    let new_password = "a much better passphrase";
+
+    let reply = h
+        .call(
+            "PUT",
+            "/users/me/password",
+            Some(json!({ "current_password": "wrong password!", "new_password": new_password })),
+            Auth::CookieCsrf(&current, &csrf),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(!reply.body.to_string().contains("wrong password!"));
+    let reply = h
+        .call(
+            "PUT",
+            "/users/me/password",
+            Some(json!({ "current_password": PASSWORD, "new_password": "short" })),
+            Auth::CookieCsrf(&current, &csrf),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let reply = h
+        .call(
+            "PUT",
+            "/users/me/password",
+            Some(json!({ "current_password": PASSWORD, "new_password": new_password })),
+            Auth::CookieCsrf(&current, &csrf),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+
+    let reply = h
+        .call("GET", "/projects", None, Auth::Cookie(&current))
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "the current session stays");
+    let reply = h.call("GET", "/projects", None, Auth::Cookie(&other)).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "others are revoked");
+    assert_eq!(
+        h.login("admin", PASSWORD).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(h.login("admin", new_password).await.status, StatusCode::OK);
+
+    let (_, token) = h.app.create_token(NewToken::admin("ci")).await.unwrap();
+    let reply = h
+        .call(
+            "PUT",
+            "/users/me/password",
+            Some(json!({ "current_password": PASSWORD, "new_password": new_password })),
+            Auth::Bearer(&token),
+        )
+        .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::FORBIDDEN,
+        "tokens have no password"
+    );
+}
+
+#[tokio::test]
+async fn tokens_are_created_listed_and_revoked_through_the_api() {
+    let h = harness().await;
+    let (_, admin) = h.app.create_token(NewToken::admin("root")).await.unwrap();
+    let admin = Auth::Bearer(&admin);
+
+    let reply = h
+        .call(
+            "POST",
+            "/tokens",
+            Some(json!({ "name": "ci", "scopes": ["deploy"], "ttl_days": 1 })),
+            admin,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    assert_eq!(reply.body["scopes"], json!(["deploy"]));
+    assert_eq!(reply.body["expires_at"], NOW + 86_400_000);
+    assert_eq!(reply.body["user_id"], Value::Null);
+    let ci = reply.body["token"].as_str().unwrap().to_owned();
+    let id = reply.body["id"].as_str().unwrap().to_owned();
+    assert!(ci.starts_with("zft_"));
+
+    let reply = h.call("GET", "/tokens", None, admin).await;
+    let list = reply.body.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|t| t.get("token").is_none()));
+    assert!(!reply.body.to_string().contains(&ci), "never listed again");
+
+    // The new token holds only `deploy`.
+    let reply = h.call("GET", "/projects", None, Auth::Bearer(&ci)).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    for uri in ["/tokens", "/users", "/audit"] {
+        let reply = h.call("GET", uri, None, Auth::Bearer(&ci)).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{uri}");
+    }
+
+    for body in [
+        json!({ "name": "x", "scopes": [] }),
+        json!({ "name": "x", "scopes": ["root"] }),
+        json!({ "name": "", "scopes": ["read"] }),
+        json!({ "name": "x", "scopes": ["read"], "ttl_days": 0 }),
+    ] {
+        let reply = h.call("POST", "/tokens", Some(body.clone()), admin).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    let reply = h
+        .call("DELETE", &format!("/tokens/{id}"), None, admin)
+        .await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    let reply = h.call("GET", "/projects", None, Auth::Bearer(&ci)).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    let reply = h
+        .call("DELETE", &format!("/tokens/{id}"), None, admin)
+        .await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_audit_log_records_changes_and_auth_events_without_secrets() {
+    let h = harness().await;
+    h.user("admin").await;
+    let (_, read) = h
+        .app
+        .create_token(NewToken {
+            scopes: [zefir_domain::Scope::Read].into(),
+            ..NewToken::admin("viewer")
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        h.login("admin", "wrong password!").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let (session, csrf) = signed_in(&h, "admin").await;
+    let as_admin = Auth::CookieCsrf(&session, &csrf);
+    let reply = h
+        .call(
+            "POST",
+            "/projects",
+            Some(json!({ "name": "shop" })),
+            as_admin,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    let reply = h
+        .call(
+            "PUT",
+            "/projects/shop/secrets/DB_PASSWORD",
+            Some(json!({ "value": "s3cr3t-value" })),
+            as_admin,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let reply = h
+        .call(
+            "POST",
+            "/tokens",
+            Some(json!({ "name": "ci", "scopes": ["read"] })),
+            as_admin,
+        )
+        .await;
+    let plaintext = reply.body["token"].as_str().unwrap().to_owned();
+    let reply = h
+        .call("DELETE", "/projects/shop", None, Auth::Bearer(&read))
+        .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    // Reads are not recorded.
+    h.call("GET", "/projects", None, Auth::Cookie(&session))
+        .await;
+
+    let reply = h.call("GET", "/audit", None, Auth::Cookie(&session)).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let entries = reply.body.as_array().unwrap().clone();
+    let actions: Vec<&str> = entries
+        .iter()
+        .map(|e| e["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "project.delete",
+            "token.create",
+            "secret.set",
+            "project.create",
+            "auth.login",
+            "auth.login_failed",
+        ],
+        "newest first"
+    );
+    let failed = &entries[5];
+    assert_eq!(failed["actor"]["kind"], "anonymous");
+    assert_eq!(failed["actor"]["name"], "admin");
+    assert_eq!(failed["status"], 401);
+    assert_eq!(failed["ip"], "192.0.2.1");
+    let created = &entries[3];
+    assert_eq!(created["actor"]["kind"], "user");
+    assert_eq!(created["actor"]["name"], "admin");
+    assert_eq!(created["target"], "/api/v1/projects");
+    assert_eq!(created["status"], 201);
+    assert_eq!(created["at"], NOW);
+    let refused = &entries[0];
+    assert_eq!(refused["actor"]["kind"], "token");
+    assert_eq!(refused["actor"]["name"], "viewer");
+    assert_eq!(refused["status"], 403);
+
+    let text = reply.body.to_string();
+    for secret in [
+        "s3cr3t-value",
+        PASSWORD,
+        "wrong password!",
+        plaintext.as_str(),
+        session.as_str(),
+        csrf.as_str(),
+    ] {
+        assert!(!text.contains(secret), "{secret} leaked into the audit log");
+    }
+
+    // Pagination: `before` walks back by id.
+    let page = h
+        .call("GET", "/audit?limit=2", None, Auth::Cookie(&session))
+        .await;
+    let page = page.body.as_array().unwrap().clone();
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[0]["action"], "project.delete");
+    let before = page[1]["id"].as_i64().unwrap();
+    let next = h
+        .call(
+            "GET",
+            &format!("/audit?limit=2&before={before}"),
+            None,
+            Auth::Cookie(&session),
+        )
+        .await;
+    let next: Vec<&str> = next
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(next, ["secret.set", "project.create"]);
 }
