@@ -2887,6 +2887,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "reqwest",
+ "rustix",
  "serde_json",
  "sha2",
  "sqlx",

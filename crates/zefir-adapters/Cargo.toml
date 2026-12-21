@@ -12,13 +12,15 @@ authors.workspace = true
 workspace = true
 
 [features]
-default = ["caddy", "crypto", "docker", "probe", "sqlite"]
+default = ["caddy", "crypto", "docker", "host", "probe", "sqlite"]
 ## Caddy Admin API proxy gateway (reqwest).
 caddy = ["dep:reqwest", "dep:serde_json"]
 ## XChaCha20-Poly1305 secret cipher and master key handling.
 crypto = ["dep:chacha20poly1305", "dep:getrandom", "dep:base64", "dep:sha2", "dep:hex", "dep:zeroize"]
 ## Docker container runtime (bollard).
 docker = ["dep:bollard", "dep:futures-util"]
+## Host metrics from /proc and statvfs.
+host = ["dep:rustix", "dep:tokio"]
 ## TCP and HTTP readiness prober (reqwest, tokio).
 probe = ["dep:reqwest", "dep:tokio"]
 ## SQLite repositories and migrations (sqlx).
@@ -40,6 +42,7 @@ sha2 = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
+rustix = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["net"] }

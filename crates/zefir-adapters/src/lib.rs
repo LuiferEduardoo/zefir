@@ -1,8 +1,8 @@
 //! # zefir-adapters
 //!
 //! Implementations of the ports defined in `zefir-domain`: Docker (bollard), the Caddy
-//! Admin API (reqwest), SQLite (sqlx), secret encryption (XChaCha20-Poly1305), and
-//! later procfs and notifiers.
+//! Admin API (reqwest), SQLite (sqlx), secret encryption (XChaCha20-Poly1305), host metrics
+//! (`/proc`, `statvfs`) and notifiers (Telegram, Discord, Slack, external heartbeat).
 //!
 //! Adapters are thin translators between domain types and external systems. They hold
 //! no business rules. Each adapter lives behind a cargo feature of the same name so
@@ -15,6 +15,8 @@ pub mod clock;
 pub mod crypto;
 #[cfg(feature = "docker")]
 pub mod docker;
+#[cfg(feature = "host")]
+pub mod host;
 #[cfg(feature = "probe")]
 pub mod probe;
 #[cfg(feature = "sqlite")]
