@@ -392,7 +392,9 @@ pub trait ContainerRuntime: Send + Sync {
     /// Takes a one-shot resource usage sample of a running managed container.
     async fn stats(&self, name: &str) -> Result<ContainerStats, RuntimeError>;
 
-    /// Streams lifecycle events of managed containers, starting now.
+    /// Streams lifecycle events of managed containers that happen from the moment of
+    /// the call (not of the first poll). Events from up to one second before the call
+    /// may be included; consumers must tolerate duplicates.
     fn events(&self) -> BoxStream<'static, Result<ContainerEvent, RuntimeError>>;
 
     /// Removes unused images matching `filter`.

@@ -12,7 +12,9 @@ authors.workspace = true
 workspace = true
 
 [features]
-default = ["sqlite"]
+default = ["docker", "sqlite"]
+## Docker container runtime (bollard).
+docker = ["dep:bollard", "dep:futures-util"]
 ## SQLite repositories and migrations (sqlx).
 sqlite = ["dep:sqlx", "dep:serde_json"]
 
@@ -20,6 +22,8 @@ sqlite = ["dep:sqlx", "dep:serde_json"]
 zefir-domain.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
+bollard = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
