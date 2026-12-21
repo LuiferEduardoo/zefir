@@ -17,17 +17,21 @@ use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use thiserror::Error;
 
+mod alerts;
 mod auth;
 mod deploys;
 mod instances;
 mod repositories;
+mod rollups;
 mod rows;
 mod secrets;
 
+pub use alerts::{SqliteAlertChannelRepository, SqliteAlertRepository};
 pub use auth::{SqliteApiTokenRepository, SqliteWebhookRepository};
 pub use deploys::{SqliteDeploymentRepository, SqliteReleaseRepository};
 pub use instances::SqliteInstanceRepository;
 pub use repositories::{SqliteDomainRepository, SqliteProjectRepository, SqliteServiceRepository};
+pub use rollups::SqliteMetricRollupRepository;
 pub use secrets::SqliteSecretRepository;
 /// The connection pool type returned by [`open`] and [`open_in_memory`].
 pub use sqlx::sqlite::SqlitePool;
