@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use futures_util::{StreamExt as _, TryStreamExt as _};
 use zefir_agent::monitor::{Monitor, ServiceHealth};
 use zefir_agent::shedding::ShedStatus;
 use zefir_agent::{
@@ -15,11 +16,17 @@ use zefir_agent::{
 };
 use zefir_domain::Deployment;
 use zefir_domain::monitor::{MetricSeries, MetricsQuery};
+use zefir_domain::ports::{BoxStream, LogLine, LogOptions};
 use zefir_domain::shedding::ShedPolicy;
 
 fn monitoring_disabled() -> AgentError {
     AgentError::Unavailable("monitoring is not running on this node".to_owned())
 }
+
+/// The output of a service's live container, as streamed by its agent. The
+/// stream ends when the output does (immediately without `follow`); dropping it
+/// stops reading from the container runtime.
+pub type LogLines = BoxStream<'static, Result<LogLine, AgentError>>;
 
 fn shedding_disabled() -> AgentError {
     AgentError::Unavailable("priority shedding is not running on this node".to_owned())
@@ -46,6 +53,18 @@ pub trait NodeAgent: Send + Sync {
     async fn remove(&self, definition: ServiceDefinition) -> Result<(), AgentError>;
     /// Re-publishes the route of a service (after its domains changed).
     async fn sync_route(&self, definition: ServiceDefinition) -> Result<(), AgentError>;
+    /// Streams the output of the live container of a service. The agent owns
+    /// runtime truth: it resolves the live container and reads it from the
+    /// container runtime.
+    async fn logs(
+        &self,
+        _definition: ServiceDefinition,
+        _options: LogOptions,
+    ) -> Result<LogLines, AgentError> {
+        Err(AgentError::Unavailable(
+            "this agent cannot stream logs".to_owned(),
+        ))
+    }
     /// Metrics of the node or one of its services.
     async fn metrics(&self, _query: MetricsQuery) -> Result<MetricSeries, AgentError> {
         Err(monitoring_disabled())
@@ -180,6 +199,19 @@ impl NodeAgent for InProcessAgent {
     async fn sync_route(&self, definition: ServiceDefinition) -> Result<(), AgentError> {
         let definition = self.overlay(definition);
         self.manager.sync_route(&definition).await
+    }
+
+    async fn logs(
+        &self,
+        definition: ServiceDefinition,
+        options: LogOptions,
+    ) -> Result<LogLines, AgentError> {
+        Ok(self
+            .manager
+            .logs(&definition, options)
+            .await?
+            .map_err(AgentError::from)
+            .boxed())
     }
 
     async fn metrics(&self, query: MetricsQuery) -> Result<MetricSeries, AgentError> {

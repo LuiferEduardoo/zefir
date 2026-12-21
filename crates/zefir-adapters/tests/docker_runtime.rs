@@ -210,6 +210,12 @@ async fn container_lifecycle() {
                     .await
                     .unwrap();
                 if lines.iter().any(|l| l.message.contains("80")) {
+                    assert!(
+                        lines
+                            .iter()
+                            .all(|l| l.at.is_some() && !l.message.ends_with('\n')),
+                        "lines carry Docker's timestamp, not its prefix: {lines:?}"
+                    );
                     found = true;
                     break;
                 }

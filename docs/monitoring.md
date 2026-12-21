@@ -241,3 +241,17 @@ local relays and tests).
 `GET /api/v1/events` streams metrics, health changes, crash loops, disk alarms,
 node liveness and alerts as Server-Sent Events — the feed the dashboard (M5) uses.
 The payloads are documented in the [API reference](api.md#live-events-sse).
+
+## Logs
+
+`GET /api/v1/projects/{project}/services/{service}/logs` streams the output of a
+service's live container as Server-Sent Events (`log` events, then one `end`). The
+agent owns runtime truth: it resolves which container is live and reads its stdout
+and stderr from Docker, with Docker's timestamp on every line. `since` is
+honored to the millisecond (Docker itself filters by whole seconds).
+
+The Control Plane keeps log streaming cheap: at most 32 streams at once (`503`
+beyond), lines over 16 KiB truncated, and Docker is read only as fast as the client
+consumes the stream. A client disconnecting drops its stream, which closes the
+Docker request and frees its slot; a shutdown of the server ends every stream. See
+the [API reference](api.md#logs) for the query and payloads.

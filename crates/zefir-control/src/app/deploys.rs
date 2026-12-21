@@ -1,11 +1,14 @@
 //! Deployments: queueing, rollback, history and crash recovery.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+
 use tracing::{error, info, warn};
 use zefir_agent::DeployRequest;
 use zefir_domain::monitor::ServiceRef;
 use zefir_domain::{
     DeployTrigger, Deployment, DeploymentEvent, DeploymentId, DeploymentStatus, DesiredState,
-    ImageRef, Project, Release, ReleaseId, Service,
+    ImageRef, Project, Release, ReleaseId, Service, ServiceId,
 };
 
 use super::{AppError, ControlPlane};
@@ -199,6 +202,51 @@ impl ControlPlane {
             .deployments
             .list_by_service(service.id, limit)
             .await?)
+    }
+
+    /// The last `limit` deployments of every service, most recent first, each
+    /// with the service it belongs to.
+    ///
+    /// # Errors
+    ///
+    /// Persistence failures.
+    pub async fn recent_deployments(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(Deployment, ServiceRef)>, AppError> {
+        let deployments = self.repos.deployments.list_recent(limit).await?;
+        let mut services: HashMap<ServiceId, Option<ServiceRef>> = HashMap::new();
+        let mut recent = Vec::with_capacity(deployments.len());
+        for deployment in deployments {
+            let id = deployment.service_id;
+            let service = match services.entry(id) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(slot) => slot.insert(self.service_ref(id).await?),
+            };
+            // Deployments are deleted with their service; one deleted meanwhile
+            // is skipped.
+            if let Some(service) = service {
+                recent.push((deployment, service.clone()));
+            }
+        }
+        Ok(recent)
+    }
+
+    /// The names of a service, `None` if it no longer exists.
+    async fn service_ref(&self, id: ServiceId) -> Result<Option<ServiceRef>, AppError> {
+        let Some(service) = self.repos.services.get(id).await? else {
+            return Ok(None);
+        };
+        Ok(self
+            .repos
+            .projects
+            .get(service.project_id)
+            .await?
+            .map(|project| ServiceRef {
+                id,
+                project: project.name,
+                name: service.name,
+            }))
     }
 
     /// A deployment and the release it rolls out.

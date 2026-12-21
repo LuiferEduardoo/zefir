@@ -58,9 +58,11 @@ pub struct ServiceInput {
     pub tier: Option<String>,
     /// Container port served through Caddy; omit for internal services.
     pub port: Option<u16>,
-    /// Plain environment variables.
+    /// Plain environment variables. On update, `null` keeps the variable's
+    /// current value, so a client can edit a service without knowing (or
+    /// resending) every value.
     #[serde(default)]
-    pub env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, Option<String>>,
     /// Keys of the secrets injected as environment variables.
     #[serde(default)]
     pub secrets: Vec<String>,
@@ -131,7 +133,8 @@ impl ProbeInput {
 
 impl ServiceInput {
     /// Applies the input to `service` (everything except identity, desired state
-    /// and shedding) and returns the requested hostnames.
+    /// and shedding) and returns the requested hostnames. A `null` environment
+    /// value takes the variable's value from `service` as it was.
     fn apply(&self, service: &mut Service) -> Result<Vec<Hostname>, ValidationError> {
         service.image = ImageRef::new(self.image.as_str())?;
         service.tier = self
@@ -147,7 +150,25 @@ impl ServiceInput {
         service.env = self
             .env
             .iter()
-            .map(|(k, v)| Ok((EnvKey::new(k.as_str())?, v.clone())))
+            .map(|(k, v)| {
+                let key = EnvKey::new(k.as_str())?;
+                let value = match v {
+                    Some(value) => value.clone(),
+                    None => service
+                        .env
+                        .iter()
+                        .find(|(current, _)| **current == key)
+                        .map(|(_, value)| value.to_owned())
+                        .ok_or_else(|| {
+                            ValidationError::new(
+                                "env",
+                                k.as_str(),
+                                "is null but has no current value to keep",
+                            )
+                        })?,
+                };
+                Ok((key, value))
+            })
             .collect::<Result<_, ValidationError>>()?;
         service.secrets = self
             .secrets

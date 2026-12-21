@@ -34,7 +34,7 @@ use zefir_domain::ports::{
 };
 use zefir_domain::{ImageRef, Service};
 
-use self::convert::{is_not_found, map_err, to_hash_map};
+use self::convert::{is_not_found, map_err, split_log_line, to_hash_map};
 
 /// Request timeout for the Docker client. It must outlast the longest stop grace
 /// period, because `stop` only returns once the container is down.
@@ -438,10 +438,13 @@ impl ContainerRuntime for DockerRuntime {
     ) -> BoxStream<'static, Result<LogLine, RuntimeError>> {
         let this = self.clone();
         let name = name.to_owned();
+        let since = options.since;
         let docker_options = LogsOptions {
             follow: options.follow,
             stdout: true,
             stderr: true,
+            // Docker filters by whole seconds; lines are filtered again below.
+            timestamps: true,
             since: options.since.map_or(0, |t| {
                 i32::try_from(t.as_millis() / 1_000).unwrap_or(i32::MAX)
             }),
@@ -457,7 +460,7 @@ impl ContainerRuntime for DockerRuntime {
                 .docker
                 .logs(&name, Some(docker_options))
                 .map_err(move |e| map_err(e, &what))
-                .try_filter_map(|output| {
+                .try_filter_map(move |output| {
                     use bollard::container::LogOutput;
                     let line = match output {
                         LogOutput::StdOut { message } | LogOutput::Console { message } => {
@@ -466,10 +469,19 @@ impl ContainerRuntime for DockerRuntime {
                         LogOutput::StdErr { message } => Some((LogStream::Stderr, message)),
                         LogOutput::StdIn { .. } => None,
                     };
-                    future::ok(line.map(|(stream, message)| LogLine {
-                        stream,
-                        message: String::from_utf8_lossy(&message).into_owned(),
-                        at: None,
+                    future::ok(line.and_then(|(stream, message)| {
+                        let raw = String::from_utf8_lossy(&message);
+                        let (at, message) = split_log_line(&raw);
+                        if let (Some(since), Some(at)) = (since, at)
+                            && at < since
+                        {
+                            return None;
+                        }
+                        Some(LogLine {
+                            stream,
+                            message: message.to_owned(),
+                            at,
+                        })
                     }))
                 }))
         }

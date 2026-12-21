@@ -47,7 +47,7 @@ Tokens carry one or more scopes. Each scope includes the ones before it:
 
 | Scope | Allows |
 |---|---|
-| `read` | Every `GET` except the admin listings below, including `/events` |
+| `read` | Every `GET` except the admin listings below, including `/events` and logs |
 | `deploy` | `read` + `POST …/deployments`, `…/rollback`, `…/start`, `…/stop`, `…/restart` |
 | `admin` | Everything: catalog, secrets, webhook secrets, alert channels, shedding, tokens, users, `GET /tokens`, `GET /users`, `GET /audit` |
 
@@ -223,6 +223,7 @@ A project: `{"id", "name", "internal_network", "created_at"}`.
 | `POST` | `…/{service}/stop` | | `204`; domains answer `503` (a shed service is no longer restored) |
 | `POST` | `…/{service}/restart` | | `204`; like `start` for a shed service |
 | `POST` | `…/{service}/webhook-secret` | | `200` `{"secret": "<64 hex>"}`, shown once; rotates |
+| `GET` | `…/{service}/logs?follow=&tail=&since=` | | `200` `text/event-stream` of [log lines](#logs) |
 
 Service body:
 
@@ -256,7 +257,9 @@ Service body:
 The service response echoes these fields, plus `id`, `project_id`,
 `desired_state`, `shed` (whether the node's agent has it [shed](shedding.md)
 right now; `false` without an agent), `created_at` and `updated_at`. Plain `env` is returned as
-variable **names** only.
+variable **names** only; in a `PUT`, a variable set to `null` keeps its current
+value (so a client can edit a service without knowing every value; `400` if it
+has none).
 
 ## Secrets
 
@@ -282,6 +285,7 @@ key. New values take effect at the next deployment.
 |---|---|---|---|
 | `POST` | `/projects/{project}/services/{service}/deployments` | `{"image": "…"}` | `202` `{"deployment_id", "status", "url"}` |
 | `GET` | `/projects/{project}/services/{service}/deployments?limit=20` | | `200` list, newest first |
+| `GET` | `/deployments?limit=20` | | `200` recent deployments of every service, newest first; each item also has `"service": {"id", "project", "name"}` |
 | `GET` | `/deployments/{id}` | | `200` deployment |
 | `GET` | `/deployments/{id}/events` | | `200` progress events |
 | `GET` | `/projects/{project}/services/{service}/releases` | | `200` rollback targets, newest (live) first |
@@ -309,6 +313,29 @@ Only one deployment per service runs at a time; a second request gets `409`.
 Deploying a stopped service starts it. Deploying a **shed** service gets `409`
 (it would bring back a service stopped to protect the node): start it (it is then
 pinned) or `POST /shedding/release-all` first.
+
+## Logs
+
+`GET /api/v1/projects/{project}/services/{service}/logs` streams the output of the
+service's live container as Server-Sent Events (scope `read`; a session works with
+`EventSource`).
+
+| Query | Default | Meaning |
+|---|---|---|
+| `follow` | `false` | Keep streaming new output until the container stops or the client disconnects. |
+| `tail` | `200` | Only the last `n` existing lines (`0`-`10000`). |
+| `since` | none | Only output after this time (ms). |
+
+| `event` | `data` |
+|---|---|
+| `log` | `{"stream": "stdout"\|"stderr", "line": "…", "at": 1767225600123}` (`at`: Docker's timestamp, or `null`) |
+| `end` | `{"reason": "eof"\|"error", "error"?: "…"}`; the server then closes the stream |
+
+Lines longer than 16 KiB are truncated (`…` appended). The stream is pulled from
+Docker only as fast as the client reads it (bounded buffer, backpressure), and it
+is dropped, closing the Docker request, as soon as the client disconnects. At most
+32 log streams run at once (`503` beyond). A service that was never deployed gets
+`409`. A shutdown of the server ends every stream (with `end` `eof`).
 
 ## Monitoring
 

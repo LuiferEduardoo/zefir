@@ -5,6 +5,7 @@ mod audit;
 mod auth;
 mod catalog;
 mod deploys;
+mod logs;
 mod monitoring;
 mod secrets;
 mod shedding;
@@ -15,6 +16,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::{OnceCell, Semaphore};
 use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 use tracing::error;
 use zefir_agent::monitor::WorkloadSource;
 use zefir_agent::{AgentError, ServiceDefinition};
@@ -38,6 +40,9 @@ pub use accounts::{ClientInfo, SessionGrant};
 pub use audit::{AuditEvent, anonymous};
 pub use auth::{Credentials, NewToken, Principal};
 pub use catalog::{ProbeInput, ProjectInput, ServiceInput};
+pub use logs::{
+    DEFAULT_LOG_TAIL, LogsInput, MAX_LOG_LINE_BYTES, MAX_LOG_STREAMS, MAX_LOG_TAIL, ServiceLogs,
+};
 pub use monitoring::RangeInput;
 pub use secrets::SecretTarget;
 pub use shedding::{RecoveryInput, ShedPolicyInput, TriggerInput};
@@ -208,6 +213,10 @@ pub struct ControlPlane {
     dummy_hash: OnceCell<String>,
     /// Bounds concurrent password hashing.
     password_slots: Semaphore,
+    /// Bounds concurrent log streams ([`MAX_LOG_STREAMS`]).
+    log_slots: Arc<Semaphore>,
+    /// Cancelled when the server shuts down: ends live streams.
+    shutdown: CancellationToken,
 }
 
 impl std::fmt::Debug for ControlPlane {
@@ -245,7 +254,17 @@ impl ControlPlane {
             setup_lock: tokio::sync::Mutex::new(()),
             dummy_hash: OnceCell::new(),
             password_slots: Semaphore::new(PASSWORD_SLOTS),
+            log_slots: Arc::new(Semaphore::new(MAX_LOG_STREAMS)),
+            shutdown: CancellationToken::new(),
         }
+    }
+
+    /// Ends live streams (logs) when `shutdown` is cancelled, so a graceful
+    /// shutdown does not wait for clients following them.
+    #[must_use]
+    pub fn with_shutdown(mut self, shutdown: CancellationToken) -> Self {
+        self.shutdown = shutdown;
+        self
     }
 
     /// The dashboard session settings.

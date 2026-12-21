@@ -1,5 +1,5 @@
-//! Day-to-day service operations on this node: start, stop, restart, remove, status
-//! and route synchronization.
+//! Day-to-day service operations on this node: start, stop, restart, remove, status,
+//! logs and route synchronization.
 //!
 //! Containers are created by deployments ([`crate::Deployer`]): every deployment
 //! starts a new, distinctly named container, so the agent records which one is live
@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use zefir_domain::naming::{ResourceNaming, labels};
 use zefir_domain::ports::{
-    ContainerInfo, ContainerRuntime, InstanceRepository, Labels, NetworkSpec, ProxyGateway,
-    ProxyRoute, RouteId, RouteTarget, Upstream,
+    BoxStream, ContainerInfo, ContainerRuntime, InstanceRepository, Labels, LogLine, LogOptions,
+    NetworkSpec, ProxyGateway, ProxyRoute, RouteId, RouteTarget, RuntimeError, Upstream,
 };
 use zefir_domain::{Exposure, ServiceId, ServiceInstance, ValidationError};
 
@@ -217,6 +217,23 @@ impl ServiceManager {
             Some(live) => Ok(self.runtime.inspect_container(&live.container).await?),
             None => Ok(None),
         }
+    }
+
+    /// Streams the output of the service's live container (see
+    /// [`ContainerRuntime::logs`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AgentError::NotDeployed`] if the service was never deployed, or
+    /// [`AgentError::Repository`] if the lookup fails. Runtime failures (such as a
+    /// container removed meanwhile) arrive as items of the stream.
+    pub async fn logs(
+        &self,
+        def: &ServiceDefinition,
+        options: LogOptions,
+    ) -> Result<BoxStream<'static, Result<LogLine, RuntimeError>>, AgentError> {
+        let live = self.live(def).await?;
+        Ok(self.runtime.logs(&live.container, options))
     }
 
     /// Makes the service's route match its definition and live instance: proxying

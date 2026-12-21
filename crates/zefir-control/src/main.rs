@@ -479,7 +479,11 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         );
         tasks.spawn(heartbeat.run(shutdown.clone()));
     }
-    let app = Arc::new(control_plane(config, &pool, key, agent)?.with_monitoring(hub));
+    let app = Arc::new(
+        control_plane(config, &pool, key, agent)?
+            .with_monitoring(hub)
+            .with_shutdown(shutdown.clone()),
+    );
     let recovered = app.recover().await?;
     if recovered > 0 {
         info!(count = recovered, "recovered interrupted deployments");

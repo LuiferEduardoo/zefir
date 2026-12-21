@@ -9,8 +9,8 @@
 //! - Everything else under `/api/v1` requires `Authorization: Bearer <token>` or
 //!   a session cookie (plus the CSRF token on unsafe methods), with a minimum
 //!   scope per route (see [`router`]), including the monitoring
-//!   endpoints ([`monitoring`]) and the live event stream `GET /api/v1/events`
-//!   (Server-Sent Events) and Priority Shedding ([`shedding`]:
+//!   endpoints ([`monitoring`]), the live event stream `GET /api/v1/events`
+//!   and service logs (Server-Sent Events), and Priority Shedding ([`shedding`]:
 //!   `/api/v1/shedding/{status,policy,release-all,pause,resume}`).
 //!
 //! See `docs/api.md` for the full reference.
@@ -19,6 +19,7 @@ pub mod admin;
 pub mod auth;
 pub mod dto;
 mod error;
+mod logs;
 pub mod monitoring;
 pub mod shedding;
 
@@ -38,7 +39,9 @@ use serde_json::{Value, json};
 use zefir_domain::{Actor, ActorKind, DeployTrigger, DeploymentId, ReleaseId, Scope, SecretValue};
 
 use self::auth::Client;
-use self::dto::{DeploymentDto, EventDto, ProjectDto, ReleaseDto, SecretDto, ServiceDto};
+use self::dto::{
+    DeploymentDto, EventDto, ProjectDto, ReleaseDto, SecretDto, ServiceDto, ServiceRefDto,
+};
 pub use self::error::ApiError;
 use crate::app::{
     AppError, AuditEvent, ControlPlane, Credentials, Principal, ProjectInput, SecretTarget,
@@ -67,6 +70,7 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route(&format!("{SVC}/secrets"), get(list_service_secrets))
         .route(&format!("{SVC}/deployments"), get(list_deployments))
         .route(&format!("{SVC}/releases"), get(list_releases))
+        .route(&format!("{SVC}/logs"), get(logs::service_logs))
         .route(&format!("{SVC}/metrics"), get(mon::service_metrics))
         .route(&format!("{SVC}/health"), get(mon::service_health))
         .route("/metrics/host", get(mon::host_metrics))
@@ -78,6 +82,7 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route("/events", get(mon::events))
         .route("/shedding/status", get(shedding::status))
         .route("/shedding/policy", get(shedding::get_policy))
+        .route("/deployments", get(list_recent_deployments))
         .route("/deployments/{id}", get(get_deployment))
         .route("/deployments/{id}/events", get(deployment_events))
         .route("/auth/logout", post(auth::logout))
@@ -492,6 +497,24 @@ async fn list_deployments(
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let deployments = app.deployments(&project, &service, limit).await?;
     Ok(Json(deployments.iter().map(Into::into).collect()))
+}
+
+async fn list_recent_deployments(
+    State(app): State<AppState>,
+    Query(query): Query<ListQuery>,
+) -> ApiResult<Json<Vec<DeploymentDto>>> {
+    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    let recent = app.recent_deployments(limit).await?;
+    Ok(Json(
+        recent
+            .iter()
+            .map(|(deployment, service)| {
+                let mut dto = DeploymentDto::from(deployment);
+                dto.service = Some(ServiceRefDto::from(service));
+                dto
+            })
+            .collect(),
+    ))
 }
 
 async fn list_releases(

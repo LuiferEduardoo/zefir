@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,9 +11,11 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use futures_util::StreamExt as _;
 use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
 use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
@@ -22,11 +25,14 @@ use zefir_adapters::sqlite::{
     SqliteWebhookRepository,
 };
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
-use zefir_control::agent::NodeAgent;
+use zefir_control::agent::{LogLines, NodeAgent};
 use zefir_control::app::{ControlOptions, ControlPlane, NewToken, Repositories};
 use zefir_control::http::router;
 use zefir_control::webhook::sign;
-use zefir_domain::ports::{DeploymentRepository, ManualClock, ReleaseRepository};
+use zefir_domain::ports::{
+    DeploymentRepository, LogLine, LogOptions, LogStream, ManualClock, ReleaseRepository,
+    RuntimeError,
+};
 use zefir_domain::{Deployment, DeploymentStatus, Scope, Timestamp};
 
 const NOW: i64 = 1_800_000_000;
@@ -39,6 +45,40 @@ struct FakeAgent {
     requests: Mutex<Vec<DeployRequest>>,
     calls: Mutex<Vec<String>>,
     gate: Semaphore,
+    /// Output returned by `logs` (a line `!fail` fails the stream); with
+    /// `follow`, the stream then stays open until dropped.
+    log_lines: Mutex<Vec<LogLine>>,
+    log_requests: Mutex<Vec<LogOptions>>,
+    /// Log streams not dropped yet.
+    open_logs: Arc<AtomicUsize>,
+}
+
+/// Counts a live log stream until dropped.
+struct OpenLog(Arc<AtomicUsize>);
+
+impl OpenLog {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(count))
+    }
+}
+
+impl Drop for OpenLog {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn log_line(message: &str, at: i64) -> LogLine {
+    LogLine {
+        stream: if message.starts_with("err") {
+            LogStream::Stderr
+        } else {
+            LogStream::Stdout
+        },
+        message: message.to_owned(),
+        at: Some(Timestamp::from_millis(at)),
+    }
 }
 
 #[async_trait]
@@ -106,6 +146,40 @@ impl NodeAgent for FakeAgent {
         Ok(())
     }
 
+    async fn logs(
+        &self,
+        d: ServiceDefinition,
+        options: LogOptions,
+    ) -> Result<LogLines, AgentError> {
+        if self
+            .releases
+            .list_deployed(d.service.id, 1)
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            return Err(AgentError::NotDeployed(d.service.name.to_string()));
+        }
+        self.log_requests.lock().unwrap().push(options);
+        let open = OpenLog::new(&self.open_logs);
+        let lines = self.log_lines.lock().unwrap().clone();
+        let existing = futures_util::stream::iter(lines).map(|line| {
+            if line.message == "!fail" {
+                Err(AgentError::Runtime(RuntimeError::Other("boom".to_owned())))
+            } else {
+                Ok(line)
+            }
+        });
+        let rest = futures_util::stream::once(async move {
+            if options.follow {
+                std::future::pending::<()>().await;
+            }
+            drop(open);
+        })
+        .filter_map(|()| async { None });
+        Ok(existing.chain(rest).boxed())
+    }
+
     async fn sync_route(&self, d: ServiceDefinition) -> Result<(), AgentError> {
         self.calls.lock().unwrap().push(format!(
             "route {} {:?}",
@@ -125,6 +199,7 @@ struct Harness {
     clock: Arc<ManualClock>,
     agent: Arc<FakeAgent>,
     token: String,
+    shutdown: CancellationToken,
 }
 
 async fn harness_with(with_agent: bool) -> Harness {
@@ -150,16 +225,23 @@ async fn harness_with(with_agent: bool) -> Harness {
         requests: Mutex::default(),
         calls: Mutex::default(),
         gate: Semaphore::new(1_000),
+        log_lines: Mutex::default(),
+        log_requests: Mutex::default(),
+        open_logs: Arc::default(),
     });
     let clock = Arc::new(ManualClock::new(Timestamp::from_millis(NOW * 1_000)));
-    let app = Arc::new(ControlPlane::new(
-        repos,
-        Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap())),
-        Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
-        clock.clone(),
-        with_agent.then(|| agent.clone() as Arc<dyn NodeAgent>),
-        ControlOptions::default(),
-    ));
+    let shutdown = CancellationToken::new();
+    let app = Arc::new(
+        ControlPlane::new(
+            repos,
+            Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap())),
+            Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
+            clock.clone(),
+            with_agent.then(|| agent.clone() as Arc<dyn NodeAgent>),
+            ControlOptions::default(),
+        )
+        .with_shutdown(shutdown.clone()),
+    );
     let (_, token) = app.create_token(NewToken::admin("tests")).await.unwrap();
     Harness {
         router: router(app.clone()),
@@ -167,6 +249,7 @@ async fn harness_with(with_agent: bool) -> Harness {
         clock,
         agent,
         token: token.to_string(),
+        shutdown,
     }
 }
 
@@ -273,6 +356,30 @@ impl Harness {
             .await
             .unwrap();
         token.to_string()
+    }
+
+    /// Deploys `api` and waits for the deployment to finish.
+    async fn deployed(&self) {
+        let (status, body) = self
+            .api(
+                "POST",
+                "/projects/shop/services/api/deployments",
+                Some(json!({ "image": "ghcr.io/acme/api:2" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        self.app.shutdown().await;
+    }
+
+    /// Sends a GET with the admin token and returns the response, its body
+    /// unread.
+    async fn get_stream(&self, uri: &str) -> axum::response::Response {
+        let request = Request::builder()
+            .uri(format!("/api/v1{uri}"))
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.token))
+            .body(Body::empty())
+            .unwrap();
+        self.router.clone().oneshot(request).await.unwrap()
     }
 
     async fn webhook_secret(&self) -> String {
@@ -772,6 +879,307 @@ async fn without_an_agent_operations_are_unavailable() {
         .api("POST", "/projects/shop/services/api/stop", None)
         .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, _) = h.api("GET", "/projects/shop/services/api/logs", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn null_env_values_keep_the_current_value() {
+    let h = harness().await;
+    h.shop().await;
+    let service = |env: Value| json!({ "image": "ghcr.io/acme/api:1", "port": 8080, "env": env });
+    let (status, body) = h
+        .api(
+            "PUT",
+            "/projects/shop/services/api",
+            Some(service(json!({ "RUST_LOG": null, "MODE": "prod" }))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["env"], json!(["MODE", "RUST_LOG"]));
+
+    // A null without a current value is refused, on update and creation.
+    let (status, body) = h
+        .api(
+            "PUT",
+            "/projects/shop/services/api",
+            Some(service(json!({ "UNKNOWN": null }))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("UNKNOWN"),
+        "{body}"
+    );
+    let (status, _) = h
+        .api(
+            "POST",
+            "/projects/shop/services",
+            Some(json!({ "name": "web", "image": "web:1", "env": { "A": null } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The kept and new values reach the agent at the next deployment.
+    h.deployed().await;
+    let requests = h.agent.requests.lock().unwrap();
+    let env: Vec<(String, String)> = requests[0]
+        .definition
+        .service
+        .env
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_owned()))
+        .collect();
+    assert_eq!(
+        env,
+        [
+            ("MODE".to_owned(), "prod".to_owned()),
+            ("RUST_LOG".to_owned(), "info".to_owned())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn recent_deployments_span_every_service() {
+    let h = harness().await;
+    h.shop().await;
+    let (status, _) = h
+        .api(
+            "POST",
+            "/projects/shop/services",
+            Some(json!({ "name": "worker", "image": "ghcr.io/acme/worker:1" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, empty) = h.api("GET", "/deployments", None).await;
+    assert_eq!(empty, json!([]));
+
+    h.deployed().await;
+    h.clock.advance(Duration::from_secs(1));
+    let (status, _) = h
+        .api(
+            "POST",
+            "/projects/shop/services/worker/deployments",
+            Some(json!({ "image": "ghcr.io/acme/worker:2" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    h.app.shutdown().await;
+
+    let read = h.token_with(Scope::Read).await;
+    let (status, list, _) = h
+        .call("GET", "/api/v1/deployments", None, Some(&read))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let names: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            (
+                d["service"]["project"].clone(),
+                d["service"]["name"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (json!("shop"), json!("worker")),
+            (json!("shop"), json!("api"))
+        ],
+        "newest first"
+    );
+    assert_eq!(list[0]["status"], "succeeded");
+    assert_eq!(list[0]["service"]["id"], list[0]["service_id"]);
+
+    let (_, list) = h.api("GET", "/deployments?limit=1", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    // Per-service listings do not repeat the service.
+    let (_, list) = h
+        .api("GET", "/projects/shop/services/api/deployments", None)
+        .await;
+    assert!(list[0].get("service").is_none(), "{list}");
+
+    // Deployments go away with their service.
+    let (status, _) = h
+        .api("DELETE", "/projects/shop/services/worker", None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = h.api("GET", "/deployments", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+}
+
+/// The `(event, data)` pairs of a complete SSE body.
+fn sse_events(text: &str) -> Vec<(String, Value)> {
+    text.split("\n\n")
+        .filter_map(|block| {
+            let mut event = None;
+            let mut data = None;
+            for line in block.lines() {
+                if let Some(name) = line.strip_prefix("event: ") {
+                    event = Some(name.to_owned());
+                } else if let Some(json) = line.strip_prefix("data: ") {
+                    data = Some(serde_json::from_str(json).unwrap());
+                }
+            }
+            Some((event?, data?))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn service_logs_stream_as_server_sent_events() {
+    let h = harness().await;
+    h.shop().await;
+    let logs = "/api/v1/projects/shop/services/api/logs";
+    let (status, body, _) = h.call("GET", logs, None, Some(&h.token)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "never deployed: {body}");
+    let (status, _, _) = h
+        .call(
+            "GET",
+            "/api/v1/projects/shop/services/nope/logs",
+            None,
+            Some(&h.token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    h.deployed().await;
+    let long = "x".repeat(20 * 1024);
+    *h.agent.log_lines.lock().unwrap() = vec![
+        log_line("listening on :8080", 1_000),
+        log_line("error: slow query", 2_000),
+        log_line(&long, 3_000),
+    ];
+    let read = h.token_with(Scope::Read).await;
+    let response = h
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{logs}?tail=5&since=1500"))
+                .header(header::AUTHORIZATION, format!("Bearer {read}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/event-stream"
+    );
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let events = sse_events(&String::from_utf8_lossy(&bytes));
+    assert_eq!(events.len(), 4, "{events:?}");
+    assert_eq!(
+        events[0],
+        (
+            "log".to_owned(),
+            json!({ "stream": "stdout", "line": "listening on :8080", "at": 1_000 })
+        )
+    );
+    assert_eq!(events[1].1["stream"], "stderr");
+    let truncated = events[2].1["line"].as_str().unwrap();
+    assert_eq!(truncated, format!("{}…", "x".repeat(16 * 1024)));
+    assert_eq!(events[3], ("end".to_owned(), json!({ "reason": "eof" })));
+    assert_eq!(
+        *h.agent.log_requests.lock().unwrap(),
+        [LogOptions {
+            follow: false,
+            tail: Some(5),
+            since: Some(Timestamp::from_millis(1_500)),
+        }]
+    );
+
+    // Defaults, and a failing stream ends with an `error` event.
+    h.agent.log_requests.lock().unwrap().clear();
+    *h.agent.log_lines.lock().unwrap() = vec![log_line("one", 1), log_line("!fail", 2)];
+    let (status, _, text) = h.call("GET", logs, None, Some(&h.token)).await;
+    assert_eq!(status, StatusCode::OK);
+    let events = sse_events(&text);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(
+        events[1],
+        (
+            "end".to_owned(),
+            json!({ "reason": "error", "error": "internal error" })
+        )
+    );
+    assert_eq!(
+        *h.agent.log_requests.lock().unwrap(),
+        [LogOptions {
+            follow: false,
+            tail: Some(200),
+            since: None,
+        }]
+    );
+    assert_eq!(h.agent.open_logs.load(Ordering::SeqCst), 0);
+
+    for query in ["tail=10001", "since=-1", "follow=maybe", "other=1"] {
+        let (status, _, _) = h
+            .call("GET", &format!("{logs}?{query}"), None, Some(&h.token))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn log_streams_are_bounded_and_released_on_disconnect() {
+    let h = harness().await;
+    h.shop().await;
+    h.deployed().await;
+    *h.agent.log_lines.lock().unwrap() = vec![log_line("hello", 1)];
+    let uri = "/projects/shop/services/api/logs?follow=true";
+
+    let mut streams = Vec::new();
+    for _ in 0..32 {
+        let response = h.get_stream(uri).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        streams.push(response.into_body());
+    }
+    // A followed stream delivers its lines and stays open.
+    let frame = streams[0].frame().await.unwrap().unwrap();
+    let text = String::from_utf8_lossy(frame.data_ref().unwrap()).into_owned();
+    assert!(text.starts_with("event: log\n"), "{text}");
+    assert_eq!(h.agent.open_logs.load(Ordering::SeqCst), 32);
+
+    let response = h.get_stream(uri).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // A client disconnecting drops its stream (and the agent's) and frees its slot.
+    drop(streams.pop());
+    assert_eq!(h.agent.open_logs.load(Ordering::SeqCst), 31);
+    let response = h.get_stream(uri).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    drop(response);
+    drop(streams);
+    assert_eq!(h.agent.open_logs.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn log_streams_end_when_the_server_shuts_down() {
+    let h = harness().await;
+    h.shop().await;
+    h.deployed().await;
+    *h.agent.log_lines.lock().unwrap() = vec![log_line("hello", 1)];
+    let mut body = h
+        .get_stream("/projects/shop/services/api/logs?follow=true")
+        .await
+        .into_body();
+    let frame = body.frame().await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(frame.data_ref().unwrap()).starts_with("event: log\n"));
+
+    h.shutdown.cancel();
+    let frame = body.frame().await.unwrap().unwrap();
+    let text = String::from_utf8_lossy(frame.data_ref().unwrap()).into_owned();
+    assert_eq!(
+        sse_events(&text),
+        [("end".to_owned(), json!({ "reason": "eof" }))]
+    );
+    assert!(body.frame().await.is_none(), "the stream is closed");
+    assert_eq!(h.agent.open_logs.load(Ordering::SeqCst), 0);
 }
 
 // --- Webhooks --------------------------------------------------------------------

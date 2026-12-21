@@ -5,11 +5,12 @@ use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::TryStreamExt as _;
 use zefir_adapters::sqlite::{self, Schema, SqliteInstanceRepository};
 use zefir_domain::naming::{ResourceNaming, labels};
 use zefir_domain::ports::{
-    ContainerSpec, ContainerState, InstanceRepository, Labels, NetworkAttachment, RestartPolicy,
-    RouteTarget, Upstream,
+    ContainerSpec, ContainerState, InstanceRepository, Labels, LogLine, LogOptions, LogStream,
+    NetworkAttachment, RestartPolicy, RouteTarget, Upstream,
 };
 use zefir_domain::{
     DesiredState, DomainId, EnvVars, Exposure, Hostname, ImageRef, Project, ProjectId, ProjectName,
@@ -145,6 +146,51 @@ async fn operations_need_a_deployed_service() {
     }
     assert!(h.manager.status(&def).await.unwrap().is_none());
     assert_eq!(h.ops(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn logs_come_from_the_live_container() {
+    let h = harness().await;
+    let def = public_api();
+    let err = h
+        .manager
+        .logs(&def, LogOptions::default())
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(err, AgentError::NotDeployed(_)), "{err:?}");
+
+    h.deployed(&def).await;
+    let line = |n: i64| LogLine {
+        stream: if n % 2 == 0 {
+            LogStream::Stdout
+        } else {
+            LogStream::Stderr
+        },
+        message: format!("line {n}"),
+        at: Some(Timestamp::from_millis(n)),
+    };
+    h.runtime
+        .state
+        .lock()
+        .unwrap()
+        .logs
+        .insert(LIVE.to_owned(), (1..=3).map(line).collect());
+    let lines: Vec<LogLine> = h
+        .manager
+        .logs(
+            &def,
+            LogOptions {
+                tail: Some(2),
+                ..LogOptions::default()
+            },
+        )
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(lines, [line(2), line(3)]);
 }
 
 #[tokio::test]

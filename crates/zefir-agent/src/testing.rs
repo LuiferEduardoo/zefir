@@ -48,6 +48,8 @@ pub struct RuntimeState {
     pub crashing_images: BTreeSet<String>,
     /// Images that fail to pull.
     pub unpullable: BTreeSet<String>,
+    /// Output of each container, returned by `logs` (honoring `tail`).
+    pub logs: BTreeMap<String, Vec<LogLine>>,
     next_ip: u8,
 }
 
@@ -219,10 +221,19 @@ impl ContainerRuntime for FakeRuntime {
 
     fn logs(
         &self,
-        _name: &str,
-        _options: LogOptions,
+        name: &str,
+        options: LogOptions,
     ) -> BoxStream<'static, Result<LogLine, RuntimeError>> {
-        futures_util::stream::empty().boxed()
+        let st = self.state.lock().unwrap();
+        if !st.containers.contains_key(name) {
+            return futures_util::stream::iter([Err(Self::missing(name))]).boxed();
+        }
+        let mut lines = st.logs.get(name).cloned().unwrap_or_default();
+        if let Some(tail) = options.tail {
+            let skip = lines.len().saturating_sub(tail as usize);
+            lines.drain(..skip);
+        }
+        futures_util::stream::iter(lines.into_iter().map(Ok)).boxed()
     }
 
     async fn stats(&self, name: &str) -> Result<ContainerStats, RuntimeError> {

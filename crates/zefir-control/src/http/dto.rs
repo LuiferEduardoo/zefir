@@ -3,6 +3,7 @@
 #![allow(missing_docs)]
 
 use serde::Serialize;
+use zefir_domain::monitor::ServiceRef;
 use zefir_domain::{
     ApiToken, AuditEntry, Deployment, DeploymentEvent, Exposure, ProbeKind, Project, Release,
     Secret, SecretScope, Service, ServiceDomain, User,
@@ -150,6 +151,27 @@ pub struct DeploymentDto {
     /// The image being deployed, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// The service deployed, in listings across services.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<ServiceRefDto>,
+}
+
+/// A service named by its project: `{"id", "project", "name"}`.
+#[derive(Debug, Serialize)]
+pub struct ServiceRefDto {
+    pub id: String,
+    pub project: String,
+    pub name: String,
+}
+
+impl From<&ServiceRef> for ServiceRefDto {
+    fn from(s: &ServiceRef) -> Self {
+        Self {
+            id: s.id.to_string(),
+            project: s.project.to_string(),
+            name: s.name.to_string(),
+        }
+    }
 }
 
 impl From<&Deployment> for DeploymentDto {
@@ -164,6 +186,7 @@ impl From<&Deployment> for DeploymentDto {
             finished_at: d.finished_at.map(zefir_domain::Timestamp::as_millis),
             error: d.error.clone(),
             image: None,
+            service: None,
         }
     }
 }
