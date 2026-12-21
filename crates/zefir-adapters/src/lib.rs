@@ -17,6 +17,8 @@ pub mod crypto;
 pub mod docker;
 #[cfg(feature = "host")]
 pub mod host;
+#[cfg(feature = "notify")]
+pub mod notify;
 #[cfg(feature = "probe")]
 pub mod probe;
 #[cfg(feature = "sqlite")]

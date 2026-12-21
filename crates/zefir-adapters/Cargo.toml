@@ -12,7 +12,7 @@ authors.workspace = true
 workspace = true
 
 [features]
-default = ["caddy", "crypto", "docker", "host", "probe", "sqlite"]
+default = ["caddy", "crypto", "docker", "host", "notify", "probe", "sqlite"]
 ## Caddy Admin API proxy gateway (reqwest).
 caddy = ["dep:reqwest", "dep:serde_json"]
 ## XChaCha20-Poly1305 secret cipher and master key handling.
@@ -21,6 +21,8 @@ crypto = ["dep:chacha20poly1305", "dep:getrandom", "dep:base64", "dep:sha2", "de
 docker = ["dep:bollard", "dep:futures-util"]
 ## Host metrics from /proc and statvfs.
 host = ["dep:rustix", "dep:tokio"]
+## Telegram, Discord and Slack notifiers and the external heartbeat (reqwest, rustls).
+notify = ["dep:reqwest", "dep:serde_json", "reqwest/rustls"]
 ## TCP and HTTP readiness prober (reqwest, tokio).
 probe = ["dep:reqwest", "dep:tokio"]
 ## SQLite repositories and migrations (sqlx).
@@ -48,6 +50,7 @@ serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["net"] }
 
 [dev-dependencies]
+axum.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 # Enables `test-support` for this crate's own integration tests.

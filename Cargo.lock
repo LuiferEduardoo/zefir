@@ -2880,6 +2880,7 @@ name = "zefir-adapters"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "base64 0.22.1",
  "bollard",
  "chacha20poly1305",
