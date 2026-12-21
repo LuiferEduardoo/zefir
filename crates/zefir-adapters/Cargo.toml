@@ -1,0 +1,14 @@
+[package]
+name = "zefir-adapters"
+description = "Port implementations (Docker, Caddy, SQLite, ...) for Zefir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
