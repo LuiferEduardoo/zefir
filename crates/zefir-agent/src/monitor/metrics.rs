@@ -1,6 +1,7 @@
 //! The metrics store: sampling, the ring buffer, rollups and queries.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use tracing::{debug, warn};
 use zefir_domain::Timestamp;
@@ -15,8 +16,9 @@ use crate::AgentError;
 
 impl Monitor {
     /// Takes one sample of the host and of every running service: feeds the ring
-    /// buffer and the rollups (persisting closed buckets), evaluates disk alarms
-    /// and pushes a [`MetricsSnapshot`].
+    /// buffer and the rollups (persisting closed buckets), evaluates disk alarms,
+    /// publishes the sample to [`Monitor::samples`] and pushes a
+    /// [`MetricsSnapshot`] to the Control Plane.
     pub async fn collect_metrics(&self) {
         let now = self.ports.clock.now();
         let host = match self.ports.metrics.host_metrics().await {
@@ -55,15 +57,14 @@ impl Monitor {
             warn!(error = %err, "cannot persist metric rollups");
         }
         self.emit(events).await;
-        self.ports
-            .link
-            .metrics(MetricsSnapshot {
-                node: self.options.node.clone(),
-                at: now,
-                host: host_sample,
-                services,
-            })
-            .await;
+        let snapshot = MetricsSnapshot {
+            node: self.options.node.clone(),
+            at: now,
+            host: host_sample,
+            services,
+        };
+        self.samples.send_replace(Some(Arc::new(snapshot.clone())));
+        self.ports.link.metrics(snapshot).await;
     }
 
     /// Feeds samples to the ring buffers, rollups and disk alarms; returns closed

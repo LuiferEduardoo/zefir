@@ -17,7 +17,7 @@ async-trait.workspace = true
 futures-util.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
-tokio = { workspace = true, features = ["time", "rt"] }
+tokio = { workspace = true, features = ["time", "rt", "sync"] }
 tokio-util.workspace = true
 tracing.workspace = true
 

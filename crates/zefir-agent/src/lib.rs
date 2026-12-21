@@ -14,12 +14,15 @@
 //!   optional migrations, automatic rollback, crash recovery and image pruning.
 //! - [`monitor::Monitor`]: metrics, health checks, crash-loop detection and
 //!   heartbeats, reported to the Control Plane through [`monitor::ControlLink`].
+//! - [`Shedder`]: Priority Shedding, stopping low-tier services under sustained
+//!   memory or CPU pressure and restoring them once the node is calm.
 
 mod definition;
 pub mod deploy;
 mod error;
 pub mod monitor;
 pub mod services;
+pub mod shedding;
 mod spec;
 
 #[cfg(test)]
@@ -29,4 +32,5 @@ pub use definition::ServiceDefinition;
 pub use deploy::{DeployOptions, DeployPorts, DeployRequest, Deployer, PullPolicy};
 pub use error::AgentError;
 pub use services::ServiceManager;
+pub use shedding::Shedder;
 pub use spec::ContainerRole;

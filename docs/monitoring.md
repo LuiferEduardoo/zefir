@@ -40,6 +40,11 @@ with the host's `/proc` mounted):
 (without page cache), `memory_limit_bytes`, `net_rx_bytes`, `net_tx_bytes`,
 `block_read_bytes`, `block_write_bytes`, `pids`.
 
+Each sample is also handed, in memory, to the
+[Priority Shedding](shedding.md) loop: host metrics are read once per interval, and
+the shedder ranks services by their `memory_usage_bytes`. Shed services are not
+sampled (they are not running).
+
 **Storage**: the last hour of raw samples stays in memory (`ring_buffer_secs`);
 every minute is rolled up (min/avg/max) into `agent.db` (`metric_rollups`) and kept
 for `rollup_retention_days` (default 7) — an hourly task deletes older rows. Query
@@ -59,8 +64,9 @@ Every running service with a probe is checked on **its own** probe interval:
 State per service: `unknown → healthy | unhealthy`. A service becomes **unhealthy**
 after `unhealthy_threshold` consecutive failures (default 3) and **healthy** again
 after `healthy_threshold` consecutive successes (the recovery threshold, default 3).
-A stopped container counts as a failure. Services that are stopped, **shed**, never
-deployed or **being deployed** are skipped; after a deployment the new container
+A stopped container counts as a failure. Services that are stopped, **shed** (the
+agent's own shed list, see [shedding](shedding.md)), never deployed or **being
+deployed** are skipped — auto-restart never resurrects a shed service; after a deployment the new container
 starts over from `unknown`.
 
 Optional **auto-restart** (`monitoring.auto_restart = true`): an unhealthy service is
@@ -165,7 +171,7 @@ condition (for example `service-down:<node>:<service id>`).
 | `deploy_failed` | critical | a deployment fails with no previous release live | — (one-off) |
 | `deploy_rolled_back` | warning | a deployment fails and the previous release keeps serving | — (one-off) |
 | `service_restarted` | warning (critical if the restart failed) | auto-restart attempted | — (one-off) |
-| `shedding` | warning | Priority Shedding pauses services (the message lists them; emitted from M4) | services restored (lists them) |
+| `shedding` | warning | Priority Shedding stops services (the message lists every shed service; escalating to tier 2 while firing is deduplicated) | the controller is back to normal or an operator released everything (lists restored services) |
 | `test` | info | `POST /alert-channels/{id}/test` | — |
 
 **Noise control** (`[alerts]`):

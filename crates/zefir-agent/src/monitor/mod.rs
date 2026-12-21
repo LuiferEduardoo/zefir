@@ -13,6 +13,8 @@
 //!
 //! The agent reports upward only through [`ControlLink`] (in-process in all-in-one
 //! mode, gRPC in M6) and learns which services it runs from a [`WorkloadSource`].
+//! Every metrics sample is also published locally ([`Monitor::samples`]) for the
+//! [`crate::shedding::Shedder`], so host metrics are read once per interval.
 //! [`ExternalHeartbeat`] pings a dead man's switch.
 
 mod crash;
@@ -28,6 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
@@ -210,6 +213,7 @@ pub struct Monitor {
     ports: MonitorPorts,
     options: MonitorOptions,
     state: Mutex<State>,
+    samples: watch::Sender<Option<Arc<MetricsSnapshot>>>,
 }
 
 impl std::fmt::Debug for Monitor {
@@ -238,7 +242,16 @@ impl Monitor {
                 stops: HashMap::new(),
             }),
             options,
+            samples: watch::Sender::new(None),
         }
+    }
+
+    /// The latest metrics sample (host and running services), updated every
+    /// `sample_interval`. Local consumers such as the shedder subscribe here
+    /// instead of reading host metrics again.
+    #[must_use]
+    pub fn samples(&self) -> watch::Receiver<Option<Arc<MetricsSnapshot>>> {
+        self.samples.subscribe()
     }
 
     /// The options in use.
