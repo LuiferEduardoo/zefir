@@ -175,12 +175,30 @@ pub(super) fn container_stats(stats: &ContainerStatsResponse) -> ContainerStats 
         })
         .unwrap_or_default();
 
+    let (block_read, block_write) = stats
+        .blkio_stats
+        .as_ref()
+        .and_then(|b| b.io_service_bytes_recursive.as_ref())
+        .map(|entries| {
+            entries.iter().fold((0u64, 0u64), |(r, w), e| {
+                let value = e.value.unwrap_or(0);
+                match e.op.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    Some("read") => (r.saturating_add(value), w),
+                    Some("write") => (r, w.saturating_add(value)),
+                    _ => (r, w),
+                }
+            })
+        })
+        .unwrap_or_default();
+
     ContainerStats {
         cpu_percent,
         memory_usage_bytes: memory.usage.unwrap_or(0).saturating_sub(cache),
         memory_limit_bytes: memory.limit.unwrap_or(0),
         network_rx_bytes: rx,
         network_tx_bytes: tx,
+        block_read_bytes: block_read,
+        block_write_bytes: block_write,
         pids: stats
             .pids_stats
             .as_ref()
@@ -231,8 +249,8 @@ pub(super) fn container_event(message: EventMessage) -> Option<ContainerEvent> {
 #[cfg(test)]
 mod tests {
     use bollard::models::{
-        ContainerCpuStats, ContainerCpuUsage, ContainerMemoryStats, ContainerNetworkStats,
-        EventActor,
+        ContainerBlkioStatEntry, ContainerBlkioStats, ContainerCpuStats, ContainerCpuUsage,
+        ContainerMemoryStats, ContainerNetworkStats, EventActor,
     };
 
     use super::*;
@@ -288,9 +306,30 @@ mod tests {
                     },
                 ),
             ])),
+            blkio_stats: Some(ContainerBlkioStats {
+                io_service_bytes_recursive: Some(vec![
+                    ContainerBlkioStatEntry {
+                        op: Some("read".into()),
+                        value: Some(10),
+                        ..Default::default()
+                    },
+                    ContainerBlkioStatEntry {
+                        op: Some("Write".into()),
+                        value: Some(20),
+                        ..Default::default()
+                    },
+                    ContainerBlkioStatEntry {
+                        op: Some("read".into()),
+                        value: Some(5),
+                        ..Default::default()
+                    },
+                ]),
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let s = container_stats(&stats);
+        assert_eq!((s.block_read_bytes, s.block_write_bytes), (15, 20));
         assert!((s.cpu_percent - 40.0).abs() < f64::EPSILON);
         assert_eq!(s.memory_usage_bytes, 800);
         assert_eq!(s.memory_limit_bytes, 4_000);

@@ -253,6 +253,10 @@ pub struct ContainerStats {
     pub network_rx_bytes: u64,
     /// Bytes sent, all interfaces.
     pub network_tx_bytes: u64,
+    /// Bytes read from block devices.
+    pub block_read_bytes: u64,
+    /// Bytes written to block devices.
+    pub block_write_bytes: u64,
     /// Number of processes.
     pub pids: u64,
 }

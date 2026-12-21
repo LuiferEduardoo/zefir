@@ -95,6 +95,16 @@ define_id!(
     ApiTokenId,
     "api token id"
 );
+define_id!(
+    /// Identifies an [`crate::AlertRecord`] (one entry of the alert history).
+    AlertId,
+    "alert id"
+);
+define_id!(
+    /// Identifies an [`crate::AlertChannel`] (a notification destination).
+    AlertChannelId,
+    "alert channel id"
+);
 
 #[cfg(test)]
 mod tests {

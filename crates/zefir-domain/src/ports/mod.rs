@@ -27,16 +27,16 @@ use std::pin::Pin;
 use futures_core::Stream;
 
 pub use clock::{Clock, ManualClock};
-pub use metrics::{HostMetrics, MetricsError, MetricsSource};
-pub use notify::{Alert, Notifier, NotifyError, Severity};
+pub use metrics::{DiskUsage, HostMetrics, MetricsError, MetricsSource};
+pub use notify::{HeartbeatPinger, Notifier, NotifyError};
 pub use probe::{ProbeOutcome, ProbeTarget, Prober};
 pub use proxy::{
     ProxyError, ProxyGateway, ProxyRoute, ReconcileReport, RouteId, RouteTarget, Upstream,
 };
 pub use repository::{
-    ApiTokenRepository, DeploymentRepository, DomainRepository, InstanceRepository,
-    ProjectRepository, ReleaseRepository, RepositoryError, SecretRepository, ServiceRepository,
-    WebhookRepository,
+    AlertChannelRepository, AlertQuery, AlertRepository, ApiTokenRepository, DeploymentRepository,
+    DomainRepository, InstanceRepository, MetricRollupRepository, ProjectRepository,
+    ReleaseRepository, RepositoryError, SecretRepository, ServiceRepository, WebhookRepository,
 };
 pub use runtime::{
     BindMount, ContainerEvent, ContainerEventKind, ContainerId, ContainerInfo, ContainerRuntime,
@@ -50,13 +50,14 @@ pub use secrets::{CipherError, SecretCipher};
 pub use {
     clock::MockClock,
     metrics::MockMetricsSource,
-    notify::MockNotifier,
+    notify::{MockHeartbeatPinger, MockNotifier},
     probe::MockProber,
     proxy::MockProxyGateway,
     repository::{
-        MockApiTokenRepository, MockDeploymentRepository, MockDomainRepository,
-        MockInstanceRepository, MockProjectRepository, MockReleaseRepository, MockSecretRepository,
-        MockServiceRepository, MockWebhookRepository,
+        MockAlertChannelRepository, MockAlertRepository, MockApiTokenRepository,
+        MockDeploymentRepository, MockDomainRepository, MockInstanceRepository,
+        MockMetricRollupRepository, MockProjectRepository, MockReleaseRepository,
+        MockSecretRepository, MockServiceRepository, MockWebhookRepository,
     },
     runtime::MockContainerRuntime,
     secrets::MockSecretCipher,

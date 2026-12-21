@@ -4,10 +4,12 @@
 use async_trait::async_trait;
 use thiserror::Error;
 
+use crate::monitor::{MetricSubject, Rollup};
 use crate::{
-    ApiToken, ApiTokenId, Deployment, DeploymentEvent, DeploymentId, DomainId, EnvKey, Hostname,
-    ImageRef, Project, ProjectId, ProjectName, Release, ReleaseId, SealedSecret, Secret,
-    SecretScope, Service, ServiceDomain, ServiceId, ServiceInstance, ServiceName, Timestamp,
+    AlertChannel, AlertChannelId, AlertRecord, ApiToken, ApiTokenId, Deployment, DeploymentEvent,
+    DeploymentId, DomainId, EnvKey, Hostname, ImageRef, Project, ProjectId, ProjectName, Release,
+    ReleaseId, SealedSecret, Secret, SecretScope, Service, ServiceDomain, ServiceId,
+    ServiceInstance, ServiceName, Timestamp,
 };
 
 /// A persistence failure.
@@ -221,4 +223,71 @@ pub trait WebhookRepository: Send + Sync {
     ) -> Result<bool, RepositoryError>;
     /// Forgets nonces received before `before`; returns how many were removed.
     async fn purge_nonces(&self, before: Timestamp) -> Result<u64, RepositoryError>;
+}
+
+/// Which alerts to list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlertQuery {
+    /// At most this many records.
+    pub limit: usize,
+    /// Only alerts raised strictly before this time (pagination).
+    pub before: Option<Timestamp>,
+    /// Only conditions that are still firing.
+    pub open_only: bool,
+}
+
+/// Stores the alert history.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait AlertRepository: Send + Sync {
+    /// Records an alert.
+    async fn insert(&self, record: &AlertRecord) -> Result<(), RepositoryError>;
+    /// Marks the open record with this fingerprint resolved (and, if the
+    /// resolution was notified, notified at `notified_at`). Returns `false` if no
+    /// record was open.
+    async fn resolve(
+        &self,
+        fingerprint: &str,
+        at: Timestamp,
+        notified_at: Option<Timestamp>,
+    ) -> Result<bool, RepositoryError>;
+    /// Resolves every open record (at startup: conditions are re-detected from
+    /// scratch). Returns how many were open.
+    async fn resolve_all_open(&self, at: Timestamp) -> Result<u64, RepositoryError>;
+    /// Lists records, most recent first.
+    async fn list(&self, query: AlertQuery) -> Result<Vec<AlertRecord>, RepositoryError>;
+}
+
+/// Stores notification channels (with sealed configurations).
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait AlertChannelRepository: Send + Sync {
+    /// Inserts a channel; fails with [`RepositoryError::Conflict`] on a duplicate
+    /// name.
+    async fn insert(&self, channel: &AlertChannel) -> Result<(), RepositoryError>;
+    /// Replaces a channel.
+    async fn update(&self, channel: &AlertChannel) -> Result<(), RepositoryError>;
+    /// Loads a channel.
+    async fn get(&self, id: AlertChannelId) -> Result<Option<AlertChannel>, RepositoryError>;
+    /// Lists every channel, ordered by name.
+    async fn list(&self) -> Result<Vec<AlertChannel>, RepositoryError>;
+    /// Deletes a channel; returns `false` if it did not exist.
+    async fn delete(&self, id: AlertChannelId) -> Result<bool, RepositoryError>;
+}
+
+/// Stores 1-minute metric rollups (agent side).
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait MetricRollupRepository: Send + Sync {
+    /// Inserts rollups, replacing any with the same subject, metric and bucket.
+    async fn upsert(&self, rollups: &[Rollup]) -> Result<(), RepositoryError>;
+    /// Rollups of a subject with `from <= bucket_start <= to`.
+    async fn range(
+        &self,
+        subject: MetricSubject,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<Vec<Rollup>, RepositoryError>;
+    /// Deletes rollups of buckets starting before `before`; returns how many.
+    async fn delete_before(&self, before: Timestamp) -> Result<u64, RepositoryError>;
 }

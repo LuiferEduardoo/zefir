@@ -1,41 +1,17 @@
-//! The notification port (Telegram, Discord, Slack adapters arrive in milestone M3).
+//! Outbound notification ports: alert channels (Telegram, Discord, Slack) and the
+//! external heartbeat (implemented in `zefir_adapters::notify`).
 
 use async_trait::async_trait;
 use thiserror::Error;
 
-use crate::Timestamp;
+use crate::{Alert, ChannelConfig};
 
-/// How urgent an alert is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Severity {
-    /// Informational (for example "shedding ended").
-    Info,
-    /// Needs attention soon.
-    Warning,
-    /// Needs attention now.
-    Critical,
-}
-
-/// A notification sent to operators.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Alert {
-    /// Deduplication / rate-limit key (for example `service-down:shop/api`).
-    pub key: String,
-    /// Urgency.
-    pub severity: Severity,
-    /// One-line summary.
-    pub title: String,
-    /// Details. Must never contain secret values.
-    pub body: String,
-    /// When the condition was detected.
-    pub at: Timestamp,
-}
-
-/// Failure to deliver a notification.
+/// Failure to deliver a notification or heartbeat. Never carries credentials
+/// (tokens, webhook URLs).
 #[derive(Debug, Error)]
-#[error("failed to deliver notification via {channel}: {message}")]
+#[error("failed to deliver via {channel}: {message}")]
 pub struct NotifyError {
-    /// Channel name (for example `telegram`).
+    /// Channel kind (for example `telegram`) or `heartbeat`.
     pub channel: String,
     /// What went wrong.
     pub message: String,
@@ -45,6 +21,15 @@ pub struct NotifyError {
 #[cfg_attr(feature = "mocks", mockall::automock)]
 #[async_trait]
 pub trait Notifier: Send + Sync {
-    /// Sends one alert.
-    async fn send(&self, alert: &Alert) -> Result<(), NotifyError>;
+    /// Sends one alert through `channel`.
+    async fn send(&self, channel: &ChannelConfig, alert: &Alert) -> Result<(), NotifyError>;
+}
+
+/// Pings an external dead man's switch (Healthchecks.io, a Cloudflare Worker...),
+/// which alerts when the pings stop.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait HeartbeatPinger: Send + Sync {
+    /// Sends one ping.
+    async fn ping(&self) -> Result<(), NotifyError>;
 }
