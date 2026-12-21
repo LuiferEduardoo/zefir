@@ -6,13 +6,15 @@
 //!   (HMAC-SHA256, see [`crate::webhook`]).
 //! - Everything else under `/api/v1` requires `Authorization: Bearer <token>`,
 //!   including the monitoring endpoints ([`monitoring`]) and the live event
-//!   stream `GET /api/v1/events` (Server-Sent Events).
+//!   stream `GET /api/v1/events` (Server-Sent Events) and Priority Shedding
+//!   ([`shedding`]: `/api/v1/shedding/{status,policy,release-all,pause,resume}`).
 //!
 //! See `docs/api.md` for the full reference.
 
 pub mod dto;
 mod error;
 pub mod monitoring;
+pub mod shedding;
 
 use std::sync::Arc;
 
@@ -118,6 +120,16 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         )
         .route("/alert-channels/{id}/test", post(mon::test_channel))
         .route("/events", get(mon::events))
+        .route("/shedding/status", get(shedding::status))
+        .route(
+            "/shedding/policy",
+            get(shedding::get_policy)
+                .put(shedding::put_policy)
+                .delete(shedding::reset_policy),
+        )
+        .route("/shedding/release-all", post(shedding::release_all))
+        .route("/shedding/pause", post(shedding::pause))
+        .route("/shedding/resume", post(shedding::resume))
         .route("/deployments/{id}", get(get_deployment))
         .route("/deployments/{id}/events", get(deployment_events))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));

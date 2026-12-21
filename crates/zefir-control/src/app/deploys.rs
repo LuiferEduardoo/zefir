@@ -89,9 +89,11 @@ impl ControlPlane {
         trigger: DeployTrigger,
     ) -> Result<Deployment, AppError> {
         let agent = self.agent()?;
-        if service.shed {
+        // The agent owns the shed list: deploying a shed service would either
+        // resurrect it behind shedding's back or silently not run it.
+        if self.shed_ids().await.contains(&service.id) {
             return Err(AppError::Conflict(format!(
-                "service `{}` is shed to protect the node",
+                "service `{}` is shed to protect the node; start it or release shedding first",
                 service.name
             )));
         }

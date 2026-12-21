@@ -27,10 +27,12 @@ use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
     SqliteDeploymentRepository, SqliteDomainRepository, SqliteInstanceRepository,
     SqliteMetricRollupRepository, SqlitePool, SqliteProjectRepository, SqliteReleaseRepository,
-    SqliteSecretRepository, SqliteServiceRepository, SqliteWebhookRepository,
+    SqliteSecretRepository, SqliteServiceRepository, SqliteShedStateRepository,
+    SqliteWebhookRepository,
 };
 use zefir_agent::monitor::{ExternalHeartbeat, Monitor, MonitorPorts};
-use zefir_agent::{DeployPorts, Deployer, ServiceManager};
+use zefir_agent::shedding::ShedderPorts;
+use zefir_agent::{DeployPorts, Deployer, ServiceManager, Shedder};
 use zefir_control::agent::{InProcessAgent, NodeAgent};
 use zefir_control::app::{ControlOptions, ControlPlane, Repositories, RepositoryWorkloads};
 use zefir_control::config::Config;
@@ -184,15 +186,22 @@ fn control_plane(
     )
 }
 
+/// The embedded agent and its background parts.
+struct EmbeddedAgent {
+    agent: Arc<dyn NodeAgent>,
+    monitor: Arc<Monitor>,
+    shedder: Arc<Shedder>,
+}
+
 /// Builds the embedded agent: Docker, Caddy, prober and the agent database. The
 /// deployer shares the Control Plane's release and deployment history; the
-/// monitor reports to `hub` in-process.
+/// monitor and the shedder report to `hub` in-process.
 async fn embedded_agent(
     config: &Config,
     control: SqlitePool,
     key: MasterKey,
     hub: Arc<MonitoringHub>,
-) -> Result<(Arc<dyn NodeAgent>, Arc<Monitor>)> {
+) -> Result<EmbeddedAgent> {
     let naming = ResourceNaming::new(config.naming_prefix.as_str())?;
     let runtime = DockerRuntime::connect_local()?;
     runtime
@@ -227,6 +236,22 @@ async fn embedded_agent(
         },
         config.deploy_options(),
     );
+    let workloads = Arc::new(RepositoryWorkloads::new(repositories(&control)));
+    let shedder = Arc::new(
+        Shedder::load(
+            manager.clone(),
+            ShedderPorts {
+                workloads: workloads.clone(),
+                link: hub.clone(),
+                store: Arc::new(SqliteShedStateRepository::new(agent_db.clone())),
+                clock: Arc::new(SystemClock),
+            },
+            config.node()?,
+            config.shed_policy(),
+        )
+        .await
+        .context("cannot load the shedding state")?,
+    );
     let monitor = Arc::new(Monitor::new(
         manager.clone(),
         MonitorPorts {
@@ -238,13 +263,20 @@ async fn embedded_agent(
             prober,
             rollups: Arc::new(SqliteMetricRollupRepository::new(agent_db)),
             clock: Arc::new(SystemClock),
-            workloads: Arc::new(RepositoryWorkloads::new(repositories(&control))),
+            // Shed services are hidden from health checks and auto-restart.
+            workloads: shedder.workloads(workloads),
             link: hub,
         },
         config.monitor_options()?,
     ));
-    let agent = InProcessAgent::new(deployer, manager).with_monitor(Arc::clone(&monitor));
-    Ok((Arc::new(agent), monitor))
+    let agent = InProcessAgent::new(deployer, manager)
+        .with_monitor(Arc::clone(&monitor))
+        .with_shedder(Arc::clone(&shedder));
+    Ok(EmbeddedAgent {
+        agent: Arc::new(agent),
+        monitor,
+        shedder,
+    })
 }
 
 /// The alerting hub over the Control Plane database.
@@ -287,10 +319,15 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     hub.spawn(&mut tasks, &shutdown);
 
     let agent = if with_agent {
-        let (agent, monitor) =
-            embedded_agent(config, pool.clone(), key.clone(), Arc::clone(&hub)).await?;
-        monitor.spawn(&mut tasks, &shutdown);
-        Some(agent)
+        let embedded = embedded_agent(config, pool.clone(), key.clone(), Arc::clone(&hub)).await?;
+        embedded.monitor.spawn(&mut tasks, &shutdown);
+        tasks
+            .spawn(Arc::clone(&embedded.shedder).run(embedded.monitor.samples(), shutdown.clone()));
+        info!(
+            enabled = embedded.shedder.status().policy.enabled,
+            "priority shedding started"
+        );
+        Some(embedded.agent)
     } else {
         warn!("no agent attached: deploys and start/stop return 503 (use --with-agent)");
         None

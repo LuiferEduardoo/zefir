@@ -270,14 +270,16 @@ impl ControlPlane {
         Ok((service, domains))
     }
 
-    /// Lists the services of a project.
+    /// Lists the services of a project, `shed` as reported by the agent.
     ///
     /// # Errors
     ///
     /// `NotFound` project, persistence failures.
     pub async fn services(&self, project: &str) -> Result<Vec<Service>, AppError> {
         let project = self.find_project(project).await?;
-        Ok(self.repos.services.list_by_project(project.id).await?)
+        let mut services = self.repos.services.list_by_project(project.id).await?;
+        self.mark_shed(&mut services).await;
+        Ok(services)
     }
 
     /// Loads a service and its domains.
@@ -290,13 +292,16 @@ impl ControlPlane {
         project: &str,
         name: &str,
     ) -> Result<(Service, Vec<ServiceDomain>), AppError> {
-        let (_, service) = self.find_service(project, name).await?;
+        let (_, mut service) = self.find_service(project, name).await?;
         let domains = self.repos.domains.list_by_service(service.id).await?;
+        self.mark_shed(std::slice::from_mut(&mut service)).await;
         Ok((service, domains))
     }
 
     /// Replaces a service's configuration. Takes effect for containers at the next
-    /// deployment; domain changes are routed immediately.
+    /// deployment; domain changes are routed immediately (a shed service keeps
+    /// its maintenance route), and a tier change applies to the next shedding
+    /// decision.
     ///
     /// # Errors
     ///
@@ -326,6 +331,7 @@ impl ControlPlane {
         self.repos.services.update(&service).await?;
         let domains = self.replace_domains(&service, hostnames).await?;
         self.sync_route(&project, &service).await;
+        self.mark_shed(std::slice::from_mut(&mut service)).await;
         Ok((service, domains))
     }
 

@@ -33,6 +33,26 @@ cooldown_secs = 300
 [heartbeat]
 url = "https://hc-ping.com/your-check-uuid"
 interval_secs = 30
+
+[shedding]
+enabled = true
+cooldown_secs = 120
+stagger_secs = 30
+
+[shedding.expendable]   # tier 3
+memory_percent = 85
+cpu_percent = 95
+sustain_secs = 60
+
+[shedding.normal]       # tier 2
+memory_percent = 95
+cpu_percent = 100
+sustain_secs = 30
+
+[shedding.recovery]
+memory_percent = 65
+cpu_percent = 80
+sustain_secs = 300
 ```
 
 | Option | Environment | Default | Description |
@@ -85,6 +105,31 @@ See [monitoring](monitoring.md) for how these are used.
 | `heartbeat.interval_secs` | `ZEFIR_HEARTBEAT_INTERVAL_SECS` | `30` | Time between pings (at least 5). |
 | `heartbeat.jitter_secs` | — | `5` | Random shift of each ping (at most half the interval). |
 | `heartbeat.timeout_secs` | — | `10` | Timeout of one ping. |
+
+### Priority Shedding
+
+The node's default [shedding](shedding.md) policy. `PUT /api/v1/shedding/policy`
+overrides it (persisted in `agent.db`, kept across restarts) until
+`DELETE /api/v1/shedding/policy` reverts to this configuration. Each of the
+`expendable`, `normal` and `recovery` tables needs all three of its keys.
+
+| Option | Environment | Default | Description |
+|---|---|---|---|
+| `shedding.enabled` | `ZEFIR_SHEDDING_ENABLED` | `true` | Act on pressure (pressure is measured either way). |
+| `shedding.expendable.memory_percent` | `ZEFIR_SHEDDING_EXPENDABLE_MEMORY_PERCENT` | `85` | Memory usage that, sustained, stops tier 3 (expendable) services. |
+| `shedding.expendable.cpu_percent` | — | `95` | CPU usage that, sustained, stops tier 3 services (`100` disables). |
+| `shedding.expendable.sustain_secs` | — | `60` | How long the tier 3 trigger must hold. |
+| `shedding.normal.memory_percent` | `ZEFIR_SHEDDING_NORMAL_MEMORY_PERCENT` | `95` | Memory usage that, sustained while tier 3 is shed, stops tier 2 (normal) services. |
+| `shedding.normal.cpu_percent` | — | `100` | CPU level for tier 2 (`100`: CPU never stops tier 2). |
+| `shedding.normal.sustain_secs` | — | `30` | How long the tier 2 trigger must hold. |
+| `shedding.recovery.memory_percent` | `ZEFIR_SHEDDING_RECOVERY_MEMORY_PERCENT` | `65` | Memory usage below which the node is calm (must be below both triggers). |
+| `shedding.recovery.cpu_percent` | — | `80` | CPU usage below which the node is calm (must be below both triggers). |
+| `shedding.recovery.sustain_secs` | — | `300` | How long the calm must hold before (and between) restores. |
+| `shedding.cooldown_secs` | `ZEFIR_SHEDDING_COOLDOWN_SECS` | `120` | Minimum time between two state changes (no flapping). |
+| `shedding.stagger_secs` | — | `30` | Minimum time between two restores. |
+
+Validation: levels are percentages in `(0, 100]` with `recovery < expendable <=
+normal` for memory and for CPU; durations are between 1 s and 24 h.
 
 Notification channels (Telegram, Discord, Slack) are not configuration: they are
 created through the [API](api.md#alert-channels) and stored sealed in `cp.db`.

@@ -21,9 +21,9 @@ flowchart TD
 
 | Crate | Layer | Role |
 |---|---|---|
-| `zefir-domain` | Domain | Entities (`Project`, `Service`, `ServiceDomain`, `Release`, `Deployment`, `Secret`, `Node`), validated value objects (`ServiceName`, `Hostname`, `ImageRef`, …), policies, resource naming, and the **ports**. Pure: no I/O, no async runtime. |
+| `zefir-domain` | Domain | Entities (`Project`, `Service`, `ServiceDomain`, `Release`, `Deployment`, `Secret`, `Node`), validated value objects (`ServiceName`, `Hostname`, `ImageRef`, …), policies (deploy state machine, monitoring, alerting, `shedding::HysteresisController`), resource naming, and the **ports**. Pure: no I/O, no async runtime. |
 | `zefir-adapters` | Adapters | Implementations of the ports, each behind a cargo feature: `docker` (bollard), `caddy` (Caddy Admin API via reqwest), `sqlite` (sqlx + migrations), `crypto` (XChaCha20-Poly1305 secret cipher), `probe` (TCP/HTTP readiness probes). Later: procfs, notifiers. |
-| `zefir-agent` | Application | Per-node use cases: `Deployer` (blue-green deployments, rollback, crash recovery, image pruning; see [`deployments.md`](deployments.md)) and `ServiceManager` (start/stop/restart/remove, route sync). Later: reconcilers, shedder, health monitor. Library + binary. |
+| `zefir-agent` | Application | Per-node use cases: `Deployer` (blue-green deployments, rollback, crash recovery, image pruning; see [`deployments.md`](deployments.md)), `ServiceManager` (start/stop/restart/remove, route sync), `monitor::Monitor` (metrics, health, crash loops, heartbeats; see [`monitoring.md`](monitoring.md)) and `Shedder` (Priority Shedding; see [`shedding.md`](shedding.md)). Library + binary. |
 | `zefir-control` | Application | Control Plane: HTTP API (axum), signed deploy webhooks, API tokens, deploy queue, crash recovery at startup; later alert routing and the embedded dashboard (M5). Talks to agents through the `NodeAgent` seam (`InProcessAgent` in all-in-one mode). Library + binary. |
 | `zefir-proto` | Protocol | gRPC `AgentService` for remote agents. Placeholder until M6. |
 | `zefir-cli` | Application | The `zefir` command-line client. Placeholder until M5. |
@@ -62,6 +62,7 @@ All ports live in `zefir_domain::ports`.
 | `HeartbeatPinger` | External dead man's switch | `adapters::notify::HttpHeartbeatPinger` (M3) |
 | `AlertRepository`, `AlertChannelRepository` | Alert history; channels with sealed configurations | `adapters::sqlite::Sqlite*Repository` (M3) |
 | `MetricRollupRepository` | 1-minute metric rollups (agent side) | `adapters::sqlite::SqliteMetricRollupRepository` (M3) |
+| `ShedStateRepository` | Priority Shedding state and API policy override (agent side) | `adapters::sqlite::SqliteShedStateRepository` (M4) |
 | `Clock` | Current time; `ManualClock` for deterministic tests | system clock |
 
 Async ports use `#[async_trait]` instead of native `async fn` in traits, because use
@@ -103,10 +104,18 @@ heartbeat and cleanup loops (pure policies live in `zefir_domain::monitor` and
 - `ControlLink`: heartbeats, events and metric snapshots sent upward
   (`zefir_control::monitoring::MonitoringHub` in-process; a gRPC stream in M6).
 
-In the other direction, `NodeAgent::{metrics, health}` lets the API query the
-agent's runtime view. The hub owns alert routing (dedupe, cooldown, rate limits,
+In the other direction, `NodeAgent::{metrics, health, shedding}` lets the API
+query the agent's runtime view, and `NodeAgent::{set_shed_policy,
+release_all_shed, pause_shedding}` relays operator actions. The hub owns alert routing (dedupe, cooldown, rate limits,
 delivery), node liveness and the live event bus behind `GET /api/v1/events`. See
 [monitoring](monitoring.md).
+
+The `zefir_agent::Shedder` consumes the monitor's samples in memory
+(`Monitor::samples`, a `tokio::sync::watch` channel), so host metrics are read once
+per interval. It wraps the `WorkloadSource` handed to the monitor
+(`Shedder::workloads`) so that shed services look `shed` to health checks,
+auto-restart and metrics; the agent, not `cp.db`, owns which services are shed. See
+[shedding](shedding.md).
 
 ## Persistence
 
@@ -115,7 +124,7 @@ SQLite through `sqlx`, one database per role:
 | Database | Migrations | Tables |
 |---|---|---|
 | `cp.db` | `crates/zefir-adapters/migrations/control` | `users`, `api_tokens`, `nodes`, `node_tags`, `projects`, `services`, `service_domains`, `service_probes`, `secrets`, `releases`, `deployments`, `deployment_events`, `shed_rules`, `alert_channels`, `alerts`, `metric_rollups`, `audit_log`, `webhook_nonces`, `enroll_tokens`, `service_webhooks` |
-| `agent.db` | `crates/zefir-adapters/migrations/agent` | `desired_services`, `secrets_cache`, `shed_state`, `applied_commands`, `outbox_events`, `metric_rollups`, `service_instances` |
+| `agent.db` | `crates/zefir-adapters/migrations/agent` | `desired_services`, `secrets_cache`, `shed_state` (Priority Shedding state and policy override, M4), `applied_commands`, `outbox_events`, `metric_rollups`, `service_instances` |
 
 Connections use WAL journaling, `foreign_keys = ON`, `synchronous = NORMAL` and a busy
 timeout. Timestamps are stored as integer Unix milliseconds and identifiers as UUID

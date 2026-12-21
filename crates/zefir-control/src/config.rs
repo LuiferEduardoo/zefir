@@ -28,6 +28,13 @@
 //! [heartbeat]
 //! url = "https://hc-ping.com/<uuid>"   # or ZEFIR_HEARTBEAT_URL
 //! interval_secs = 30
+//!
+//! [shedding]                      # Priority Shedding defaults of this node
+//! enabled = true
+//! cooldown_secs = 120
+//! [shedding.expendable]           # tier 3
+//! memory_percent = 85
+//! sustain_secs = 60
 //! ```
 //!
 //! See `docs/configuration.md` for every option and its environment variable.
@@ -45,8 +52,10 @@ use zefir_adapters::notify::PingMethod;
 use zefir_agent::monitor::MonitorOptions;
 use zefir_agent::{DeployOptions, PullPolicy};
 use zefir_domain::monitor::CrashLoopPolicy;
+use zefir_domain::shedding::ShedPolicy;
 use zefir_domain::{AlertPolicy, NodeName};
 
+use crate::app::ShedPolicyInput;
 use crate::monitoring::HubOptions;
 
 /// Path read when no `--config` is given (if it exists).
@@ -87,7 +96,7 @@ fn invalid(key: &'static str, reason: impl Into<String>) -> ConfigError {
 }
 
 /// Top-level configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
     /// Address of the HTTP API (`ZEFIR_LISTEN`).
@@ -111,6 +120,8 @@ pub struct Config {
     pub alerts: AlertsSection,
     /// External heartbeat (dead man's switch).
     pub heartbeat: HeartbeatSection,
+    /// Priority Shedding policy of this node (overridable through the API).
+    pub shedding: ShedPolicyInput,
 }
 
 /// `[monitoring]`.
@@ -243,6 +254,7 @@ impl Default for Config {
             monitoring: MonitoringSection::default(),
             alerts: AlertsSection::default(),
             heartbeat: HeartbeatSection::default(),
+            shedding: ShedPolicyInput::default(),
         }
     }
 }
@@ -405,6 +417,35 @@ impl Config {
                 .parse()
                 .map_err(|e| invalid("ZEFIR_HEARTBEAT_INTERVAL_SECS", format!("{e}")))?;
         }
+        self.apply_shedding_env(&env)
+    }
+
+    fn apply_shedding_env(
+        &mut self,
+        env: &impl Fn(&str) -> Option<String>,
+    ) -> Result<(), ConfigError> {
+        fn parse<T: std::str::FromStr>(key: &'static str, value: &str) -> Result<T, ConfigError>
+        where
+            T::Err: std::fmt::Display,
+        {
+            value.parse().map_err(|e| invalid(key, format!("{e}")))
+        }
+        let s = &mut self.shedding;
+        if let Some(v) = env("ZEFIR_SHEDDING_ENABLED") {
+            s.enabled = parse("ZEFIR_SHEDDING_ENABLED", &v)?;
+        }
+        if let Some(v) = env("ZEFIR_SHEDDING_EXPENDABLE_MEMORY_PERCENT") {
+            s.expendable.memory_percent = parse("ZEFIR_SHEDDING_EXPENDABLE_MEMORY_PERCENT", &v)?;
+        }
+        if let Some(v) = env("ZEFIR_SHEDDING_NORMAL_MEMORY_PERCENT") {
+            s.normal.memory_percent = parse("ZEFIR_SHEDDING_NORMAL_MEMORY_PERCENT", &v)?;
+        }
+        if let Some(v) = env("ZEFIR_SHEDDING_RECOVERY_MEMORY_PERCENT") {
+            s.recovery.memory_percent = parse("ZEFIR_SHEDDING_RECOVERY_MEMORY_PERCENT", &v)?;
+        }
+        if let Some(v) = env("ZEFIR_SHEDDING_COOLDOWN_SECS") {
+            s.cooldown_secs = parse("ZEFIR_SHEDDING_COOLDOWN_SECS", &v)?;
+        }
         Ok(())
     }
 
@@ -416,7 +457,8 @@ impl Config {
     /// - both a Caddy admin socket and URL are set;
     /// - the admin URL is not plain HTTP on a loopback address (a TCP admin API
     ///   reachable from containers can reconfigure all routing);
-    /// - the pull policy is unknown, or a deploy duration or retention is zero.
+    /// - the pull policy is unknown, or a deploy duration or retention is zero;
+    /// - the shedding policy is incoherent (see [`ShedPolicy::validate`]).
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.caddy.admin_socket.is_some() && self.caddy.admin_url.is_some() {
             return Err(invalid(
@@ -449,7 +491,16 @@ impl Config {
             .map_err(|e| invalid("naming_prefix", e.to_string()))?;
         self.node()?;
         self.validate_monitoring()?;
+        self.shed_policy()
+            .validate()
+            .map_err(|e| invalid("shedding", e.to_string()))?;
         self.validate_heartbeat()
+    }
+
+    /// This node's default shedding policy.
+    #[must_use]
+    pub fn shed_policy(&self) -> ShedPolicy {
+        self.shedding.to_policy()
     }
 
     fn validate_monitoring(&self) -> Result<(), ConfigError> {
@@ -809,6 +860,49 @@ mod tests {
             .validate()
             .unwrap_err();
         assert!(!err.to_string().contains("secret-token"));
+    }
+
+    #[test]
+    fn shedding_settings_map_to_the_policy() {
+        assert_eq!(Config::default().shed_policy(), ShedPolicy::default());
+        let env: HashMap<&str, &str> = HashMap::from([
+            ("ZEFIR_SHEDDING_ENABLED", "false"),
+            ("ZEFIR_SHEDDING_NORMAL_MEMORY_PERCENT", "97.5"),
+            ("ZEFIR_SHEDDING_COOLDOWN_SECS", "300"),
+        ]);
+        let mut config = Config::from_toml(
+            "[shedding]\nstagger_secs = 10\n[shedding.expendable]\nmemory_percent = 80\n\
+             cpu_percent = 100\nsustain_secs = 90\n[shedding.recovery]\nmemory_percent = 60\n\
+             cpu_percent = 70\nsustain_secs = 600",
+        )
+        .unwrap();
+        config
+            .apply_env(|k| env.get(k).map(|v| (*v).to_owned()))
+            .unwrap();
+        config.validate().unwrap();
+        let policy = config.shed_policy();
+        assert!(!policy.enabled);
+        assert!((policy.expendable.memory_percent - 80.0).abs() < f64::EPSILON);
+        assert_eq!(policy.expendable.sustain, Duration::from_secs(90));
+        assert!((policy.normal.memory_percent - 97.5).abs() < f64::EPSILON);
+        assert_eq!(policy.recovery.sustain, Duration::from_mins(10));
+        assert_eq!(policy.cooldown, Duration::from_mins(5));
+        assert_eq!(policy.stagger, Duration::from_secs(10));
+        for toml in [
+            "[shedding.recovery]\nmemory_percent = 90\ncpu_percent = 70\nsustain_secs = 60",
+            "[shedding]\ncooldown_secs = 0",
+            "[shedding]\nbogus = 1",
+        ] {
+            assert!(
+                Config::from_toml(toml).and_then(|c| c.validate()).is_err(),
+                "{toml}"
+            );
+        }
+        assert!(
+            config
+                .apply_env(|k| (k == "ZEFIR_SHEDDING_ENABLED").then(|| "maybe".to_owned()))
+                .is_err()
+        );
     }
 
     #[test]

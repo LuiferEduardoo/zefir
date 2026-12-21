@@ -5,6 +5,7 @@ mod catalog;
 mod deploys;
 mod monitoring;
 mod secrets;
+mod shedding;
 
 use std::sync::{Arc, Mutex};
 
@@ -29,6 +30,7 @@ use crate::webhook::WebhookError;
 pub use catalog::{ProbeInput, ProjectInput, ServiceInput};
 pub use monitoring::RangeInput;
 pub use secrets::SecretTarget;
+pub use shedding::{RecoveryInput, ShedPolicyInput, TriggerInput};
 
 /// A use case failure, mapped to an HTTP status by the API layer.
 #[derive(Debug, Error)]

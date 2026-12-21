@@ -76,9 +76,9 @@ A project: `{"id", "name", "internal_network", "created_at"}`.
 | `GET` | `/projects/{project}/services/{service}` | | `200` service |
 | `PUT` | `/projects/{project}/services/{service}` | service (full replacement) | `200` service |
 | `DELETE` | `/projects/{project}/services/{service}` | | `204`; removes containers and route |
-| `POST` | `…/{service}/start` | | `204` |
-| `POST` | `…/{service}/stop` | | `204`; domains answer `503` |
-| `POST` | `…/{service}/restart` | | `204` |
+| `POST` | `…/{service}/start` | | `204`; a [shed](shedding.md) service is released and pinned until shedding ends |
+| `POST` | `…/{service}/stop` | | `204`; domains answer `503` (a shed service is no longer restored) |
+| `POST` | `…/{service}/restart` | | `204`; like `start` for a shed service |
 | `POST` | `…/{service}/webhook-secret` | | `200` `{"secret": "<64 hex>"}`, shown once; rotates |
 
 Service body:
@@ -103,7 +103,7 @@ Service body:
 | Field | Default | Notes |
 |---|---|---|
 | `image` | required | Default image; each deployment records the image it deployed. |
-| `tier` | `normal` | `critical`, `normal`, `expendable` (Priority Shedding, M4). |
+| `tier` | `normal` | `critical` (tier 1, never shed), `normal` (tier 2), `expendable` (tier 3, shed first); see [shedding](shedding.md). Takes effect at the next shedding decision. |
 | `port` | none | Public port reached through Caddy. Omit for internal services (databases, workers): they never join the edge network and cannot have domains. |
 | `secrets` | `[]` | Keys of secrets injected as environment variables. Every key must be set (service or project scope) before deploying. |
 | `probe` | TCP on `port` | Readiness check for deployments: `kind` is `http` (2xx/3xx on `path`) or `tcp`. `healthy_threshold` consecutive successes are required. |
@@ -111,7 +111,8 @@ Service body:
 | `domains` | `[]` | Hostnames, unique across the Control Plane, served with automatic HTTPS. |
 
 The service response echoes these fields, plus `id`, `project_id`,
-`desired_state`, `shed`, `created_at` and `updated_at`. Plain `env` is returned as
+`desired_state`, `shed` (whether the node's agent has it [shed](shedding.md)
+right now; `false` without an agent), `created_at` and `updated_at`. Plain `env` is returned as
 variable **names** only.
 
 ## Secrets
@@ -162,7 +163,9 @@ A deployment:
 `{"id", "image", "digest", "created_at", "deployed_at"}`.
 
 Only one deployment per service runs at a time; a second request gets `409`.
-Deploying a stopped service starts it.
+Deploying a stopped service starts it. Deploying a **shed** service gets `409`
+(it would bring back a service stopped to protect the node): start it (it is then
+pinned) or `POST /shedding/release-all` first.
 
 ## Monitoring
 
@@ -247,6 +250,54 @@ sealed at rest and **never returned**. `min_severity` is `info`, `warning`
   "created_at": 1767225600000, "updated_at": 1767225600000 }
 ```
 
+## Priority Shedding
+
+See [shedding](shedding.md). Every endpoint answers `503` when no agent (or no
+shedder) is attached.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| `GET` | `/shedding/status` | | `200` status |
+| `GET` | `/shedding/policy` | | `200` `{"source": "config"\|"api", "policy": {…}}` |
+| `PUT` | `/shedding/policy` | policy (absent fields take their defaults) | `200` same as `GET`; `400` when incoherent |
+| `DELETE` | `/shedding/policy` | | `200`; drops the override, the configuration applies again |
+| `POST` | `/shedding/release-all` | | `200` status; restores every shed service now and returns to `normal` |
+| `POST` | `/shedding/pause` | | `200` status; no automatic action until resumed (shed services stay shed) |
+| `POST` | `/shedding/resume` | | `200` status |
+
+A policy (the same shape as the [`[shedding]`](configuration.md#priority-shedding)
+configuration):
+
+```json
+{
+  "enabled": true,
+  "expendable": { "memory_percent": 85, "cpu_percent": 95, "sustain_secs": 60 },
+  "normal":     { "memory_percent": 95, "cpu_percent": 100, "sustain_secs": 30 },
+  "recovery":   { "memory_percent": 65, "cpu_percent": 80, "sustain_secs": 300 },
+  "cooldown_secs": 120,
+  "stagger_secs": 30
+}
+```
+
+A status:
+
+```json
+{
+  "enabled": true, "paused": false,
+  "phase": "shedding_t3",             // normal | shedding_t3 | shedding_t2 | recovering
+  "since": 1767225600000,             // when the phase began
+  "last_transition_at": 1767225600000,
+  "last_action": { "kind": "stop",    // stop | restore | release
+                   "at": 1767225600000,
+                   "services": [{ "id": "…", "project": "shop", "name": "batch" }] },
+  "shed": [{ "id": "…", "project": "shop", "name": "batch",
+             "tier": "expendable", "since": 1767225600000 }],   // in shed order
+  "pinned": ["<service id>"],         // started by an operator while shed
+  "restored": [],                     // restored since the cycle began
+  "policy_source": "config"
+}
+```
+
 ### Live events (SSE)
 
 `GET /api/v1/events` (authenticated) is a Server-Sent Events stream. Each message
@@ -263,7 +314,7 @@ arrive (M5), consume it with `fetch` streaming or a proxy that adds the header.
 | `crash_loop_recovered` | `{"node", "at", "service": {…}}` |
 | `disk_usage` | `{"node", "at", "mount", "used_percent", "threshold", "raised"}` |
 | `auto_restarted` | `{"node", "at", "service": {…}, "attempt", "error"}` |
-| `shedding` | `{"node", "at", "active", "services": [{…}]}` (M4) |
+| `shedding` | `{"node", "at", "active", "services": [{…}]}`: `active: true` when services were stopped (lists every shed service), `false` when shedding ended (lists the restored ones) |
 | `alert` | an alert (above); `status` is `firing` or `resolved` for this transition |
 | `node_liveness` | `{"node", "status": "lost"\|"online", "at"}` |
 | `lagged` | `{"skipped": n}`: the client fell behind and missed `n` events |
