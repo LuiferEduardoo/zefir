@@ -66,8 +66,41 @@ by an HMAC rather than a long-lived token:
 - The API serves plain HTTP on `127.0.0.1:8443` by default; serve it behind TLS
   before exposing it.
 
-User accounts (Argon2id), sessions and the audit log arrive with the dashboard
-(M5).
+## Users and sessions
+
+The dashboard signs users in with a password and a server-side session. Every user
+is an administrator.
+
+- **Passwords**: 12-1024 characters, hashed with **Argon2id** (19 MiB, 2
+  iterations, 1 lane; PHC strings with a random salt), never logged or returned.
+  Hashing runs off the async executor, at most 4 at once, so a burst of logins
+  cannot exhaust memory. A login naming an unknown user still verifies a dummy
+  hash, so response times do not reveal which usernames exist.
+- **First user**: while no user exists, `serve` logs a random one-time setup
+  token; `POST /auth/setup` needs it (constant-time comparison) and only works
+  once. `zefir-control user create` is the command-line alternative.
+- **Session cookie**: 256 random bits; only its SHA-256 is stored (`sessions`), with
+  a separate public id for listings. `HttpOnly` (unreadable by scripts),
+  `SameSite=Strict` (not sent on cross-site requests), `Path=/` and, by default,
+  `Secure` with the `__Host-` prefix (HTTPS only, not settable by subdomains).
+- **Expiry**: idle (`auth.session_idle_secs`, 8 h) and absolute
+  (`auth.session_ttl_secs`, 7 days); expired sessions are refused, deleted when
+  presented and purged hourly. Logout and `DELETE /auth/sessions/{id}` revoke a
+  session server-side.
+- **CSRF**: cookie-authenticated `POST`/`PUT`/`PATCH`/`DELETE` requests must send the
+  session's random CSRF token in `X-CSRF-Token` (compared in constant time) and,
+  when the browser sends an `Origin`, come from the server's own origin
+  (`auth.public_url`, or the `Host` header). Login and setup only accept JSON and
+  check the `Origin` too. Bearer-token requests carry no ambient credentials and
+  need no CSRF token; when an `Authorization` header is present the cookie is
+  ignored.
+- **Login throttling**: after 5 consecutive failures for a username or a client
+  address, attempts are refused with `429` and `Retry-After` (1 s, doubling per
+  failure, at most 15 minutes) without checking the password. The counters live
+  in memory (a restart clears them) and use the TCP peer address: behind a
+  reverse proxy every client shares the proxy's address.
+
+The audit log arrives with the dashboard (M5).
 
 ## Notification channels and heartbeats
 
@@ -111,7 +144,8 @@ must only be reachable by the agent:
 
 ## Threats not covered yet
 
-- No rate limiting on the API or webhook (put a reverse proxy in front).
+- No rate limiting on the API or webhook beyond login throttling (put a reverse
+  proxy in front).
 - No built-in TLS for the API listener.
 - No audit log of mutations (M5).
 - Agent ↔ Control Plane mTLS arrives with remote agents (M6); in all-in-one mode

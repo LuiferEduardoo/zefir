@@ -15,12 +15,12 @@ use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
-use zefir_adapters::crypto::{MasterKey, XChaChaCipher};
+use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
     SqliteDeploymentRepository, SqliteDomainRepository, SqliteProjectRepository,
     SqliteReleaseRepository, SqliteSecretRepository, SqliteServiceRepository,
-    SqliteWebhookRepository,
+    SqliteSessionRepository, SqliteUserRepository, SqliteWebhookRepository,
 };
 use zefir_agent::monitor::{ControlLink, Heartbeat, MetricsSnapshot, ServiceHealth};
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
@@ -177,6 +177,8 @@ async fn harness() -> Harness {
         deployments: deployments.clone(),
         tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),
         webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
+        users: Arc::new(SqliteUserRepository::new(pool.clone())),
+        sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
     };
     let clock = Arc::new(ManualClock::new(Timestamp::from_millis(NOW)));
     let cipher = Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap()));
@@ -204,6 +206,7 @@ async fn harness() -> Harness {
         ControlPlane::new(
             repos,
             cipher,
+            Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
             clock.clone(),
             Some(Arc::new(FakeAgent { deployments }) as Arc<dyn NodeAgent>),
             ControlOptions::default(),
@@ -642,11 +645,14 @@ async fn monitoring_endpoints_need_monitoring_and_a_token() {
         releases: Arc::new(SqliteReleaseRepository::new(pool.clone())),
         deployments: Arc::new(SqliteDeploymentRepository::new(pool.clone())),
         tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),
-        webhooks: Arc::new(SqliteWebhookRepository::new(pool)),
+        webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
+        users: Arc::new(SqliteUserRepository::new(pool.clone())),
+        sessions: Arc::new(SqliteSessionRepository::new(pool)),
     };
     let app = Arc::new(ControlPlane::new(
         repos,
         Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap())),
+        Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
         Arc::new(ManualClock::new(Timestamp::from_millis(NOW))),
         None,
         ControlOptions::default(),

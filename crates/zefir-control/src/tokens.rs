@@ -1,4 +1,4 @@
-//! Generation and hashing of API tokens and webhook secrets.
+//! Generation and hashing of API tokens, session secrets and webhook secrets.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -30,6 +30,17 @@ pub fn generate_token() -> Result<Zeroizing<String>, RandomError> {
         "{TOKEN_PREFIX}{}",
         URL_SAFE_NO_PAD.encode(bytes.as_slice())
     )))
+}
+
+/// A new opaque secret: 256 random bits (base64url, 43 characters). Used for
+/// session cookies, CSRF tokens and the first-run setup token.
+///
+/// # Errors
+///
+/// Returns [`RandomError`] if the OS random number generator fails.
+pub fn generate_secret() -> Result<Zeroizing<String>, RandomError> {
+    let bytes = random::<32>()?;
+    Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice())))
 }
 
 /// The stored form of a token: its SHA-256. Tokens carry 256 bits of entropy, so a
@@ -64,6 +75,17 @@ mod tests {
         assert_eq!(hash_token(&a), hash_token(&a));
         assert_ne!(hash_token(&a), hash_token(&b));
         assert_eq!(hash_token(&a).len(), 32);
+    }
+
+    #[test]
+    fn secrets_are_random_base64url() {
+        let a = generate_secret().unwrap();
+        assert_eq!(a.len(), 43);
+        assert_ne!(*a, *generate_secret().unwrap());
+        assert!(
+            a.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        );
     }
 
     #[test]

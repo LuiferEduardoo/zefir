@@ -34,6 +34,12 @@ cooldown_secs = 300
 url = "https://hc-ping.com/your-check-uuid"
 interval_secs = 30
 
+[auth]
+session_idle_secs = 28800
+session_ttl_secs = 604800
+cookie_secure = true
+public_url = "https://zefir.example.com"
+
 [shedding]
 enabled = true
 cooldown_secs = 120
@@ -131,6 +137,18 @@ overrides it (persisted in `agent.db`, kept across restarts) until
 Validation: levels are percentages in `(0, 100]` with `recovery < expendable <=
 normal` for memory and for CPU; durations are between 1 s and 24 h.
 
+### Dashboard sessions
+
+How [dashboard sessions](security.md#users-and-sessions) behave. Users themselves
+are not configuration: see [first run](api.md#auth-endpoints).
+
+| Option | Environment | Default | Description |
+|---|---|---|---|
+| `auth.session_idle_secs` | `ZEFIR_AUTH_SESSION_IDLE_SECS` | `28800` (8 h) | A session expires after this long without a request. |
+| `auth.session_ttl_secs` | `ZEFIR_AUTH_SESSION_TTL_SECS` | `604800` (7 days) | A session expires this long after login, whatever its activity. |
+| `auth.cookie_secure` | `ZEFIR_AUTH_COOKIE_SECURE` | `true` | Send the cookie only over HTTPS (`Secure`, named `__Host-zefir_session`). Browsers accept it on `http://localhost` too; set `false` (cookie `zefir_session`) only for plain HTTP over a trusted network. |
+| `auth.public_url` | `ZEFIR_AUTH_PUBLIC_URL` | — | The dashboard's URL (`https://host[:port]`, no path). Cookie-authenticated requests sending an `Origin` must come from it; without it, the `Origin` must match the `Host` header. |
+
 Notification channels (Telegram, Discord, Slack) are not configuration: they are
 created through the [API](api.md#alert-channels) and stored sealed in `cp.db`.
 
@@ -143,6 +161,7 @@ go to stderr.
 ```bash
 zefir-control keygen --out /etc/zefir/master.key     # once; back it up
 zefir-control token create --name ci --scope deploy  # prints the token once
+zefir-control user create --username admin           # prompts for the password
 zefir-control serve --with-agent                      # all-in-one mode
 ```
 

@@ -14,23 +14,34 @@ tokens travel in headers.
   | Status | Meaning |
   |---|---|
   | `400` | Invalid input (bad name, image, key, probe, missing secret value…) |
-  | `401` | Missing/invalid token, or a rejected webhook (no detail is given) |
-  | `403` | Authenticated, but the token lacks the [scope](#scopes) |
+  | `401` | Missing/invalid/expired credentials, bad login, or a rejected webhook (no detail is given) |
+  | `403` | Authenticated, but the token lacks the [scope](#scopes), or a cookie-authenticated request failed the [CSRF check](#csrf) |
   | `404` | Unknown project, service, secret, deployment or release |
   | `409` | Duplicate name or hostname, a deployment already running, nothing to roll back to, service not deployed yet |
+  | `429` | Too many failed logins: retry after the `Retry-After` header (seconds) |
   | `502` | A notification channel rejected a test notification (the message never contains credentials) |
   | `503` | No agent attached (`serve` without `--with-agent`), or monitoring disabled |
   | `500` | Internal error (details are only logged) |
 
 ## Authentication
 
-Every endpoint except `GET /healthz` and the deploy webhook requires an API token:
+Every endpoint except `GET /healthz`, `GET /api/v1/auth/status`,
+`POST /api/v1/auth/{login,setup}` and the deploy webhook requires a principal,
+either:
 
-```http
-Authorization: Bearer zft_…
-```
+- a **session** (the dashboard): the `__Host-zefir_session` cookie (or
+  `zefir_session` when `auth.cookie_secure = false`) set by `login`/`setup`;
+  sessions act with every scope. Mutating requests also need the
+  [CSRF token](#csrf).
+- an **API token** (CLI, scripts):
 
-Create one on the server; it is printed once and only its SHA-256 is stored:
+  ```http
+  Authorization: Bearer zft_…
+  ```
+
+  When an `Authorization` header is present the cookie is ignored.
+
+Create a token on the server; it is printed once and only its SHA-256 is stored:
 
 ```bash
 zefir-control token create --name ci --scope deploy [--ttl-days 90]
@@ -50,6 +61,64 @@ Tokens carry one or more scopes. Each scope includes the ones before it:
 
 A request whose token lacks the scope gets `403 {"error": "insufficient scope: <scope> required"}`.
 Tokens created before scopes existed were migrated to `admin`.
+
+### CSRF
+
+A cookie-authenticated `POST`, `PUT`, `PATCH` or `DELETE` must:
+
+- send `X-CSRF-Token: <csrf_token>`, the token returned by `login`, `setup` and
+  `GET /auth/session` (bound to the session, compared in constant time);
+- if it sends an `Origin` header, match the server's own origin (the `Host`
+  header, or `auth.public_url` when configured).
+
+Otherwise it gets `403 {"error": "csrf check failed"}`. Login and setup only accept
+`Content-Type: application/json` (which a cross-site form cannot send) and are also
+checked against `Origin`.
+
+### Auth endpoints
+
+| Method | Path | Auth | Body | Response |
+|---|---|---|---|---|
+| `GET` | `/auth/status` | none | | `200` `{"setup_required": bool}` |
+| `POST` | `/auth/setup` | setup token | `{"setup_token", "username", "password"}` | `201` session (below) + cookie; `409` once a user exists, `401` bad setup token |
+| `POST` | `/auth/login` | none | `{"username", "password"}` | `200` session + cookie; `401` bad credentials; `429` locked out |
+| `POST` | `/auth/logout` | session | | `204`; revokes the session and clears the cookie |
+| `GET` | `/auth/session` | any | | `200` the current principal |
+| `GET` | `/auth/sessions` | session | | `200` the user's active sessions |
+| `DELETE` | `/auth/sessions/{id}` | session | | `204`; revokes one of the user's sessions |
+
+A session response / principal:
+
+```json
+{
+  "kind": "user",                       // or "token"
+  "user": { "id": "…", "username": "admin", "created_at": 1767225600000 },
+  "token": null,                        // {"id", "name"} for tokens
+  "scopes": ["admin"],
+  "csrf_token": "…",                    // sessions only
+  "expires_at": 1767312000000           // session or token expiry, or null
+}
+```
+
+A session listing item: `{"id", "created_at", "last_seen_at", "expires_at",
+"ip", "user_agent", "current": bool}`. The `id` is a public identifier, never the
+cookie value.
+
+Endpoints marked *session* answer `403` to API tokens. The `ip` of a session and
+the address used for login throttling are the TCP peer's: behind a reverse proxy
+they are the proxy's (forwarded headers are not trusted).
+
+**First run.** While no user exists, `zefir-control serve` logs a one-time
+**setup token** (`WARN … setup token: …`); the dashboard asks for it to create the
+first admin. It is valid until a user exists or the process restarts (a new one is
+logged). `zefir-control user create --username admin` creates a user from the
+command line instead (it prompts for the password, or reads it from stdin with
+`--password-stdin`).
+
+**Login throttling.** After 5 consecutive failures for a username or a client IP,
+further attempts are refused with `429` and `Retry-After` for 1 s, doubling per
+failure up to 15 minutes, without checking the password. A success resets the
+username's counter.
 
 ## Deploy webhook
 
@@ -316,11 +385,11 @@ A status:
 
 ### Live events (SSE)
 
-`GET /api/v1/events` (authenticated) is a Server-Sent Events stream. Each message
+`GET /api/v1/events` (scope `read`) is a Server-Sent Events stream. Each message
 has an `event:` name and a JSON `data:` line; a comment is sent every 15 s to keep
-the connection open, and the stream ends when the server shuts down. Browsers'
-`EventSource` cannot send an `Authorization` header: until dashboard sessions
-arrive (M5), consume it with `fetch` streaming or a proxy that adds the header.
+the connection open, and the stream ends when the server shuts down. The dashboard
+consumes it with `EventSource` and its session cookie; token clients send the
+`Authorization` header (`curl -N`).
 
 | `event` | `data` |
 |---|---|

@@ -1,4 +1,5 @@
-//! API tokens, principals and their scopes, and signed deploy webhooks.
+//! API tokens, principals and their scopes, request authentication (bearer
+//! tokens and session cookies) and signed deploy webhooks.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -7,7 +8,7 @@ use serde::Deserialize;
 use tracing::{info, warn};
 use zefir_domain::{
     ApiToken, ApiTokenId, DeployTrigger, Deployment, ImageRef, Scope, SecretValue, ServiceId,
-    UserId,
+    Session, User, UserId,
 };
 use zeroize::Zeroizing;
 
@@ -53,6 +54,13 @@ impl NewToken {
 pub enum Principal {
     /// An API token, limited to its scopes.
     Token(ApiToken),
+    /// A dashboard user's session. Every user is an administrator.
+    Session {
+        /// The signed-in user.
+        user: User,
+        /// The session (its CSRF token guards unsafe requests).
+        session: Session,
+    },
 }
 
 impl Principal {
@@ -61,6 +69,7 @@ impl Principal {
     pub fn scopes(&self) -> BTreeSet<Scope> {
         match self {
             Self::Token(token) => token.scopes.clone(),
+            Self::Session { .. } => BTreeSet::from([Scope::Admin]),
         }
     }
 
@@ -69,6 +78,21 @@ impl Principal {
     pub fn allows(&self, required: Scope) -> bool {
         match self {
             Self::Token(token) => token.allows(required),
+            Self::Session { .. } => true,
+        }
+    }
+
+    /// The session, for endpoints that only make sense for a signed-in user.
+    ///
+    /// # Errors
+    ///
+    /// `Forbidden` for API tokens.
+    pub fn session(&self) -> Result<(&User, &Session), AppError> {
+        match self {
+            Self::Session { user, session } => Ok((user, session)),
+            Self::Token(_) => Err(AppError::Forbidden(
+                "this endpoint requires a dashboard session".to_owned(),
+            )),
         }
     }
 
@@ -86,6 +110,16 @@ impl Principal {
             )))
         }
     }
+}
+
+/// The credentials presented by a request.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Credentials<'a> {
+    /// The `Authorization` header value (`Bearer <token>`). When present, the
+    /// session cookie is ignored.
+    pub authorization: Option<&'a str>,
+    /// The session cookie value.
+    pub session: Option<&'a str>,
 }
 
 fn webhook_aad(service: ServiceId) -> Vec<u8> {
@@ -137,14 +171,24 @@ impl ControlPlane {
         Ok((token, plaintext))
     }
 
-    /// Authenticates an `Authorization` header value (`Bearer <token>`).
+    /// Authenticates a request: its bearer token if it sends an `Authorization`
+    /// header, its session cookie otherwise. Records the use (`last_used_at`,
+    /// `last_seen_at`).
     ///
     /// # Errors
     ///
-    /// `Unauthorized` for a missing, unknown or expired token.
-    pub async fn authenticate(&self, authorization: Option<&str>) -> Result<Principal, AppError> {
+    /// `Unauthorized` for missing, unknown or expired credentials.
+    pub async fn authenticate(&self, credentials: Credentials<'_>) -> Result<Principal, AppError> {
+        match (credentials.authorization, credentials.session) {
+            (Some(authorization), _) => self.authenticate_token(authorization).await,
+            (None, Some(cookie)) => self.authenticate_session(cookie).await,
+            (None, None) => Err(AppError::Unauthorized("no credentials".to_owned())),
+        }
+    }
+
+    async fn authenticate_token(&self, authorization: &str) -> Result<Principal, AppError> {
         let token = authorization
-            .and_then(|h| h.strip_prefix("Bearer "))
+            .strip_prefix("Bearer ")
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .ok_or_else(|| AppError::Unauthorized("missing bearer token".to_owned()))?;
@@ -158,6 +202,32 @@ impl ControlPlane {
             .ok_or_else(|| AppError::Unauthorized("unknown or expired token".to_owned()))?;
         self.repos.tokens.touch(found.id, now).await?;
         Ok(Principal::Token(found))
+    }
+
+    async fn authenticate_session(&self, cookie: &str) -> Result<Principal, AppError> {
+        let now = self.clock.now();
+        let session = self
+            .repos
+            .sessions
+            .find_by_hash(&hash_token(cookie.trim()))
+            .await?
+            .ok_or_else(|| AppError::Unauthorized("unknown session".to_owned()))?;
+        if !session.is_active_at(now, self.options.auth.session_idle) {
+            self.repos.sessions.delete(session.id).await?;
+            return Err(AppError::Unauthorized("expired session".to_owned()));
+        }
+        let user = self
+            .repos
+            .users
+            .get(session.user_id)
+            .await?
+            .ok_or_else(|| AppError::Unauthorized("session of a deleted user".to_owned()))?;
+        self.repos.sessions.touch(session.id, now).await?;
+        let session = Session {
+            last_seen_at: now,
+            ..session
+        };
+        Ok(Principal::Session { user, session })
     }
 
     /// Generates (or rotates) the webhook signing secret of a service and returns

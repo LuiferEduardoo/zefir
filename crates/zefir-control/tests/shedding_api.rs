@@ -11,11 +11,12 @@ use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
-use zefir_adapters::crypto::{MasterKey, XChaChaCipher};
+use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
     self, Schema, SqliteApiTokenRepository, SqliteDeploymentRepository, SqliteDomainRepository,
     SqliteProjectRepository, SqliteReleaseRepository, SqliteSecretRepository,
-    SqliteServiceRepository, SqliteWebhookRepository,
+    SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
+    SqliteWebhookRepository,
 };
 use zefir_agent::shedding::{PolicySource, ShedStatus};
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
@@ -177,10 +178,13 @@ async fn harness(agent: Arc<dyn NodeAgent>) -> Harness {
         deployments: Arc::new(SqliteDeploymentRepository::new(pool.clone())),
         tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),
         webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
+        users: Arc::new(SqliteUserRepository::new(pool.clone())),
+        sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
     };
     let app = Arc::new(ControlPlane::new(
         repos,
         Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap())),
+        Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
         Arc::new(ManualClock::new(Timestamp::from_millis(NOW))),
         Some(agent),
         ControlOptions::default(),

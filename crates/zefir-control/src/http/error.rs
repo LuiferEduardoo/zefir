@@ -1,7 +1,7 @@
 //! Mapping of use case errors to HTTP responses.
 
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use tracing::{error, warn};
@@ -25,6 +25,19 @@ impl IntoResponse for ApiError {
             AppError::Unauthorized(reason) => {
                 warn!(reason = %reason, "unauthorized request");
                 (StatusCode::UNAUTHORIZED, "unauthorized".to_owned())
+            }
+            AppError::TooManyRequests(wait) => {
+                // Whole seconds, rounded up, at least one.
+                let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+                let mut response = (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(json!({ "error": self.0.to_string() })),
+                )
+                    .into_response();
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from(secs.max(1)));
+                return response;
             }
             AppError::Forbidden(message) => (StatusCode::FORBIDDEN, message.clone()),
             AppError::NotFound(what) => (StatusCode::NOT_FOUND, format!("{what} not found")),

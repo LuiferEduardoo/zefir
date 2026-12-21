@@ -3,9 +3,12 @@
 //! ```text
 //! zefir-control keygen --out /etc/zefir/master.key
 //! zefir-control [--config FILE] token create --name github-actions --scope deploy
+//! zefir-control [--config FILE] user create --username admin
 //! zefir-control [--config FILE] serve --with-agent
 //! ```
 
+use std::io::BufRead as _;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +21,7 @@ use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 use zefir_adapters::caddy::{CaddyConfig, CaddyGateway};
 use zefir_adapters::clock::SystemClock;
-use zefir_adapters::crypto::{MasterKey, XChaChaCipher};
+use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::docker::DockerRuntime;
 use zefir_adapters::host::ProcHostMetrics;
 use zefir_adapters::notify::{HttpHeartbeatPinger, HttpNotifier};
@@ -27,8 +30,8 @@ use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
     SqliteDeploymentRepository, SqliteDomainRepository, SqliteInstanceRepository,
     SqliteMetricRollupRepository, SqlitePool, SqliteProjectRepository, SqliteReleaseRepository,
-    SqliteSecretRepository, SqliteServiceRepository, SqliteShedStateRepository,
-    SqliteWebhookRepository,
+    SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository,
+    SqliteShedStateRepository, SqliteUserRepository, SqliteWebhookRepository,
 };
 use zefir_agent::monitor::{ExternalHeartbeat, Monitor, MonitorPorts};
 use zefir_agent::shedding::ShedderPorts;
@@ -41,7 +44,8 @@ use zefir_control::config::Config;
 use zefir_control::monitoring::{HubPorts, MonitoringHub};
 use zefir_domain::naming::ResourceNaming;
 use zefir_domain::ports::ProxyGateway;
-use zefir_domain::{Scope, ValidationError};
+use zefir_domain::{Scope, SecretValue, ValidationError};
+use zeroize::Zeroizing;
 
 /// The Zefir Control Plane.
 #[derive(Debug, Parser)]
@@ -67,6 +71,11 @@ enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    /// Manages dashboard users.
+    User {
+        #[command(subcommand)]
+        command: UserCommand,
+    },
     /// Generates a new master key file (mode 0600).
     Keygen {
         /// Where to write the key; refuses to overwrite.
@@ -89,6 +98,20 @@ enum TokenCommand {
         /// Expire the token after this many days.
         #[arg(long)]
         ttl_days: Option<u64>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum UserCommand {
+    /// Creates a dashboard user (an administrator). The password is prompted for
+    /// on the terminal.
+    Create {
+        /// Login name (letters, digits, `.`, `_`, `-`).
+        #[arg(long)]
+        username: String,
+        /// Read the password from the first line of stdin instead of prompting.
+        #[arg(long)]
+        password_stdin: bool,
     },
 }
 
@@ -125,7 +148,7 @@ async fn main() -> Result<()> {
         } => {
             let config = Config::load(cli.config.as_deref())?;
             let pool = open_control_db(&config).await?;
-            let app = control_plane(&config, &pool, master_key(&config)?, None);
+            let app = control_plane(&config, &pool, master_key(&config)?, None)?;
             let ttl = ttl_days.map(|days| Duration::from_secs(days.saturating_mul(86_400)));
             let (token, plaintext) = app
                 .create_token(NewToken {
@@ -144,11 +167,47 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::User {
+            command:
+                UserCommand::Create {
+                    username,
+                    password_stdin,
+                },
+        } => {
+            let password = read_password(password_stdin)?;
+            let config = Config::load(cli.config.as_deref())?;
+            let pool = open_control_db(&config).await?;
+            let app = control_plane(&config, &pool, master_key(&config)?, None)?;
+            let user = app
+                .create_user(&username, SecretValue::new(password.as_bytes()))
+                .await?;
+            info!(user = %user.username, id = %user.id, "user created");
+            Ok(())
+        }
         Command::Serve { with_agent } => {
             let config = Config::load(cli.config.as_deref())?;
             serve(&config, with_agent).await
         }
     }
+}
+
+/// Reads a new password: from stdin's first line, or prompted twice on the
+/// terminal (without echo).
+fn read_password(from_stdin: bool) -> Result<Zeroizing<String>> {
+    if from_stdin {
+        let mut line = Zeroizing::new(String::new());
+        std::io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .context("cannot read the password from stdin")?;
+        let trimmed = line.trim_end_matches(['\r', '\n']).len();
+        line.truncate(trimmed);
+        return Ok(line);
+    }
+    let first = Zeroizing::new(rpassword::prompt_password("Password: ")?);
+    let second = Zeroizing::new(rpassword::prompt_password("Repeat the password: ")?);
+    anyhow::ensure!(*first == *second, "the passwords do not match");
+    Ok(first)
 }
 
 fn keygen(out: &Path) -> Result<()> {
@@ -187,7 +246,9 @@ fn repositories(pool: &SqlitePool) -> Repositories {
         releases: Arc::new(SqliteReleaseRepository::new(pool.clone())),
         deployments: Arc::new(SqliteDeploymentRepository::new(pool.clone())),
         tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),
-        webhooks: Arc::new(SqliteWebhookRepository::new(pool)),
+        webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
+        users: Arc::new(SqliteUserRepository::new(pool.clone())),
+        sessions: Arc::new(SqliteSessionRepository::new(pool)),
     }
 }
 
@@ -196,17 +257,37 @@ fn control_plane(
     pool: &SqlitePool,
     key: MasterKey,
     agent: Option<Arc<dyn NodeAgent>>,
-) -> ControlPlane {
+) -> Result<ControlPlane> {
     info!(key_id = key.id(), "master key loaded");
-    ControlPlane::new(
+    Ok(ControlPlane::new(
         repositories(pool),
         Arc::new(XChaChaCipher::new(key)),
+        Arc::new(Argon2idHasher::new()),
         Arc::new(SystemClock),
         agent,
         ControlOptions {
             retained_releases: config.deploy.retained_releases,
+            auth: config.auth_options()?,
         },
-    )
+    ))
+}
+
+/// How often expired and idle sessions are deleted.
+const SESSION_PURGE_INTERVAL: Duration = Duration::from_hours(1);
+
+/// Deletes expired sessions every [`SESSION_PURGE_INTERVAL`] until `shutdown`.
+async fn purge_sessions(app: Arc<ControlPlane>, shutdown: CancellationToken) {
+    let mut interval = tokio::time::interval(SESSION_PURGE_INTERVAL);
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            _ = interval.tick() => match app.purge_sessions().await {
+                Ok(0) => {}
+                Ok(count) => info!(count, "expired sessions purged"),
+                Err(err) => warn!(error = %err, "cannot purge sessions"),
+            },
+        }
+    }
 }
 
 /// The embedded agent and its background parts.
@@ -373,11 +454,21 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         );
         tasks.spawn(heartbeat.run(shutdown.clone()));
     }
-    let app = Arc::new(control_plane(config, &pool, key, agent).with_monitoring(hub));
+    let app = Arc::new(control_plane(config, &pool, key, agent)?.with_monitoring(hub));
     let recovered = app.recover().await?;
     if recovered > 0 {
         info!(count = recovered, "recovered interrupted deployments");
     }
+    if let Some(token) = app.issue_setup_token().await? {
+        // The operator needs it to create the first user from the dashboard;
+        // it is single-use and dies with the process or the first user.
+        warn!(
+            "no user exists yet: open the dashboard and use this one-time setup token: {}",
+            token.as_str()
+        );
+        warn!("or create a user with `zefir-control user create --username <name>`");
+    }
+    tasks.spawn(purge_sessions(Arc::clone(&app), shutdown.clone()));
 
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
@@ -393,7 +484,9 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
             shutdown.cancel();
         }
     };
-    axum::serve(listener, zefir_control::http::router(Arc::clone(&app)))
+    let service = zefir_control::http::router(Arc::clone(&app))
+        .into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, service)
         .with_graceful_shutdown(signal)
         .await?;
     shutdown.cancel();

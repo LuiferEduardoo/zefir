@@ -1,0 +1,348 @@
+//! Dashboard users and sessions: first-run setup, login (with throttling),
+//! logout, session listing and revocation, and user creation.
+
+use std::time::Duration;
+
+use subtle::ConstantTimeEq as _;
+use tracing::{info, warn};
+use zefir_domain::{
+    SecretValue, Session, SessionId, Timestamp, User, UserId, Username, validate_password,
+};
+use zeroize::Zeroizing;
+
+use super::{AppError, ControlPlane};
+use crate::tokens::{generate_secret, hash_token};
+
+/// The longest `User-Agent` kept with a session.
+const MAX_USER_AGENT: usize = 256;
+/// The longest username used as a throttling key (longer input is truncated, so
+/// an attacker cannot grow the throttle's memory with huge names).
+const MAX_THROTTLE_KEY: usize = 64;
+
+/// Where a request comes from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClientInfo {
+    /// Client address (the TCP peer).
+    pub ip: Option<String>,
+    /// `User-Agent` header.
+    pub user_agent: Option<String>,
+}
+
+/// A new session: the stored session, its user and the cookie value, which is
+/// never stored and is only sent back in `Set-Cookie`.
+#[derive(Debug)]
+pub struct SessionGrant {
+    /// The signed-in user.
+    pub user: User,
+    /// The session.
+    pub session: Session,
+    /// The cookie value (256 random bits).
+    pub cookie: Zeroizing<String>,
+}
+
+fn random_secret() -> Result<Zeroizing<String>, AppError> {
+    generate_secret().map_err(|e| AppError::Internal(e.to_string()))
+}
+
+fn throttle_keys(username: &str, client: &ClientInfo) -> Vec<String> {
+    let name: String = username.chars().take(MAX_THROTTLE_KEY).collect();
+    let mut keys = vec![format!("user:{name}")];
+    if let Some(ip) = &client.ip {
+        keys.push(format!("ip:{ip}"));
+    }
+    keys
+}
+
+fn before(now: Timestamp, period: Duration) -> Timestamp {
+    let millis = i64::try_from(period.as_millis()).unwrap_or(i64::MAX);
+    Timestamp::from_millis(now.as_millis().saturating_sub(millis))
+}
+
+impl ControlPlane {
+    /// `true` while no user exists (the dashboard then asks for the setup token).
+    ///
+    /// # Errors
+    ///
+    /// `Internal` storage failure.
+    pub async fn setup_required(&self) -> Result<bool, AppError> {
+        Ok(self.repos.users.count().await? == 0)
+    }
+
+    /// If no user exists, generates the one-time setup token (replacing any
+    /// previous one) and returns it so the server can log it. It is valid until
+    /// a user exists or the process restarts.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` storage or RNG failure.
+    pub async fn issue_setup_token(&self) -> Result<Option<Zeroizing<String>>, AppError> {
+        if !self.setup_required().await? {
+            return Ok(None);
+        }
+        let token = random_secret()?;
+        *self
+            .setup_token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token.clone());
+        Ok(Some(token))
+    }
+
+    /// Creates the first user with the setup token and signs it in.
+    ///
+    /// # Errors
+    ///
+    /// `Conflict` once a user exists, `Unauthorized` for a wrong (or no) setup
+    /// token, `Invalid` username or password.
+    pub async fn setup(
+        &self,
+        setup_token: &str,
+        username: &str,
+        password: SecretValue,
+        client: ClientInfo,
+    ) -> Result<SessionGrant, AppError> {
+        let _serialized = self.setup_lock.lock().await;
+        if !self.setup_required().await? {
+            return Err(AppError::Conflict("setup is already done".to_owned()));
+        }
+        let valid = self
+            .setup_token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|expected| {
+                bool::from(expected.as_bytes().ct_eq(setup_token.trim().as_bytes()))
+            });
+        if !valid {
+            return Err(AppError::Unauthorized("bad setup token".to_owned()));
+        }
+        let user = self.create_user(username, password).await?;
+        *self
+            .setup_token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        info!(user = %user.username, "first user created by setup");
+        self.start_session(user, client).await
+    }
+
+    /// Creates a user.
+    ///
+    /// # Errors
+    ///
+    /// `Invalid` username or password, `Conflict` if the name is taken.
+    pub async fn create_user(
+        &self,
+        username: &str,
+        password: SecretValue,
+    ) -> Result<User, AppError> {
+        let username = Username::new(username)?;
+        let text = std::str::from_utf8(password.expose()).map_err(|_| {
+            zefir_domain::ValidationError::new("password", "", "must be valid UTF-8")
+        })?;
+        validate_password(text)?;
+        let password_hash = self.hash_password(password).await?;
+        let now = self.clock.now();
+        let user = User {
+            id: UserId::generate(),
+            username,
+            password_hash,
+            created_at: now,
+            updated_at: now,
+        };
+        self.repos.users.insert(&user).await?;
+        info!(user = %user.username, "user created");
+        Ok(user)
+    }
+
+    /// Checks a username and password and opens a session.
+    ///
+    /// After [`zefir_domain::LoginThrottle::FREE_ATTEMPTS`] consecutive failures
+    /// for the username or the client address, attempts are refused without
+    /// checking the password until the backoff delay has passed. A success
+    /// resets the username's counter.
+    ///
+    /// # Errors
+    ///
+    /// `TooManyRequests` while throttled, `Unauthorized` for bad credentials.
+    pub async fn login(
+        &self,
+        username: &str,
+        password: SecretValue,
+        client: ClientInfo,
+    ) -> Result<SessionGrant, AppError> {
+        let keys = throttle_keys(username, &client);
+        let wait = {
+            let throttle = self
+                .throttle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = self.clock.now();
+            keys.iter()
+                .filter_map(|key| throttle.retry_after(key, now))
+                .max()
+        };
+        if let Some(wait) = wait {
+            warn!(ip = ?client.ip, "login throttled");
+            return Err(AppError::TooManyRequests(wait));
+        }
+
+        let user = match Username::new(username) {
+            Ok(name) => self.repos.users.find_by_username(&name).await?,
+            Err(_) => None,
+        };
+        // Unknown users still cost one verification, so timing does not reveal
+        // which usernames exist.
+        let hash = match &user {
+            Some(user) => user.password_hash.clone(),
+            None => self.dummy_hash().await?.clone(),
+        };
+        let matches = self.verify_password(password, hash).await?;
+
+        let user = user.filter(|_| matches);
+        {
+            let now = self.clock.now();
+            let mut throttle = self
+                .throttle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if user.is_some() {
+                throttle.record_success(&keys[0]);
+            } else {
+                for key in &keys {
+                    throttle.record_failure(key, now);
+                }
+            }
+        }
+        let user = user.ok_or_else(|| AppError::Unauthorized("bad credentials".to_owned()))?;
+        info!(user = %user.username, ip = ?client.ip, "login");
+        self.start_session(user, client).await
+    }
+
+    /// Revokes a session (logout).
+    ///
+    /// # Errors
+    ///
+    /// `Internal` storage failure.
+    pub async fn logout(&self, session: SessionId) -> Result<(), AppError> {
+        self.repos.sessions.delete(session).await?;
+        Ok(())
+    }
+
+    /// The active sessions of a user, most recent first.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` storage failure.
+    pub async fn sessions_of(&self, user: UserId) -> Result<Vec<Session>, AppError> {
+        let now = self.clock.now();
+        let idle = self.options.auth.session_idle;
+        Ok(self
+            .repos
+            .sessions
+            .list_by_user(user)
+            .await?
+            .into_iter()
+            .filter(|s| s.is_active_at(now, idle))
+            .collect())
+    }
+
+    /// Revokes one of `user`'s sessions.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` if `user` has no such session.
+    pub async fn revoke_session(&self, user: UserId, id: SessionId) -> Result<(), AppError> {
+        let owned = self
+            .repos
+            .sessions
+            .list_by_user(user)
+            .await?
+            .iter()
+            .any(|s| s.id == id);
+        if !owned || !self.repos.sessions.delete(id).await? {
+            return Err(AppError::NotFound(format!("session `{id}`")));
+        }
+        Ok(())
+    }
+
+    /// Deletes expired and idle sessions; returns how many.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` storage failure.
+    pub async fn purge_sessions(&self) -> Result<u64, AppError> {
+        let now = self.clock.now();
+        let idle_before = before(now, self.options.auth.session_idle);
+        Ok(self.repos.sessions.purge(now, idle_before).await?)
+    }
+
+    async fn start_session(
+        &self,
+        user: User,
+        client: ClientInfo,
+    ) -> Result<SessionGrant, AppError> {
+        let cookie = random_secret()?;
+        let csrf = random_secret()?;
+        let now = self.clock.now();
+        let session = Session {
+            id: SessionId::generate(),
+            token_hash: hash_token(&cookie),
+            user_id: user.id,
+            csrf_token: csrf.to_string(),
+            created_at: now,
+            expires_at: now.saturating_add(self.options.auth.session_ttl),
+            last_seen_at: now,
+            ip: client.ip,
+            user_agent: client
+                .user_agent
+                .map(|ua| ua.chars().take(MAX_USER_AGENT).collect()),
+        };
+        self.repos.sessions.insert(&session).await?;
+        Ok(SessionGrant {
+            user,
+            session,
+            cookie,
+        })
+    }
+
+    async fn dummy_hash(&self) -> Result<&String, AppError> {
+        self.dummy_hash
+            .get_or_try_init(|| async {
+                let secret = random_secret()?;
+                self.hash_password(SecretValue::new(secret.as_bytes()))
+                    .await
+            })
+            .await
+    }
+
+    /// Hashes a password on the blocking pool (Argon2id is CPU- and
+    /// memory-bound), at most `PASSWORD_SLOTS` at once.
+    pub(super) async fn hash_password(&self, password: SecretValue) -> Result<String, AppError> {
+        let _slot = self
+            .password_slots
+            .acquire()
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        let hasher = self.hasher.clone();
+        tokio::task::spawn_blocking(move || hasher.hash(&password))
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?
+            .map_err(AppError::from)
+    }
+
+    /// Verifies a password on the blocking pool, like [`Self::hash_password`].
+    pub(super) async fn verify_password(
+        &self,
+        password: SecretValue,
+        hash: String,
+    ) -> Result<bool, AppError> {
+        let _slot = self
+            .password_slots
+            .acquire()
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        let hasher = self.hasher.clone();
+        tokio::task::spawn_blocking(move || hasher.verify(&password, &hash))
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))
+    }
+}

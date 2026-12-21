@@ -26,7 +26,8 @@ use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
     SqliteDeploymentRepository, SqliteDomainRepository, SqliteInstanceRepository,
     SqliteMetricRollupRepository, SqliteProjectRepository, SqliteReleaseRepository,
-    SqliteSecretRepository, SqliteServiceRepository, SqliteWebhookRepository,
+    SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
+    SqliteWebhookRepository,
 };
 use zefir_adapters::test_support::TestScope;
 use zefir_agent::ServiceManager;
@@ -104,6 +105,8 @@ async fn an_unhealthy_service_notifies_slack() {
                 deployments: Arc::new(SqliteDeploymentRepository::new(cp.clone())),
                 tokens: Arc::new(SqliteApiTokenRepository::new(cp.clone())),
                 webhooks: Arc::new(SqliteWebhookRepository::new(cp.clone())),
+                users: Arc::new(SqliteUserRepository::new(cp.clone())),
+                sessions: Arc::new(SqliteSessionRepository::new(cp.clone())),
             };
             let shutdown = CancellationToken::new();
             let hub = Arc::new(MonitoringHub::new(

@@ -4,14 +4,18 @@
 //! - `GET /healthz`: liveness, unauthenticated.
 //! - `POST /api/v1/hooks/deploy/{project}/{service}`: signed deploy webhook
 //!   (HMAC-SHA256, see [`crate::webhook`]).
-//! - Everything else under `/api/v1` requires `Authorization: Bearer <token>`
-//!   with a minimum scope per route (see [`router`]), including the monitoring
+//! - `GET /api/v1/auth/status`, `POST /api/v1/auth/{setup,login}`: dashboard
+//!   sign-in ([`auth`]).
+//! - Everything else under `/api/v1` requires `Authorization: Bearer <token>` or
+//!   a session cookie (plus the CSRF token on unsafe methods), with a minimum
+//!   scope per route (see [`router`]), including the monitoring
 //!   endpoints ([`monitoring`]) and the live event stream `GET /api/v1/events`
 //!   (Server-Sent Events) and Priority Shedding ([`shedding`]:
 //!   `/api/v1/shedding/{status,policy,release-all,pause,resume}`).
 //!
 //! See `docs/api.md` for the full reference.
 
+pub mod auth;
 pub mod dto;
 mod error;
 pub mod monitoring;
@@ -34,7 +38,9 @@ use zefir_domain::{DeployTrigger, DeploymentId, ReleaseId, Scope, SecretValue};
 
 use self::dto::{DeploymentDto, EventDto, ProjectDto, ReleaseDto, SecretDto, ServiceDto};
 pub use self::error::ApiError;
-use crate::app::{AppError, ControlPlane, Principal, ProjectInput, SecretTarget, ServiceInput};
+use crate::app::{
+    AppError, ControlPlane, Credentials, Principal, ProjectInput, SecretTarget, ServiceInput,
+};
 use crate::webhook::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
 type AppState = Arc<ControlPlane>;
@@ -69,6 +75,10 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route("/shedding/policy", get(shedding::get_policy))
         .route("/deployments/{id}", get(get_deployment))
         .route("/deployments/{id}/events", get(deployment_events))
+        .route("/auth/logout", post(auth::logout))
+        .route("/auth/session", get(auth::session))
+        .route("/auth/sessions", get(auth::sessions))
+        .route("/auth/sessions/{id}", delete(auth::revoke_session))
         .route_layer(middleware::from_fn_with_state(Scope::Read, require_scope));
 
     let deploy = Router::new()
@@ -118,6 +128,9 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
 
     let api = Router::new()
         .route("/hooks/deploy/{project}/{service}", post(webhook_deploy))
+        .route("/auth/status", get(auth::status))
+        .route("/auth/setup", post(auth::setup))
+        .route("/auth/login", post(auth::login))
         .merge(authenticated);
 
     Router::new()
@@ -126,18 +139,30 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .with_state(app)
 }
 
-/// Authenticates the request (`401` otherwise) and makes its [`Principal`]
-/// available to the next layers and handlers as a request extension.
+/// Authenticates the request (`401` otherwise) by its bearer token or, without
+/// an `Authorization` header, its session cookie, and makes its [`Principal`]
+/// available to the next layers and handlers as a request extension. Unsafe
+/// requests authenticated by a cookie must pass the CSRF check (`403`).
 async fn authenticate(
     State(app): State<AppState>,
     mut request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    let authorization = request
-        .headers()
+    let headers = request.headers();
+    let options = app.auth_options();
+    let authorization = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
-    let principal = app.authenticate(authorization).await?;
+    let credentials = Credentials {
+        authorization,
+        session: auth::session_cookie(headers, options),
+    };
+    let principal = app.authenticate(credentials).await?;
+    if let Principal::Session { session, .. } = &principal
+        && !request.method().is_safe()
+    {
+        auth::check_csrf(headers, &session.csrf_token, options)?;
+    }
     request.extensions_mut().insert(principal);
     Ok(next.run(request).await)
 }

@@ -29,6 +29,12 @@
 //! url = "https://hc-ping.com/<uuid>"   # or ZEFIR_HEARTBEAT_URL
 //! interval_secs = 30
 //!
+//! [auth]                          # dashboard sessions
+//! session_idle_secs = 28800       # 8 h without a request
+//! session_ttl_secs = 604800       # 7 days after login
+//! cookie_secure = true
+//! public_url = "https://zefir.example.com"
+//!
 //! [shedding]                      # Priority Shedding defaults of this node
 //! enabled = true
 //! cooldown_secs = 120
@@ -55,7 +61,7 @@ use zefir_domain::monitor::CrashLoopPolicy;
 use zefir_domain::shedding::ShedPolicy;
 use zefir_domain::{AlertPolicy, NodeName};
 
-use crate::app::ShedPolicyInput;
+use crate::app::{AuthOptions, ShedPolicyInput};
 use crate::monitoring::HubOptions;
 
 /// Path read when no `--config` is given (if it exists).
@@ -122,6 +128,41 @@ pub struct Config {
     pub heartbeat: HeartbeatSection,
     /// Priority Shedding policy of this node (overridable through the API).
     pub shedding: ShedPolicyInput,
+    /// Dashboard sessions.
+    pub auth: AuthSection,
+}
+
+/// `[auth]`: dashboard sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AuthSection {
+    /// A session expires after this long without a request
+    /// (`ZEFIR_AUTH_SESSION_IDLE_SECS`).
+    pub session_idle_secs: u64,
+    /// A session expires this long after login, whatever its activity
+    /// (`ZEFIR_AUTH_SESSION_TTL_SECS`).
+    pub session_ttl_secs: u64,
+    /// Send the session cookie only over HTTPS (`Secure`, `__Host-` prefix)
+    /// (`ZEFIR_AUTH_COOKIE_SECURE`). Browsers also accept it on
+    /// `http://localhost`; turn it off only for plain-HTTP access over a trusted
+    /// network.
+    pub cookie_secure: bool,
+    /// The dashboard's public URL (`https://zefir.example.com`), whose origin
+    /// cookie-authenticated requests must come from (`ZEFIR_AUTH_PUBLIC_URL`).
+    /// Without it, the `Origin` must match the `Host` header.
+    pub public_url: Option<String>,
+}
+
+impl Default for AuthSection {
+    fn default() -> Self {
+        let defaults = AuthOptions::default();
+        Self {
+            session_idle_secs: defaults.session_idle.as_secs(),
+            session_ttl_secs: defaults.session_ttl.as_secs(),
+            cookie_secure: defaults.cookie_secure,
+            public_url: None,
+        }
+    }
 }
 
 /// `[monitoring]`.
@@ -255,6 +296,7 @@ impl Default for Config {
             alerts: AlertsSection::default(),
             heartbeat: HeartbeatSection::default(),
             shedding: ShedPolicyInput::default(),
+            auth: AuthSection::default(),
         }
     }
 }
@@ -417,7 +459,31 @@ impl Config {
                 .parse()
                 .map_err(|e| invalid("ZEFIR_HEARTBEAT_INTERVAL_SECS", format!("{e}")))?;
         }
-        self.apply_shedding_env(&env)
+        self.apply_shedding_env(&env)?;
+        self.apply_auth_env(&env)
+    }
+
+    fn apply_auth_env(&mut self, env: &impl Fn(&str) -> Option<String>) -> Result<(), ConfigError> {
+        let a = &mut self.auth;
+        if let Some(v) = env("ZEFIR_AUTH_SESSION_IDLE_SECS") {
+            a.session_idle_secs = v
+                .parse()
+                .map_err(|e| invalid("ZEFIR_AUTH_SESSION_IDLE_SECS", format!("{e}")))?;
+        }
+        if let Some(v) = env("ZEFIR_AUTH_SESSION_TTL_SECS") {
+            a.session_ttl_secs = v
+                .parse()
+                .map_err(|e| invalid("ZEFIR_AUTH_SESSION_TTL_SECS", format!("{e}")))?;
+        }
+        if let Some(v) = env("ZEFIR_AUTH_COOKIE_SECURE") {
+            a.cookie_secure = v
+                .parse()
+                .map_err(|e| invalid("ZEFIR_AUTH_COOKIE_SECURE", format!("{e}")))?;
+        }
+        if let Some(v) = env("ZEFIR_AUTH_PUBLIC_URL") {
+            a.public_url = Some(v).filter(|v| !v.is_empty());
+        }
+        Ok(())
     }
 
     fn apply_shedding_env(
@@ -458,7 +524,9 @@ impl Config {
     /// - the admin URL is not plain HTTP on a loopback address (a TCP admin API
     ///   reachable from containers can reconfigure all routing);
     /// - the pull policy is unknown, or a deploy duration or retention is zero;
-    /// - the shedding policy is incoherent (see [`ShedPolicy::validate`]).
+    /// - the shedding policy is incoherent (see [`ShedPolicy::validate`]);
+    /// - a session lifetime is zero, or `auth.public_url` is not an
+    ///   `http(s)://host[:port]` URL.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.caddy.admin_socket.is_some() && self.caddy.admin_url.is_some() {
             return Err(invalid(
@@ -494,7 +562,31 @@ impl Config {
         self.shed_policy()
             .validate()
             .map_err(|e| invalid("shedding", e.to_string()))?;
-        self.validate_heartbeat()
+        self.validate_heartbeat()?;
+        self.auth_options().map(|_| ())
+    }
+
+    /// The dashboard session settings.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Invalid`] for a zero session lifetime or an invalid
+    /// `auth.public_url`.
+    pub fn auth_options(&self) -> Result<AuthOptions, ConfigError> {
+        let a = &self.auth;
+        if a.session_idle_secs == 0 || a.session_ttl_secs == 0 {
+            return Err(invalid(
+                "auth",
+                "session_idle_secs and session_ttl_secs must be positive",
+            ));
+        }
+        let public_origin = a.public_url.as_deref().map(origin_of).transpose()?;
+        Ok(AuthOptions {
+            session_idle: Duration::from_secs(a.session_idle_secs),
+            session_ttl: Duration::from_secs(a.session_ttl_secs),
+            cookie_secure: a.cookie_secure,
+            public_origin,
+        })
     }
 
     /// This node's default shedding policy.
@@ -711,6 +803,27 @@ fn is_loopback_http(url: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// The origin (`scheme://host[:port]`, lowercase) of an `http(s)` URL without a
+/// path, query or credentials.
+fn origin_of(url: &str) -> Result<String, ConfigError> {
+    let bad = || {
+        invalid(
+            "auth.public_url",
+            "must be http(s)://host[:port] without a path",
+        )
+    };
+    let url = url.trim().trim_end_matches('/');
+    let (scheme, authority) = url.split_once("://").ok_or_else(bad)?;
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https")
+        || authority.is_empty()
+        || authority.contains(['/', '?', '#', '@', ' '])
+    {
+        return Err(bad());
+    }
+    Ok(format!("{scheme}://{}", authority.to_ascii_lowercase()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -919,5 +1032,63 @@ mod tests {
                 "{toml}"
             );
         }
+    }
+
+    #[test]
+    fn auth_section_from_file_and_environment() {
+        let config = Config::default();
+        assert_eq!(config.auth_options().unwrap(), AuthOptions::default());
+
+        let mut config = Config::from_toml(
+            r#"
+            [auth]
+            session_idle_secs = 600
+            cookie_secure = false
+            public_url = "HTTPS://Zefir.Example.com/"
+            "#,
+        )
+        .unwrap();
+        config.validate().unwrap();
+        let options = config.auth_options().unwrap();
+        assert_eq!(options.session_idle, Duration::from_secs(600));
+        assert!(!options.cookie_secure);
+        assert_eq!(
+            options.public_origin.as_deref(),
+            Some("https://zefir.example.com")
+        );
+
+        let env: HashMap<&str, &str> = HashMap::from([
+            ("ZEFIR_AUTH_SESSION_TTL_SECS", "3600"),
+            ("ZEFIR_AUTH_COOKIE_SECURE", "true"),
+            ("ZEFIR_AUTH_PUBLIC_URL", "http://10.0.0.5:8443"),
+        ]);
+        config
+            .apply_env(|k| env.get(k).map(|v| (*v).to_owned()))
+            .unwrap();
+        let options = config.auth_options().unwrap();
+        assert_eq!(options.session_ttl, Duration::from_secs(3600));
+        assert!(options.cookie_secure);
+        assert_eq!(
+            options.public_origin.as_deref(),
+            Some("http://10.0.0.5:8443")
+        );
+
+        for bad in [
+            "zefir.example.com",
+            "ftp://x",
+            "https://x/dash",
+            "https://u@x",
+        ] {
+            config.auth.public_url = Some(bad.to_owned());
+            assert!(config.validate().is_err(), "{bad}");
+        }
+        config.auth.public_url = None;
+        config.auth.session_idle_secs = 0;
+        assert!(config.validate().is_err());
+        assert!(
+            config
+                .apply_env(|k| (k == "ZEFIR_AUTH_COOKIE_SECURE").then(|| "maybe".to_owned()))
+                .is_err()
+        );
     }
 }

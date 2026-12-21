@@ -1,5 +1,6 @@
 //! The Control Plane's use cases. HTTP handlers are thin wrappers around these.
 
+mod accounts;
 mod auth;
 mod catalog;
 mod deploys;
@@ -8,26 +9,31 @@ mod secrets;
 mod shedding;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use thiserror::Error;
+use tokio::sync::{OnceCell, Semaphore};
 use tokio::task::JoinSet;
 use tracing::error;
 use zefir_agent::monitor::WorkloadSource;
 use zefir_agent::{AgentError, ServiceDefinition};
 use zefir_domain::ports::{
-    ApiTokenRepository, CipherError, Clock, DeploymentRepository, DomainRepository,
+    ApiTokenRepository, CipherError, Clock, DeploymentRepository, DomainRepository, PasswordHasher,
     ProjectRepository, ReleaseRepository, RepositoryError, SecretCipher, SecretRepository,
-    ServiceRepository, WebhookRepository,
+    ServiceRepository, SessionRepository, UserRepository, WebhookRepository,
 };
 use zefir_domain::{
-    Project, ProjectName, Release, SecretScope, Service, ServiceName, ValidationError,
+    LoginThrottle, Project, ProjectName, Release, SecretScope, Service, ServiceName,
+    ValidationError,
 };
+use zeroize::Zeroizing;
 
 use crate::agent::NodeAgent;
 use crate::monitoring::MonitoringHub;
 use crate::webhook::WebhookError;
 
-pub use auth::{NewToken, Principal};
+pub use accounts::{ClientInfo, SessionGrant};
+pub use auth::{Credentials, NewToken, Principal};
 pub use catalog::{ProbeInput, ProjectInput, ServiceInput};
 pub use monitoring::RangeInput;
 pub use secrets::SecretTarget;
@@ -43,6 +49,9 @@ pub enum AppError {
     /// never returned.
     #[error("unauthorized")]
     Unauthorized(String),
+    /// Too many failed logins: retry after this delay (`429` with `Retry-After`).
+    #[error("too many failed attempts, retry later")]
+    TooManyRequests(Duration),
     /// Authenticated, but not allowed: a missing scope or a failed CSRF check
     /// (`403`). The message is returned.
     #[error("{0}")]
@@ -118,6 +127,10 @@ pub struct Repositories {
     pub tokens: Arc<dyn ApiTokenRepository>,
     /// Webhook secrets and nonces.
     pub webhooks: Arc<dyn WebhookRepository>,
+    /// Dashboard users.
+    pub users: Arc<dyn UserRepository>,
+    /// Browser sessions.
+    pub sessions: Arc<dyn SessionRepository>,
 }
 
 /// Tunables of the Control Plane.
@@ -125,26 +138,71 @@ pub struct Repositories {
 pub struct ControlOptions {
     /// Deployed releases kept per service as rollback targets.
     pub retained_releases: usize,
+    /// Dashboard sessions.
+    pub auth: AuthOptions,
 }
 
 impl Default for ControlOptions {
     fn default() -> Self {
         Self {
             retained_releases: Release::DEFAULT_RETAINED,
+            auth: AuthOptions::default(),
         }
     }
 }
+
+/// Dashboard session settings (`[auth]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthOptions {
+    /// A session expires after this long without a request.
+    pub session_idle: Duration,
+    /// A session expires this long after login, whatever its activity.
+    pub session_ttl: Duration,
+    /// Mark the session cookie `Secure` (and use the `__Host-` cookie prefix).
+    pub cookie_secure: bool,
+    /// The public origin of the dashboard (`https://zefir.example.com`), checked
+    /// against the `Origin` of cookie-authenticated requests. Without it, the
+    /// `Origin` must match the request's `Host`.
+    pub public_origin: Option<String>,
+}
+
+impl Default for AuthOptions {
+    fn default() -> Self {
+        Self {
+            session_idle: Duration::from_hours(8),
+            session_ttl: Duration::from_hours(7 * 24),
+            cookie_secure: true,
+            public_origin: None,
+        }
+    }
+}
+
+/// Password hashes computed at once (Argon2id uses ~19 MiB each), so a burst of
+/// logins cannot exhaust memory.
+const PASSWORD_SLOTS: usize = 4;
 
 /// The Control Plane application: intent, history, credentials and the deploy
 /// queue.
 pub struct ControlPlane {
     repos: Repositories,
     cipher: Arc<dyn SecretCipher>,
+    hasher: Arc<dyn PasswordHasher>,
     clock: Arc<dyn Clock>,
     agent: Option<Arc<dyn NodeAgent>>,
     options: ControlOptions,
     monitoring: Option<Arc<MonitoringHub>>,
     tasks: Mutex<JoinSet<()>>,
+    /// Failed logins per username and client address (in memory).
+    throttle: Mutex<LoginThrottle>,
+    /// The first-run setup token, while no user exists.
+    setup_token: Mutex<Option<Zeroizing<String>>>,
+    /// Serializes first-run setups.
+    setup_lock: tokio::sync::Mutex<()>,
+    /// A hash verified when a login names an unknown user, so the response time
+    /// does not reveal which usernames exist.
+    dummy_hash: OnceCell<String>,
+    /// Bounds concurrent password hashing.
+    password_slots: Semaphore,
 }
 
 impl std::fmt::Debug for ControlPlane {
@@ -163,6 +221,7 @@ impl ControlPlane {
     pub fn new(
         repos: Repositories,
         cipher: Arc<dyn SecretCipher>,
+        hasher: Arc<dyn PasswordHasher>,
         clock: Arc<dyn Clock>,
         agent: Option<Arc<dyn NodeAgent>>,
         options: ControlOptions,
@@ -170,12 +229,24 @@ impl ControlPlane {
         Self {
             repos,
             cipher,
+            hasher,
             clock,
             agent,
             options,
             monitoring: None,
             tasks: Mutex::new(JoinSet::new()),
+            throttle: Mutex::new(LoginThrottle::new()),
+            setup_token: Mutex::new(None),
+            setup_lock: tokio::sync::Mutex::new(()),
+            dummy_hash: OnceCell::new(),
+            password_slots: Semaphore::new(PASSWORD_SLOTS),
         }
+    }
+
+    /// The dashboard session settings.
+    #[must_use]
+    pub fn auth_options(&self) -> &AuthOptions {
+        &self.options.auth
     }
 
     /// Routes deploy failures to alerts and serves the monitoring API through
