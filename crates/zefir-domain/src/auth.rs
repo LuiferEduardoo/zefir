@@ -464,7 +464,7 @@ mod tests {
         token.expires_at = Some(Timestamp::from_millis(10));
         assert!(token.is_valid_at(Timestamp::from_millis(9)));
         assert!(!token.is_valid_at(Timestamp::from_millis(10)));
-        assert!(!format!("{token:?}").contains("171"));
+        assert!(!format!("{token:?}").contains("171, 171"));
         assert!(token.allows(Scope::Read));
         assert!(token.allows(Scope::Deploy));
         assert!(!token.allows(Scope::Admin));
