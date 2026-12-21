@@ -100,7 +100,8 @@ function defaultMessage(status: number): string {
 	}
 }
 
-async function errorFromResponse(response: Response): Promise<ApiError> {
+/** Builds an `ApiError` from a failed response (its `{"error"}` body, `Retry-After`). */
+export async function errorFromResponse(response: Response): Promise<ApiError> {
 	let message = '';
 	try {
 		const text = await response.text();

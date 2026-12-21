@@ -110,6 +110,8 @@
 		})
 	);
 
+	const base = $derived(`/projects/${encodeURIComponent(projectName)}/services/${encodeURIComponent(serviceName)}`);
+
 	async function lifecycle(verb: 'start' | 'stop' | 'restart') {
 		const ok = await control.run(async () => {
 			await api.services[verb](projectName, serviceName);
@@ -219,6 +221,11 @@
 	{#if service}
 		<Section title="Status">
 			<ServiceSummary {service} {health} />
+			<nav class="row" aria-label="Service views">
+				<a href="{base}/logs">Logs</a>
+				<span aria-hidden="true">·</span>
+				<a href="{base}/metrics">Metrics</a>
+			</nav>
 		</Section>
 
 		<Section title="Deploy">

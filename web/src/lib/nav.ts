@@ -8,7 +8,10 @@ export interface NavItem {
 export const NAV: readonly NavItem[] = [
 	{ href: '/', label: 'Overview' },
 	{ href: '/projects', label: 'Projects' },
-	{ href: '/deployments', label: 'Deployments' }
+	{ href: '/deployments', label: 'Deployments' },
+	{ href: '/metrics', label: 'Metrics' },
+	{ href: '/shedding', label: 'Shedding' },
+	{ href: '/alerts', label: 'Alerts' }
 ];
 
 /** Whether `href` is the current section for `pathname`. */
