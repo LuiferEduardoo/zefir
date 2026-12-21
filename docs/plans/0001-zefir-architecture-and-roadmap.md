@@ -1,0 +1,130 @@
+# Zefir — Self-hosted Server Manager (Rust + SQLite + Caddy)
+
+## Context
+
+`zefir` is a greenfield repo (only `.agents/skills` and `skills-lock.json`). Goal: a lightweight PaaS-like manager for VPS fleets that replaces hand-written Caddyfiles, SSH deploys, and Prometheus/Grafana with one Rust tool:
+
+- GitHub Actions → signed webhook → zero-downtime blue-green deploy with automatic rollback.
+- Encrypted secrets, image pruning, Docker network isolation, Caddy-managed domains + TLS.
+- Priority Shedding (tiered service stopping with hysteresis) to protect small VPSs.
+- Native metrics, active healthchecks, heartbeat, Telegram/Discord/Slack alerts.
+- Hub & Spoke: Control Plane (dashboard, API, history, alerts) + tiny autonomous Agent per VPS.
+- Dashboard: **SvelteKit SPA (adapter-static) embedded in the Control Plane binary**.
+
+Key principle: **the Agent owns runtime truth and keeps working alone; the Control Plane owns intent and history.** Phase 1 ships "all-in-one" mode (CP + embedded agent in one process) on the same protocol that Phase 2 uses remotely — so multi-server is a deployment change, not a rewrite.
+
+## Architecture
+
+### Hexagonal Cargo workspace
+
+```
+zefir/
+├── Cargo.toml                    # workspace, shared lints (clippy pedantic), deps
+├── crates/
+│   ├── zefir-domain/             # pure: entities, state machines, policies (no I/O)
+│   │   ├── deploy/               # DeployStateMachine, RollbackPolicy
+│   │   ├── shedding/             # Tier, HysteresisController, ShedPlan
+│   │   ├── health/               # Probe spec, CrashLoopDetector
+│   │   └── ports.rs              # traits: ContainerRuntime, ProxyGateway, MetricsSource,
+│   │                             #   SecretCipher, Notifier, Clock, Repositories
+│   ├── zefir-proto/              # tonic/prost gRPC: AgentService (bidi stream), messages
+│   ├── zefir-adapters/
+│   │   ├── docker/  (bollard)    # ContainerRuntime: run/stop/networks/logs/stats/events/prune
+│   │   ├── caddy/   (reqwest)    # ProxyGateway via Admin API (localhost:2019)
+│   │   ├── procfs/  (procfs)     # host CPU/RAM/disk/net
+│   │   ├── sqlite/  (sqlx)       # repositories + migrations
+│   │   ├── crypto/               # XChaCha20-Poly1305 envelope encryption
+│   │   └── notify/               # telegram, discord, slack, external heartbeat
+│   ├── zefir-agent/              # lib + bin: reconcilers, deployer, shedder, prober, CP client
+│   ├── zefir-control/            # lib + bin: axum API, webhooks, auth, agent registry, alerts,
+│   │                             #   serves embedded dashboard (rust-embed); `--with-agent` mode
+│   └── zefir-cli/                # clap: deploy, rollback, logs -f, ps, start/stop/restart, nodes
+├── web/                          # SvelteKit + adapter-static → built into zefir-control
+└── deploy/                       # install.sh (onboarding), systemd units, caddy bootstrap
+```
+
+Domain logic (deploy state machine, hysteresis, crash-loop detection) is pure and unit-tested with fake ports + injectable `Clock`. Adapters are thin and integration-tested.
+
+### Runtime topology
+
+```
+GitHub Actions ──HMAC webhook──▶ Control Plane (axum :8443, SQLite cp.db, dashboard)
+                                       ▲  gRPC bidi stream over mTLS (agent dials OUT)
+                      ┌────────────────┴───────────────┐
+                 Agent (VPS 1)                     Agent (VPS N)
+          agent.db (local desired state,     Docker socket · Caddy Admin API
+          encrypted secrets cache, rules)    (localhost only) · /proc
+```
+
+- **Agent ↔ CP**: single tonic bidi stream. CP → Agent: `Deploy`, `Rollback`, `ContainerAction`, `UpsertService`, `StreamLogs`, `UpdateShedRules`. Agent → CP: `Heartbeat` (5s), `MetricsSnapshot` (15s), `Event` (deploy progress, health change, shed on/off, crash loop), `LogChunk`. Commands carry an idempotency `command_id`; agent persists last-applied IDs.
+- **Autonomy**: agent stores desired state + shed rules + encrypted secrets in `agent.db`; on CP loss it keeps proxying, probing, shedding, and buffers events (bounded queue in SQLite) to flush on reconnect.
+
+## Feature design
+
+### 1. Deploys & CI/CD
+- **Webhook** `POST /api/v1/hooks/deploy/{service}`: HMAC-SHA256 over `timestamp + body` (`X-Zefir-Signature`, `X-Zefir-Timestamp`), 5-min window, nonce table for replay protection, constant-time compare (`subtle`). Payload: `image`, `tag`/`digest`, optional `targets` (tags/nodes). Ship a reusable GitHub Action / curl snippet in docs.
+- **Deploy state machine** (domain, persisted per step so a crashed agent resumes/cleans up):
+  `Queued → Pulling → Migrating? → StartingCandidate → Probing → CuttingOver → Draining → Succeeded`, any failure → `RollingBack → Failed`. One active deploy per service (lock row).
+- **Blue-green**: candidate container `svc-<name>-<shortsha>` on the same networks, distinct name/IP; readiness = N consecutive successes (default 3) of HTTP/TCP probe within timeout.
+- **Migrations**: optional ephemeral container (same image, `migrate_cmd`, same secrets/networks) run before cutover; non-zero exit aborts.
+- **Atomic cutover**: Caddy route per service with `@id: zefir-svc-<name>`; `PATCH /id/zefir-svc-<name>/handle/0/upstreams` → new upstream. Caddy keeps in-flight connections on the old upstream.
+- **Drain**: `docker stop` with configurable grace (SIGTERM, default 20s), then remove.
+- **Rollback**: auto on probe failure (candidate discarded, old untouched). Manual: redeploy `previous_release` image digest (releases table keeps last K=5 per service).
+- **Secrets**: stored encrypted (XChaCha20-Poly1305, per-row nonce, master key from `/etc/zefir/master.key` 0600 or env). Decrypted only at container-create time; never logged; API returns masked values. Sent to agents only over mTLS; agent cache re-encrypted with node key.
+- **Prune**: after each successful deploy + daily cron: remove dangling images and images not referenced by the last K releases.
+
+### 2. Priority Shedding
+- `Tier::{Critical, Normal, Expendable}` per service.
+- `HysteresisController` (pure): sliding window samples (1s) for RAM and CPU; states `Normal → SheddingT3 → SheddingT2 → Recovering`. Trigger: e.g. RAM > 85% sustained 60s → stop T3; > 95% sustained 30s after T3 shed → stop T2. Recover: < 65% sustained 5 min + cooldown since last action → restart T2 then T3, one service at a time with re-evaluation between steps (staggered to avoid re-triggering).
+- Shed services are marked `shed=true` so reconcilers/healthchecks don't "fix" them and Caddy route returns 503 maintenance.
+- Config per node (defaults) overridable in dashboard; runs fully on agent.
+
+### 3. Monitoring & Alerts
+- **Host metrics**: `procfs` (CPU from `/proc/stat` deltas, `/proc/meminfo`, `statvfs` for disk, `/proc/net/dev`). **Container metrics**: bollard stats stream. In-memory ring buffer (last 1h at 5s) + 1-min rollups in SQLite (7-day retention, configurable).
+- **Healthchecks**: per-service HTTP (status/latency) or TCP probes with interval/timeout/threshold; 3 failures → `Unhealthy` event (optionally auto-restart).
+- **Crash loop**: Docker events stream; ≥ N restarts in window → `CrashLoop` alert.
+- **Heartbeat**: agent→CP every 5s (CP alerts after 3 missed). CP (or agent in all-in-one mode) pings external URL (Healthchecks.io / Cloudflare Worker) every 30s.
+- **Notifiers**: `Notifier` port with Telegram, Discord, Slack adapters; dedupe + per-alert-key rate limit; alerts for: service down / crash loop, node heartbeat lost, disk > 85%, shedding on/off (listing paused services), deploy failed/rolled back.
+
+### 4. Network, Domains, SSL
+- Caddy runs as a container (`zefir-caddy`) on network `zefir-edge`, Admin API bound to `127.0.0.1:2019` only (or unix socket). Agent bootstraps base JSON config on startup and reconciles routes from desired state (idempotent, Caddy is a cache of agent state).
+- Domains per service → Caddy route + automatic Let's Encrypt (ACME email config). Upstream by container name on `zefir-edge`.
+- **Isolation**: per-project network `zefir-p-<project>` (bridge); services with `expose=false` (DBs) only join project network, never `zefir-edge`, never publish host ports. Option for `internal: true` networks (no egress).
+
+### 5. Daily operations
+- **Logs**: bollard `logs(follow)` → agent `LogChunk` stream → CP → WebSocket to dashboard / CLI (`zefir logs -f api --node prod-1`).
+- **Control**: start/stop/restart/force-redeploy via API, CLI, dashboard.
+- **Auth**: dashboard admin user (Argon2id + HttpOnly session cookie, CSRF token), scoped API tokens for CLI/CI; audit log table of all mutations.
+
+### 6. Multi-server (Phase 2)
+- **Onboarding**: dashboard generates single-use token (hashed, 15-min TTL). `curl https://cp/install.sh | sh -s -- --token=XYZ --cp=https://cp` installs binary + systemd unit; agent generates keypair + CSR, exchanges token for cert signed by CP's internal CA (`rcgen` + `rustls`), then all traffic uses mTLS. Cert rotation before expiry.
+- **Placement**: nodes have tags (`prod`, `arm64`, …); services have `placement` (node id or tag selector); webhook `targets` override. CP fans out deploy commands and aggregates status.
+- **Unified view**: fleet dashboard (CPU/RAM/disk per node), cross-node log streaming by service name.
+
+## Data model (SQLite, sqlx migrations, WAL mode)
+CP: `users, api_tokens, nodes, node_tags, projects, services, service_domains, service_probes, secrets, releases, deployments, deployment_events, shed_rules, alert_channels, alerts, metric_rollups, audit_log, webhook_nonces, enroll_tokens`.
+Agent: `desired_services, secrets_cache, shed_state, applied_commands, outbox_events, metric_rollups`.
+
+## Delivery roadmap
+| Milestone | Scope |
+|---|---|
+| M0 | Workspace, lints, CI (fmt/clippy/test), domain crate skeleton + ports, sqlx migrations |
+| M1 | Docker + Caddy adapters; manual service create/start/stop; domains + TLS; network isolation |
+| M2 | Webhook + blue-green deploy + rollback + secrets + prune (all-in-one mode) |
+| M3 | Metrics, healthchecks, crash loop, notifiers, external heartbeat |
+| M4 | Priority Shedding |
+| M5 | Dashboard (SvelteKit): services, deploys, secrets, logs, metrics, shedding, alerts; CLI |
+| M6 | Phase 2: gRPC/mTLS remote agents, onboarding script, tags/placement, fleet view |
+
+Each milestone is a separate work-unit/PR chain; M0–M5 run CP with embedded agent over an in-process channel implementing the same proto service.
+
+## Key crates
+`tokio, axum, tower-http, tonic/prost, rustls/rcgen, bollard, reqwest, sqlx (sqlite), procfs, chacha20poly1305, argon2, hmac/sha2/subtle, rust-embed, clap, tracing, serde, thiserror/anyhow`; tests: `mockall`, `proptest` (hysteresis), `testcontainers`/real Docker for adapters.
+
+## Verification
+- **Unit**: domain state machines with fake ports + fake clock (deploy success/failure/rollback paths, hysteresis no-flap property tests, crash-loop windows, HMAC replay rejection).
+- **Integration** (requires Docker): spin Caddy + sample `traefik/whoami`-style image; assert route creation, TLS internal issuer, cutover.
+- **Zero-downtime E2E**: run `hey`/`oha` load against the domain during a deploy → assert 0 non-2xx; deploy a broken image → assert auto-rollback and v1 still serving.
+- **Shedding E2E**: memory-hog T3 container + lowered thresholds → assert T3 stopped, alert sent, restored after recovery window.
+- **Autonomy**: kill CP mid-operation → traffic and shedding continue; events flushed on reconnect.
+- **Security**: `cargo audit`, OWASP checklist on webhook/auth/secrets; verify secrets never appear in logs/API responses.
