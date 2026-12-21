@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.94"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/LuiferEduardoo/zefir"
 authors = ["LuiferEduardoo"]
@@ -20,8 +20,13 @@ uuid = { version = "1.29", features = ["v7"] }
 async-trait = "0.1.92"
 futures-core = "0.3.34"
 
+# Adapters
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "migrate", "macros"] }
+tokio = { version = "1.55", features = ["macros", "rt-multi-thread", "time"] }
+
 # Testing
 mockall = "0.15.0"
+tempfile = "3.27"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

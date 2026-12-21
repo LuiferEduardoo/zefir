@@ -4,4 +4,8 @@
 //! Admin API (reqwest), SQLite (sqlx), and later procfs, crypto and notifiers.
 //!
 //! Adapters are thin translators between domain types and external systems. They hold
-//! no business rules.
+//! no business rules. Each adapter lives behind a cargo feature of the same name so
+//! that binaries only compile what they use.
+
+#[cfg(feature = "sqlite")]
+pub mod sqlite;
