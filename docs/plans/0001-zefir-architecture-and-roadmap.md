@@ -128,3 +128,23 @@ Each milestone is a separate work-unit/PR chain; M0–M5 run CP with embedded ag
 - **Shedding E2E**: memory-hog T3 container + lowered thresholds → assert T3 stopped, alert sent, restored after recovery window.
 - **Autonomy**: kill CP mid-operation → traffic and shedding continue; events flushed on reconnect.
 - **Security**: `cargo audit`, OWASP checklist on webhook/auth/secrets; verify secrets never appear in logs/API responses.
+
+## Deviations
+
+Recorded while implementing M0 and M1.
+
+| # | Plan | Implemented | Why |
+|---|---|---|---|
+| 1 | Caddy route `@id: zefir-svc-<name>` | `zefir-svc-<project>--<service>` | Service names are only unique within a project. |
+| 2 | Containers named `svc-<name>-<shortsha>` | `zefir-<project>--<service>[-<instance>]` | Project-scoped, prefixed names; the `-<instance>` suffix is reserved for blue-green candidates (M2). Names are built by `ResourceNaming`. |
+| 3 | Free-form names | Slugs of at most 20 chars, `--` forbidden | `--` is the project/service separator, and container names must stay valid 63-char DNS labels because Caddy dials upstreams by container name. |
+| 4 | `PATCH /id/zefir-svc-<name>/handle/0/upstreams` | Same path, verified against Caddy 2.11; preceded by `GET /id/<id>/handle/0` | The first handler is a `static_response` while a service is stopped or shed, which has no `upstreams`; the gateway reports that as a 409 instead of a confusing Caddy error. |
+| 5 | Admin API on `127.0.0.1:2019` | TCP or Unix socket (`AdminEndpoint`); Unix socket recommended | When Caddy runs in a container, a TCP admin listener must bind `0.0.0.0` inside the container to be reachable through a published port, which also exposes it to every container on `zefir-edge`. See `docs/networking.md`. Packaging Caddy with a shared admin socket is installer work (M2). |
+| 6 | `expose=false` flag | `Exposure::{Internal, Public { port }}` | Makes "a public service always has a port" and "internal services have no domains" type-level/validated invariants. |
+| 7 | Caddy server listens on `:80/:443` | Listens on `:443` | Caddy's automatic HTTPS adds the `:80` HTTP→HTTPS redirect listener itself. |
+| 8 | — | MSRV 1.94 | Required by `sqlx` 0.9. |
+| 9 | — | Async ports use `async-trait` | Use cases hold ports as `Arc<dyn Port>`; native `async fn` in traits is not object-safe yet. |
+| 10 | — | Plain env vars and secret references stored as JSON columns of `services` | Avoids two extra tables for small, always-loaded-together lists; the planned table list is otherwise unchanged. |
+| 11 | — | `ServiceDefinition.secrets` carries decrypted values | The agent use cases never decrypt; the caller resolves secrets through `SecretCipher` (M2). |
+| 12 | — | `ContainerRuntime::events` replays from the call time | Docker event streams start on first poll; `since` is pinned so no event is lost between subscribing and polling. |
+| 13 | — | `zefir-adapters` feature `test-support` | Shares the Docker/Caddy test harness (scoped `zefir-test-*` resources, cleanup, HTTPS client) between crates. |
