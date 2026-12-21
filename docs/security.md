@@ -63,8 +63,44 @@ by an HMAC rather than a long-lived token:
   `read` token, so a leaked token cannot change secrets or the catalog, or
   create other tokens. Every route declares its minimum
   scope in the router, and writes default to `admin`. A missing scope is `403`.
-- The API serves plain HTTP on `127.0.0.1:8443` by default; serve it behind TLS
-  before exposing it.
+- Tokens and session cookies must never cross a network in clear text: see
+  [transport](#transport).
+
+## Transport
+
+The API and dashboard listener (`listen`, `127.0.0.1:8443` by default) speaks plain
+HTTP unless `[tls]` is configured. Bearer tokens and session cookies travel in
+headers, so:
+
+- **Loopback (default)**: plain HTTP is fine; nothing leaves the host. Expose the
+  API through a Caddy route with a domain (automatic HTTPS) or an SSH tunnel.
+- **Built-in HTTPS**: set `tls.cert_file` and `tls.key_file` (PEM; see
+  [configuration](configuration.md#tls)). The listener then accepts TLS only
+  (rustls, TLS 1.2 and 1.3, HTTP/1.1 and HTTP/2 over ALPN). The files are read at
+  start: restart the Control Plane after renewing the certificate. Zefir does not
+  generate certificates: use one from your ACME client, an internal CA, or a
+  self-signed one for testing (below). Keep the key readable only by the Zefir
+  user (mode `0600`).
+- **Non-loopback without TLS is refused** at startup. Behind a TLS-terminating
+  proxy on a trusted network (for example the Control Plane in a container behind
+  a reverse proxy), set `tls.allow_plain_http = true`; the server then logs a
+  warning on every start.
+
+A self-signed certificate for testing (clients must trust `cert.pem`):
+
+```bash
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
+  -subj /CN=zefir.example.com -addext subjectAltName=DNS:zefir.example.com \
+  -keyout /etc/zefir/tls/key.pem -out /etc/zefir/tls/cert.pem
+chmod 600 /etc/zefir/tls/key.pem
+```
+
+`auth.cookie_secure` (default `true`) marks the session cookie `Secure` with the
+`__Host-` prefix, so browsers only send it over HTTPS, or to `http://localhost`.
+Keep it on with built-in TLS (a warning is logged otherwise) and behind an HTTPS
+proxy; turning it off is only meant for plain HTTP over a trusted network, where
+the dashboard would otherwise be unable to sign in. Set `auth.public_url` to the
+`https://` URL browsers use, so the `Origin` check matches it.
 
 ## Users and sessions
 
@@ -167,6 +203,5 @@ must only be reachable by the agent:
 
 - No rate limiting on the API or webhook beyond login throttling (put a reverse
   proxy in front).
-- No built-in TLS for the API listener.
 - Agent ↔ Control Plane mTLS arrives with remote agents (M6); in all-in-one mode
   both run in one process.

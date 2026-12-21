@@ -8,7 +8,6 @@
 //! ```
 
 use std::io::BufRead as _;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +43,7 @@ use zefir_control::app::{
 };
 use zefir_control::config::Config;
 use zefir_control::monitoring::{HubPorts, MonitoringHub};
+use zefir_control::server::TlsConfig;
 use zefir_domain::naming::ResourceNaming;
 use zefir_domain::ports::ProxyGateway;
 use zefir_domain::{Actor, Scope, SecretValue, ValidationError};
@@ -433,6 +433,11 @@ fn monitoring_hub(
 
 async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     let key = master_key(config)?;
+    // Fail fast on a bad certificate, before touching the databases.
+    let tls = match config.tls_files() {
+        Some((cert, key)) => Some(TlsConfig::from_pem_files(cert, key).await?),
+        None => None,
+    };
     let pool = open_control_db(config).await?;
     // Cancelled on SIGTERM/Ctrl-C: stops background loops and live streams.
     let shutdown = CancellationToken::new();
@@ -499,26 +504,7 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     }
     tasks.spawn(purge_sessions(Arc::clone(&app), shutdown.clone()));
 
-    let listener = tokio::net::TcpListener::bind(config.listen)
-        .await
-        .with_context(|| format!("cannot listen on {}", config.listen))?;
-    if !config.listen.ip().is_loopback() {
-        warn!(listen = %config.listen, "the API listens on a non-loopback address; serve it behind TLS");
-    }
-    info!(listen = %config.listen, with_agent, "zefir-control is ready");
-    let signal = {
-        let shutdown = shutdown.clone();
-        async move {
-            shutdown_signal().await;
-            shutdown.cancel();
-        }
-    };
-    let service = zefir_control::http::router(Arc::clone(&app))
-        .into_make_service_with_connect_info::<SocketAddr>();
-    axum::serve(listener, service)
-        .with_graceful_shutdown(signal)
-        .await?;
-    shutdown.cancel();
+    listen(config, tls, Arc::clone(&app), with_agent, shutdown.clone()).await?;
     info!("stopping background loops");
     while let Some(result) = tasks.join_next().await {
         if let Err(err) = result {
@@ -528,6 +514,51 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     info!("waiting for running deployments to finish");
     app.shutdown().await;
     Ok(())
+}
+
+/// Serves the API on `config.listen` (HTTPS with `tls`) until `SIGTERM`/`Ctrl-C`,
+/// which cancels `shutdown`.
+async fn listen(
+    config: &Config,
+    tls: Option<TlsConfig>,
+    app: Arc<ControlPlane>,
+    with_agent: bool,
+    shutdown: CancellationToken,
+) -> Result<()> {
+    let listener = tokio::net::TcpListener::bind(config.listen)
+        .await
+        .with_context(|| format!("cannot listen on {}", config.listen))?;
+    if tls.is_none() && !config.listen.ip().is_loopback() {
+        // `validate` only lets this through with tls.allow_plain_http.
+        warn!(
+            listen = %config.listen,
+            "the API serves PLAIN HTTP on a non-loopback address (tls.allow_plain_http): \
+             only expose it through a TLS-terminating proxy on a trusted network"
+        );
+    }
+    if tls.is_some() && !config.auth.cookie_secure {
+        warn!(
+            "serving HTTPS with auth.cookie_secure = false: enable it so the session cookie never travels in clear text"
+        );
+    }
+    info!(listen = %config.listen, tls = tls.is_some(), with_agent, "zefir-control is ready");
+    let signal = {
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            shutdown_signal().await;
+            shutdown.cancel();
+        })
+    };
+    let served = zefir_control::server::serve(
+        listener,
+        zefir_control::http::router(app),
+        tls,
+        shutdown.clone(),
+    )
+    .await;
+    signal.abort();
+    shutdown.cancel();
+    Ok(served?)
 }
 
 async fn shutdown_signal() {

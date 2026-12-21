@@ -40,6 +40,10 @@ session_ttl_secs = 604800
 cookie_secure = true
 public_url = "https://zefir.example.com"
 
+[tls]
+cert_file = "/etc/zefir/tls/cert.pem"
+key_file = "/etc/zefir/tls/key.pem"
+
 [shedding]
 enabled = true
 cooldown_secs = 120
@@ -63,7 +67,7 @@ sustain_secs = 300
 
 | Option | Environment | Default | Description |
 |---|---|---|---|
-| `listen` | `ZEFIR_LISTEN` | `127.0.0.1:8443` | HTTP API address. Serve it behind TLS if it is not loopback. |
+| `listen` | `ZEFIR_LISTEN` | `127.0.0.1:8443` | API and dashboard address. A non-loopback address requires [TLS](#tls) (or `tls.allow_plain_http`). |
 | `data_dir` | `ZEFIR_DATA_DIR` | `/var/lib/zefir` | Holds `cp.db` and `agent.db`. |
 | `master_key_file` | `ZEFIR_MASTER_KEY_FILE` | `/etc/zefir/master.key` | Base64 32-byte key, mode `0600` (refused otherwise). |
 | — | `ZEFIR_MASTER_KEY` | — | The key itself (base64); takes precedence over the file. |
@@ -148,6 +152,19 @@ are not configuration: see [first run](api.md#auth-endpoints).
 | `auth.session_ttl_secs` | `ZEFIR_AUTH_SESSION_TTL_SECS` | `604800` (7 days) | A session expires this long after login, whatever its activity. |
 | `auth.cookie_secure` | `ZEFIR_AUTH_COOKIE_SECURE` | `true` | Send the cookie only over HTTPS (`Secure`, named `__Host-zefir_session`). Browsers accept it on `http://localhost` too; set `false` (cookie `zefir_session`) only for plain HTTP over a trusted network. |
 | `auth.public_url` | `ZEFIR_AUTH_PUBLIC_URL` | — | The dashboard's URL (`https://host[:port]`, no path). Cookie-authenticated requests sending an `Origin` must come from it; without it, the `Origin` must match the `Host` header. |
+
+### TLS
+
+HTTPS on `listen`; see [transport security](security.md#transport).
+
+| Option | Environment | Default | Description |
+|---|---|---|---|
+| `tls.cert_file` | `ZEFIR_TLS_CERT_FILE` | — | PEM certificate chain, leaf first. With `key_file`, the listener serves HTTPS only. Read at start (restart after renewal). |
+| `tls.key_file` | `ZEFIR_TLS_KEY_FILE` | — | PEM private key of the certificate (PKCS#8, PKCS#1 or SEC1), mode `0600`. Set both files or neither; an empty variable unsets the file. |
+| `tls.allow_plain_http` | `ZEFIR_TLS_ALLOW_PLAIN_HTTP` | `false` | Allow plain HTTP on a non-loopback `listen` (refused otherwise), for a TLS-terminating proxy on a trusted network. |
+
+With TLS, keep `auth.cookie_secure = true` and set `auth.public_url` to the
+`https://` URL of the dashboard.
 
 Notification channels (Telegram, Discord, Slack) are not configuration: they are
 created through the [API](api.md#alert-channels) and stored sealed in `cp.db`.

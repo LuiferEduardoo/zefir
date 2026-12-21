@@ -13,11 +13,13 @@
 //!   in-process [`zefir_agent::monitor::ControlLink`].
 //! - [`config`]: configuration from a TOML file and `ZEFIR_*` environment
 //!   variables.
+//! - [`server`]: the listener, plain HTTP or HTTPS (rustls).
 
 pub mod agent;
 pub mod app;
 pub mod config;
 pub mod http;
 pub mod monitoring;
+pub mod server;
 pub mod tokens;
 pub mod webhook;

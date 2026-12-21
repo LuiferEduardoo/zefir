@@ -1,9 +1,10 @@
 # HTTP API
 
 The Control Plane serves a JSON API under `/api/v1` (default listen address
-`127.0.0.1:8443`, see [configuration](configuration.md)). It speaks plain HTTP:
-put it behind TLS (for example a Caddy route) before exposing it, because bearer
-tokens travel in headers.
+`127.0.0.1:8443`, see [configuration](configuration.md)). It speaks plain HTTP
+unless `[tls]` is configured: put it behind TLS (for example a Caddy route with a
+domain, see [security](security.md#transport)) before exposing it, because session
+cookies and bearer tokens travel in headers.
 
 ## Conventions
 

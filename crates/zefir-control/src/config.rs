@@ -35,6 +35,11 @@
 //! cookie_secure = true
 //! public_url = "https://zefir.example.com"
 //!
+//! [tls]                           # HTTPS on `listen` (PEM files)
+//! cert_file = "/etc/zefir/tls/cert.pem"
+//! key_file = "/etc/zefir/tls/key.pem"
+//! # allow_plain_http = false      # plain HTTP on a non-loopback `listen`
+//!
 //! [shedding]                      # Priority Shedding defaults of this node
 //! enabled = true
 //! cooldown_secs = 120
@@ -130,6 +135,23 @@ pub struct Config {
     pub shedding: ShedPolicyInput,
     /// Dashboard sessions.
     pub auth: AuthSection,
+    /// HTTPS for the API and dashboard listener.
+    pub tls: TlsSection,
+}
+
+/// `[tls]`: HTTPS for the API and dashboard listener.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TlsSection {
+    /// PEM certificate chain, leaf first (`ZEFIR_TLS_CERT_FILE`).
+    pub cert_file: Option<PathBuf>,
+    /// PEM private key (PKCS#8, PKCS#1 or SEC1) of the certificate
+    /// (`ZEFIR_TLS_KEY_FILE`).
+    pub key_file: Option<PathBuf>,
+    /// Accept plain HTTP on a non-loopback `listen` (`ZEFIR_TLS_ALLOW_PLAIN_HTTP`),
+    /// for a TLS-terminating proxy on a trusted network. Refused otherwise,
+    /// because session cookies and bearer tokens would travel in clear text.
+    pub allow_plain_http: bool,
 }
 
 /// `[auth]`: dashboard sessions.
@@ -297,6 +319,7 @@ impl Default for Config {
             heartbeat: HeartbeatSection::default(),
             shedding: ShedPolicyInput::default(),
             auth: AuthSection::default(),
+            tls: TlsSection::default(),
         }
     }
 }
@@ -460,7 +483,24 @@ impl Config {
                 .map_err(|e| invalid("ZEFIR_HEARTBEAT_INTERVAL_SECS", format!("{e}")))?;
         }
         self.apply_shedding_env(&env)?;
-        self.apply_auth_env(&env)
+        self.apply_auth_env(&env)?;
+        self.apply_tls_env(&env)
+    }
+
+    fn apply_tls_env(&mut self, env: &impl Fn(&str) -> Option<String>) -> Result<(), ConfigError> {
+        let t = &mut self.tls;
+        if let Some(v) = env("ZEFIR_TLS_CERT_FILE") {
+            t.cert_file = Some(PathBuf::from(v)).filter(|p| !p.as_os_str().is_empty());
+        }
+        if let Some(v) = env("ZEFIR_TLS_KEY_FILE") {
+            t.key_file = Some(PathBuf::from(v)).filter(|p| !p.as_os_str().is_empty());
+        }
+        if let Some(v) = env("ZEFIR_TLS_ALLOW_PLAIN_HTTP") {
+            t.allow_plain_http = v
+                .parse()
+                .map_err(|e| invalid("ZEFIR_TLS_ALLOW_PLAIN_HTTP", format!("{e}")))?;
+        }
+        Ok(())
     }
 
     fn apply_auth_env(&mut self, env: &impl Fn(&str) -> Option<String>) -> Result<(), ConfigError> {
@@ -563,7 +603,39 @@ impl Config {
             .validate()
             .map_err(|e| invalid("shedding", e.to_string()))?;
         self.validate_heartbeat()?;
+        self.validate_tls()?;
         self.auth_options().map(|_| ())
+    }
+
+    fn validate_tls(&self) -> Result<(), ConfigError> {
+        let t = &self.tls;
+        if t.cert_file.is_some() != t.key_file.is_some() {
+            return Err(invalid(
+                "tls",
+                "set both tls.cert_file and tls.key_file, or neither",
+            ));
+        }
+        if self.tls_files().is_none() && !self.listen.ip().is_loopback() && !t.allow_plain_http {
+            return Err(invalid(
+                "listen",
+                format!(
+                    "{} is not a loopback address: configure tls.cert_file and tls.key_file, \
+                     or set tls.allow_plain_http = true behind a TLS-terminating proxy",
+                    self.listen
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The certificate and key files when `[tls]` is configured: `listen` then
+    /// serves HTTPS only.
+    #[must_use]
+    pub fn tls_files(&self) -> Option<(&Path, &Path)> {
+        Some((
+            self.tls.cert_file.as_deref()?,
+            self.tls.key_file.as_deref()?,
+        ))
     }
 
     /// The dashboard session settings.
@@ -848,6 +920,9 @@ mod tests {
             r#"
             listen = "0.0.0.0:9000"
             data_dir = "/srv/zefir"
+            [tls]
+            cert_file = "/etc/zefir/tls/cert.pem"
+            key_file = "/etc/zefir/tls/key.pem"
             [caddy]
             admin_url = "http://127.0.0.1:2019"
             acme_email = "ops@example.com"
@@ -1090,5 +1165,69 @@ mod tests {
                 .apply_env(|k| (k == "ZEFIR_AUTH_COOKIE_SECURE").then(|| "maybe".to_owned()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn tls_section_from_file_and_environment() {
+        assert_eq!(Config::default().tls_files(), None);
+        let config = Config::from_toml(
+            r#"
+            listen = "[::]:443"
+            [tls]
+            cert_file = "/etc/zefir/tls/cert.pem"
+            key_file = "/etc/zefir/tls/key.pem"
+            "#,
+        )
+        .unwrap();
+        config.validate().unwrap();
+        assert_eq!(
+            config.tls_files(),
+            Some((
+                Path::new("/etc/zefir/tls/cert.pem"),
+                Path::new("/etc/zefir/tls/key.pem")
+            ))
+        );
+
+        let mut config = Config::default();
+        let env: HashMap<&str, &str> = HashMap::from([
+            ("ZEFIR_LISTEN", "0.0.0.0:8443"),
+            ("ZEFIR_TLS_CERT_FILE", "/run/cert.pem"),
+            ("ZEFIR_TLS_KEY_FILE", "/run/key.pem"),
+        ]);
+        config
+            .apply_env(|k| env.get(k).map(|v| (*v).to_owned()))
+            .unwrap();
+        config.validate().unwrap();
+        assert_eq!(
+            config.tls_files(),
+            Some((Path::new("/run/cert.pem"), Path::new("/run/key.pem")))
+        );
+        // An empty variable unsets a file from the configuration file.
+        config
+            .apply_env(|k| (k == "ZEFIR_TLS_KEY_FILE").then(String::new))
+            .unwrap();
+        assert!(config.validate().is_err(), "a certificate without its key");
+        assert!(
+            config
+                .apply_env(|k| (k == "ZEFIR_TLS_ALLOW_PLAIN_HTTP").then(|| "maybe".to_owned()))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn plain_http_is_refused_on_non_loopback_addresses() {
+        for listen in ["127.0.0.1:8443", "[::1]:8443"] {
+            let config = Config::from_toml(&format!("listen = \"{listen}\"")).unwrap();
+            config.validate().unwrap();
+        }
+        for listen in ["0.0.0.0:8443", "10.0.0.5:8443", "[::]:8443"] {
+            let mut config = Config::from_toml(&format!("listen = \"{listen}\"")).unwrap();
+            let err = config.validate().unwrap_err().to_string();
+            assert!(err.contains("tls.allow_plain_http"), "{err}");
+            config
+                .apply_env(|k| (k == "ZEFIR_TLS_ALLOW_PLAIN_HTTP").then(|| "true".to_owned()))
+                .unwrap();
+            config.validate().unwrap();
+        }
     }
 }
