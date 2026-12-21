@@ -33,10 +33,10 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 - When RAM/CPU stays above a threshold, Zefir stops expendable services first — with **hysteresis and cooldowns** to avoid flapping — and brings them back in priority order once the server is stable.
 
 ### Monitoring & Alerts
-- **Native metrics** for the host and each container (CPU, RAM, disk, network) read from `/proc` and the Docker API.
-- **Active health checks** (HTTP/TCP) and **crash-loop detection**.
+- **Native metrics** for the host (CPU, RAM, disk, network, load from `/proc` and `statvfs`) and each container (Docker stats): the last hour in memory, 1-minute rollups kept 7 days.
+- **Active health checks** (HTTP/TCP) per service with failure/recovery thresholds and optional **auto-restart** with backoff; **crash-loop detection** from Docker events; **disk alerts** with hysteresis.
 - **Heartbeats** between agents and the Control Plane, plus an optional external heartbeat (Healthchecks.io, a Cloudflare Worker, …).
-- **Notifications** via Telegram, Discord, and Slack.
+- **Notifications** via Telegram, Discord, and Slack, with deduplication, cooldowns, rate limits and "resolved" messages; an alert history; a live **Server-Sent Events** stream.
 
 ### Networking, Domains & TLS
 - Domains assigned to services through the **Caddy Admin API**, with automatic Let's Encrypt certificates.
@@ -61,10 +61,10 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | Crate | Role |
 |---|---|
 | `zefir-domain` | Pure domain: entities, validation, policies, ports (traits) |
-| `zefir-adapters` | Docker (bollard), Caddy Admin API, SQLite (sqlx), XChaCha20-Poly1305 secrets, readiness prober; later procfs, notifiers |
+| `zefir-adapters` | Docker (bollard), Caddy Admin API, SQLite (sqlx), XChaCha20-Poly1305 secrets, network prober, host metrics (`/proc`), Telegram/Discord/Slack notifiers |
 | `zefir-proto` | Agent ↔ Control Plane protocol (placeholder until M6) |
-| `zefir-agent` | Per-server agent: blue-green deployer, service lifecycle, crash recovery |
-| `zefir-control` | Control Plane: HTTP API, signed webhooks, tokens, deploy queue (`--with-agent` all-in-one mode) |
+| `zefir-agent` | Per-server agent: blue-green deployer, service lifecycle, crash recovery, monitoring loops (metrics, health, crash loops, heartbeats) |
+| `zefir-control` | Control Plane: HTTP API, signed webhooks, tokens, deploy queue, alert routing and live events (`--with-agent` all-in-one mode) |
 | `zefir-cli` | `zefir` command-line client (placeholder) |
 | `web/` | SvelteKit dashboard, embedded in `zefir-control` (M5) |
 
@@ -75,7 +75,7 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | M0 | Workspace, lints, CI, domain model and ports, SQLite migrations | Done |
 | M1 | Docker and Caddy adapters, service create/start/stop, domains + TLS, network isolation | Done |
 | M2 | Deploy webhook, blue-green deploys, rollback, encrypted secrets, image pruning | Done |
-| M3 | Metrics, health checks, crash-loop detection, notifiers, heartbeats | Planned |
+| M3 | Metrics, health checks, crash-loop detection, notifiers, heartbeats | Done |
 | M4 | Priority Shedding | Planned |
 | M5 | Dashboard and CLI | Planned |
 | M6 | Multi-server: remote agents over gRPC/mTLS, onboarding, placement | Planned |
@@ -115,6 +115,17 @@ The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](doc
 4. Deploy from CI with the signed webhook: see
    [deployments](docs/deployments.md#ci-github-actions).
 
+5. Get alerted: add a Telegram, Discord or Slack channel and send a test
+   notification (see [monitoring](docs/monitoring.md#notification-channels)):
+
+   ```bash
+   curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+     -d '{"name":"ops","config":{"kind":"slack","webhook_url":"https://hooks.slack.com/services/…"}}' \
+     http://127.0.0.1:8443/api/v1/alert-channels
+   curl -X POST -H "Authorization: Bearer $TOKEN" \
+     http://127.0.0.1:8443/api/v1/alert-channels/<id>/test
+   ```
+
 To build and test from source (Rust stable; Docker only for integration tests):
 
 ```bash
@@ -131,9 +142,10 @@ See [`docs/development.md`](docs/development.md) for details.
 
 - [Architecture](docs/architecture.md) — crates, ports, dependency rule, ownership
 - [Deployments](docs/deployments.md) — blue-green pipeline, rollback, migrations, pruning, GitHub Actions
-- [HTTP API](docs/api.md) — endpoints, authentication, webhook
+- [Monitoring & alerts](docs/monitoring.md) — metrics, health checks, crash loops, heartbeats, Telegram/Discord/Slack, alert catalog
+- [HTTP API](docs/api.md) — endpoints, authentication, webhook, live events
 - [Configuration](docs/configuration.md) — file, environment variables, commands
-- [Security](docs/security.md) — secrets, webhook signatures, tokens, Admin API exposure
+- [Security](docs/security.md) — secrets, webhook signatures, tokens, notification credentials, Admin API exposure
 - [Networking, domains & TLS](docs/networking.md) — isolation model and Caddy integration
 - [Development](docs/development.md) — setup, commands, test conventions
 - [Plans & roadmap](docs/plans/)
