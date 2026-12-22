@@ -24,7 +24,18 @@ mode must already be at `/usr/local/bin/zefir-control` (all-in-one) or
 
 - **From a release**: `install.sh` (served by every Control Plane at
   `GET /install.sh`, see [multi-server](multi-server.md#install-script))
-  downloads and verifies `zefir-agent`.
+  downloads and verifies the binaries. When its standard input is a
+  terminal it installs `zefir`, `zefir-control` and `zefir-agent` (each
+  checked against the release's `SHA256SUMS`) and hands over to
+  `zefir install`, passing `--cp`, `--ca-sha256`, `--name`, `--tags` and
+  `--force` along (with `--cp`, as `--mode agent`) and the token through
+  `ZEFIR_ENROLL_TOKEN`. Piped (`curl … | sh`) it runs its own
+  non-interactive agent installation; `ZEFIR_INTERACTIVE=0` forces that,
+  `ZEFIR_INTERACTIVE=1` forces the hand-over.
+
+  ```bash
+  curl -fsSLO https://cp.example.com/install.sh && sudo sh install.sh
+  ```
 - **From source**: `cargo build --release -p zefir-cli -p zefir-control -p zefir-agent`,
   then copy `zefir-control` and `zefir-agent` to `/usr/local/bin`.
 

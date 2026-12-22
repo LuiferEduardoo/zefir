@@ -285,7 +285,7 @@ root on a new node, so:
   URL's TLS certificate (the web PKI), not the pinned fleet CA. Read it first
   (`curl -fsSL …/install.sh | less`) if in doubt.
 - It downloads only over `https://` (`curl --proto =https`, redirects
-  included; `http://` mirrors are refused) and verifies the binary's SHA-256
+  included; `http://` mirrors are refused) and verifies every binary's SHA-256
   against the release's `SHA256SUMS` before installing anything: a missing or
   mismatching checksum aborts with nothing changed. Files are replaced
   atomically.

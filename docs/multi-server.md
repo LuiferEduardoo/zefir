@@ -452,6 +452,14 @@ It:
    restarts the service when the binary or the unit changed or the node was
    just enrolled, and starts it otherwise.
 
+With a terminal on standard input (`sh install.sh`, not piped), the script
+instead downloads and verifies `zefir`, `zefir-control` and `zefir-agent`,
+installs the three binaries and hands over to the interactive installer
+`zefir install` with the same options and the token in
+`ZEFIR_ENROLL_TOKEN` ([installation](installation.md)); steps 3 to 7 are
+then the installer's. `ZEFIR_INTERACTIVE=0` keeps the non-interactive path,
+`1` forces the hand-over.
+
 Re-running it is safe: it upgrades the binary and the unit, keeps
 `agent.toml` and the node's identity. Without `--cp` it installs the binary and
 the unit and stops there (nothing is enrolled or started). `--dry-run`
@@ -463,6 +471,7 @@ downloads and verifies the release, then prints what it would change.
 | `ZEFIR_VERSION` | The release to install (`--version`); default: the Control Plane's own version. |
 | `ZEFIR_RELEASE_URL` | Base URL of the releases (`https://`, or `file://` for a local copy), for a mirror. Default: `https://github.com/LuiferEduardoo/zefir/releases/download`. Plain `http://` is refused. |
 | `ZEFIR_TARGET` | The release target instead of the detected one (for example `aarch64-unknown-linux-musl`). |
+| `ZEFIR_INTERACTIVE` | `auto` (default): hand over to `zefir install` when stdin is a terminal (never in a dry run or a staged install); `0`: never; `1`: always. |
 | `DESTDIR` | Stages every file under this directory and prints the system commands (user, ownership, enrollment, `systemctl`) instead of running them (tests, packaging). |
 
 A release `<version>` publishes, under `<base>/v<version>/`:
@@ -472,6 +481,8 @@ zefir-agent-<version>-x86_64-unknown-linux-gnu
 zefir-agent-<version>-x86_64-unknown-linux-musl
 zefir-agent-<version>-aarch64-unknown-linux-gnu
 zefir-agent-<version>-aarch64-unknown-linux-musl
+zefir-<version>-<target>           # the CLI, for the interactive hand-over
+zefir-control-<version>-<target>   # the Control Plane, idem
 SHA256SUMS            # `sha256sum` output for every file above
 ```
 

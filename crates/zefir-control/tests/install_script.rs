@@ -21,6 +21,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const TARGET: &str = "x86_64-unknown-linux-gnu";
 const BINARY: &[u8] = b"#!/bin/sh\necho fake zefir-agent\n";
 const TOKEN: &str = "zfe_do_not_print_me";
+const CLI_BINARY: &[u8] = b"#!/bin/sh\necho \"zefir $* token=${ZEFIR_ENROLL_TOKEN:-unset}\"\n";
 
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -77,6 +78,19 @@ impl Fixture {
         self.root().join(path.trim_start_matches('/'))
     }
 
+    /// Adds the `zefir` and `zefir-control` binaries the interactive
+    /// hand-over installs: a fake `zefir` that prints its arguments and
+    /// whether it got the token.
+    fn with_interactive_assets(&self) {
+        let mut sums = fs::read_to_string(self.release().join("SHA256SUMS")).unwrap();
+        for (name, binary) in [("zefir", CLI_BINARY), ("zefir-control", BINARY)] {
+            let asset = format!("{name}-{VERSION}-{TARGET}");
+            fs::write(self.release().join(&asset), binary).unwrap();
+            let _ = writeln!(sums, "{}  {asset}", sha256_hex(binary));
+        }
+        self.write_sums(&sums);
+    }
+
     fn write_sums(&self, sums: &str) {
         fs::write(self.release().join("SHA256SUMS"), sums).unwrap();
     }
@@ -93,6 +107,7 @@ impl Fixture {
             .args(args)
             .env_remove("ZEFIR_VERSION")
             .env_remove("ZEFIR_TARGET")
+            .env_remove("ZEFIR_INTERACTIVE")
             .env("DESTDIR", self.root())
             .env(
                 "ZEFIR_RELEASE_URL",
@@ -348,6 +363,98 @@ fn invalid_input_is_refused_before_anything_changes() {
         assert!(log.contains(error), "{args:?}: expected {error:?} in {log}");
         assert_eq!(fs::read_dir(f.root()).unwrap().count(), 0, "{log}");
     }
+}
+
+#[test]
+fn a_terminal_hands_over_to_the_interactive_installer() {
+    let f = Fixture::new();
+    f.with_interactive_assets();
+    let output = f
+        .command(&ENROLL)
+        .env("ZEFIR_INTERACTIVE", "1")
+        .output()
+        .unwrap();
+    let log = stderr(&output);
+    assert!(output.status.success(), "{log}");
+    for binary in ["zefir-agent", "zefir", "zefir-control"] {
+        let path = f.staged(&format!("/usr/local/bin/{binary}"));
+        assert_eq!(mode(&path), 0o755, "{binary}: {log}");
+    }
+    // The staged `zefir` ran with the flags; the token went through the
+    // environment only.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout.trim(),
+        format!(
+            "zefir install --mode agent --cp https://cp.example:8444 --ca-sha256 ab12 --name edge-1 token={TOKEN}"
+        )
+    );
+    assert!(!log.contains(TOKEN), "{log}");
+    assert!(log.contains("starting the interactive installer"), "{log}");
+    // Nothing else was installed: `zefir install` does the rest.
+    assert!(!f.staged("/etc/systemd/system/zefir-agent.service").exists());
+    assert!(!f.staged("/etc/zefir").exists());
+
+    // Without a token or flags it still hands over (the installer asks).
+    let f = Fixture::new();
+    f.with_interactive_assets();
+    let output = f
+        .command(&[])
+        .env("ZEFIR_INTERACTIVE", "1")
+        .env("ZEFIR_ENROLL_TOKEN", "")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "zefir install token=unset"
+    );
+
+    // A dry run only says what it would run.
+    let f = Fixture::new();
+    f.with_interactive_assets();
+    let output = f
+        .command(&["--dry-run"])
+        .env("ZEFIR_INTERACTIVE", "1")
+        .output()
+        .unwrap();
+    let log = stderr(&output);
+    assert!(output.status.success(), "{log}");
+    assert!(
+        log.contains("would run: /usr/local/bin/zefir install"),
+        "{log}"
+    );
+    assert_eq!(fs::read_dir(f.root()).unwrap().count(), 0, "{log}");
+}
+
+#[test]
+fn the_hand_over_verifies_every_binary_first() {
+    // The release has no `zefir`: nothing is installed.
+    let f = Fixture::new();
+    let output = f
+        .command(&ENROLL)
+        .env("ZEFIR_INTERACTIVE", "1")
+        .output()
+        .unwrap();
+    let log = stderr(&output);
+    assert!(!output.status.success(), "{log}");
+    assert!(log.contains("cannot download"), "{log}");
+    assert_eq!(fs::read_dir(f.root()).unwrap().count(), 0, "{log}");
+
+    // Piped (no terminal), the non-interactive path runs as before.
+    let f = Fixture::new();
+    f.with_interactive_assets();
+    let output = f.run(&ENROLL);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!f.staged("/usr/local/bin/zefir").exists());
+    assert!(f.staged("/etc/systemd/system/zefir-agent.service").exists());
+
+    let output = Fixture::new()
+        .command(&[])
+        .env("ZEFIR_INTERACTIVE", "maybe")
+        .output()
+        .unwrap();
+    assert!(stderr(&output).contains("ZEFIR_INTERACTIVE must be auto, 0 or 1"));
 }
 
 #[test]

@@ -16,6 +16,11 @@
 #   <base>/v<version>/zefir-agent-<version>-<arch>-unknown-linux-<gnu|musl>
 #   <base>/v<version>/SHA256SUMS
 #
+# When its standard input is a terminal it also installs `zefir` and
+# `zefir-control` (same release, same verification) and hands over to the
+# interactive installer, `zefir install` (see docs/installation.md); piped
+# (`curl ... | sh`) or with ZEFIR_INTERACTIVE=0 it runs non-interactively.
+#
 # POSIX sh only (checked with `shellcheck -s sh` in CI and run under dash in
 # the tests).
 
@@ -28,6 +33,8 @@ DEFAULT_VERSION="0.1.0"
 DEFAULT_RELEASE_URL="https://github.com/LuiferEduardoo/zefir/releases/download"
 
 BIN_PATH=/usr/local/bin/zefir-agent
+CLI_PATH=/usr/local/bin/zefir
+CONTROL_PATH=/usr/local/bin/zefir-control
 CONFIG_DIR=/etc/zefir
 CONFIG_PATH=/etc/zefir/agent.toml
 DATA_DIR=/var/lib/zefir
@@ -60,6 +67,10 @@ Installation:
 Without --cp the binary and the unit are installed but nothing is enrolled
 or started.
 
+With a terminal on stdin, the script installs zefir, zefir-control and
+zefir-agent (each verified) and hands over to the interactive installer,
+"zefir install", passing these options along (see docs/installation.md).
+
 Environment:
   ZEFIR_ENROLL_TOKEN  The enrollment token.
   ZEFIR_VERSION       Same as --version.
@@ -67,6 +78,9 @@ Environment:
                       mirror. Default: $DEFAULT_RELEASE_URL.
   ZEFIR_TARGET        Release target instead of the detected one, for
                       example aarch64-unknown-linux-musl.
+  ZEFIR_INTERACTIVE   auto (default): hand over to the interactive installer
+                      (zefir install) when stdin is a terminal; 0: never;
+                      1: always.
   DESTDIR             Stage every file under this directory and print the
                       system commands (user, ownership, enrollment, systemctl)
                       instead of running them.
@@ -97,6 +111,7 @@ version="${ZEFIR_VERSION:-$DEFAULT_VERSION}"
 token="${ZEFIR_ENROLL_TOKEN:-}"
 release_url="${ZEFIR_RELEASE_URL:-$DEFAULT_RELEASE_URL}"
 destdir="${DESTDIR:-}"
+interactive_mode="${ZEFIR_INTERACTIVE:-auto}"
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -166,8 +181,28 @@ case "$ca_sha256" in
 *[!0-9A-Fa-f:]*) die "--ca-sha256 must be a hexadecimal fingerprint" ;;
 esac
 
-# Enrollment needs the token and the fingerprint: fail before changing anything.
-if [ -n "$cp_url" ] && { [ "$force" -eq 1 ] || [ ! -e "$(path "$DATA_DIR/tls/node.pem")" ]; }; then
+# --- Interactive installer ----------------------------------------------------
+#
+# With a terminal on stdin the script only downloads and verifies the
+# binaries, then hands over to `zefir install` (below, after the download).
+# Piped (`curl ... | sh`), staged (DESTDIR) or as a dry run, it runs the
+# non-interactive path, unless ZEFIR_INTERACTIVE=1.
+
+case "$interactive_mode" in
+0) interactive=0 ;;
+1) interactive=1 ;;
+auto)
+	interactive=0
+	if [ -t 0 ] && [ "$dry_run" -eq 0 ] && [ "$staged" -eq 0 ]; then
+		interactive=1
+	fi
+	;;
+*) die "ZEFIR_INTERACTIVE must be auto, 0 or 1" ;;
+esac
+
+# Enrollment needs the token and the fingerprint: fail before changing anything
+# (the interactive installer asks for them).
+if [ "$interactive" -eq 0 ] && [ -n "$cp_url" ] && { [ "$force" -eq 1 ] || [ ! -e "$(path "$DATA_DIR/tls/node.pem")" ]; }; then
 	[ -n "$token" ] || die "the enrollment token is missing: set ZEFIR_ENROLL_TOKEN"
 	[ -n "$ca_sha256" ] || die "--ca-sha256 is missing"
 fi
@@ -179,13 +214,6 @@ if [ "$dry_run" -eq 0 ] && [ "$staged" -eq 0 ]; then
 	command -v useradd >/dev/null 2>&1 || id "$SERVICE_USER" >/dev/null 2>&1 ||
 		die "useradd is required to create the $SERVICE_USER user"
 fi
-
-# --- Interactive installer (hook) --------------------------------------------
-#
-# When stdin is a terminal, this is where the script will hand over to
-# `zefir install` (the interactive installer, plan 0002 unit 26) once the
-# binary is verified. Until then, and whenever stdin is not a terminal (as in
-# `curl ... | sh`), the non-interactive path below runs.
 
 # --- Download and verify -----------------------------------------------------
 
@@ -252,20 +280,31 @@ asset="zefir-agent-$version-$target"
 release_url=${release_url%/}
 base="$release_url/v$version"
 
-say "downloading $asset from $base"
 fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || die "cannot download $base/SHA256SUMS"
-fetch "$base/$asset" "$tmp/zefir-agent" || die "cannot download $base/$asset"
 
-expected=$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1; exit }' "$tmp/SHA256SUMS" |
-	tr 'A-F' 'a-f')
-case "$expected" in
-'' | *[!0-9a-f]*) die "SHA256SUMS has no valid checksum for $asset" ;;
-esac
-[ "${#expected}" -eq 64 ] || die "SHA256SUMS has no valid checksum for $asset"
-actual=$(sha256_of "$tmp/zefir-agent")
-[ "$actual" = "$expected" ] ||
-	die "checksum mismatch for $asset: expected $expected, got $actual (nothing was installed)"
-say "verified $asset (sha256 $actual)"
+# download NAME FILE: downloads the release asset NAME-<version>-<target> to
+# FILE and verifies it against SHA256SUMS.
+download() {
+	asset="$1-$version-$target"
+	say "downloading $asset from $base"
+	fetch "$base/$asset" "$2" || die "cannot download $base/$asset"
+	expected=$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1; exit }' "$tmp/SHA256SUMS" |
+		tr 'A-F' 'a-f')
+	case "$expected" in
+	'' | *[!0-9a-f]*) die "SHA256SUMS has no valid checksum for $asset" ;;
+	esac
+	[ "${#expected}" -eq 64 ] || die "SHA256SUMS has no valid checksum for $asset"
+	actual=$(sha256_of "$2")
+	[ "$actual" = "$expected" ] ||
+		die "checksum mismatch for $asset: expected $expected, got $actual (nothing was installed)"
+	say "verified $asset (sha256 $actual)"
+}
+
+download zefir-agent "$tmp/zefir-agent"
+if [ "$interactive" -eq 1 ]; then
+	download zefir "$tmp/zefir"
+	download zefir-control "$tmp/zefir-control"
+fi
 
 # --- Install -----------------------------------------------------------------
 
@@ -301,6 +340,42 @@ make_dir() {
 	mkdir -p "$(path "$1")"
 	chmod "$2" "$(path "$1")"
 }
+
+# Hand over to `zefir install`: it checks the host, asks for what is missing
+# and installs the services (the token goes through the environment).
+if [ "$interactive" -eq 1 ]; then
+	install_file "$tmp/zefir-agent" "$BIN_PATH" 0755
+	install_file "$tmp/zefir-control" "$CONTROL_PATH" 0755
+	install_file "$tmp/zefir" "$CLI_PATH" 0755
+	set -- install
+	if [ -n "$cp_url" ]; then
+		set -- "$@" --mode agent --cp "$cp_url"
+	fi
+	if [ -n "$ca_sha256" ]; then
+		set -- "$@" --ca-sha256 "$ca_sha256"
+	fi
+	if [ -n "$node_name" ]; then
+		set -- "$@" --name "$node_name"
+	fi
+	if [ -n "$tags" ]; then
+		set -- "$@" --tags "$tags"
+	fi
+	if [ "$force" -eq 1 ]; then
+		set -- "$@" --force
+	fi
+	if [ "$dry_run" -eq 1 ]; then
+		say "would run: $CLI_PATH $*"
+		exit 0
+	fi
+	if [ -n "$token" ]; then
+		ZEFIR_ENROLL_TOKEN=$token
+		export ZEFIR_ENROLL_TOKEN
+	fi
+	say "starting the interactive installer"
+	rm -rf "$tmp"
+	trap - EXIT
+	exec "$(path "$CLI_PATH")" "$@"
+fi
 
 if [ "$dry_run" -eq 0 ] && [ "$staged" -eq 0 ] && id "$SERVICE_USER" >/dev/null 2>&1; then
 	say "user $SERVICE_USER exists"
