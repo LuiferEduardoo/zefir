@@ -1,11 +1,16 @@
 //! Day-to-day service operations on this node: start, stop, restart, remove, status,
 //! logs and route synchronization.
 //!
+//! Every route write of a service goes through one lock and counts as a new
+//! "route epoch" of the service (so does the start of a deployment), so the
+//! [`RouteKeeper`](crate::routes::RouteKeeper) can tell that a route changed
+//! under it and never overwrites a newer write with a stale repair.
+//!
 //! Containers are created by deployments ([`crate::Deployer`]): every deployment
 //! starts a new, distinctly named container, so the agent records which one is live
 //! in its [`InstanceRepository`]. These use cases act on that live container.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,6 +19,7 @@ use zefir_domain::ports::{
     BoxStream, ContainerInfo, ContainerRuntime, InstanceRepository, Labels, LogLine, LogOptions,
     NetworkSpec, ProxyGateway, ProxyRoute, RouteId, RouteTarget, RuntimeError, Upstream,
 };
+use zefir_domain::routing::{ExpectedRoute, RouteRepair};
 use zefir_domain::{Exposure, ServiceId, ServiceInstance, ValidationError};
 
 use crate::{AgentError, ServiceDefinition};
@@ -26,6 +32,50 @@ pub struct ServiceManager {
     instances: Arc<dyn InstanceRepository>,
     naming: ResourceNaming,
     deploying: Arc<Mutex<HashSet<ServiceId>>>,
+    routes: Arc<RouteLedger>,
+}
+
+/// Serializes the route writes of a node and counts them per service.
+#[derive(Debug, Default)]
+struct RouteLedger {
+    /// Held while a route is written.
+    writes: tokio::sync::Mutex<()>,
+    /// The route epoch of each service: bumped by every route write and by the
+    /// start of every deployment.
+    epochs: Mutex<HashMap<ServiceId, u64>>,
+}
+
+impl RouteLedger {
+    fn bump(&self, service: ServiceId) {
+        *self
+            .epochs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(service)
+            .or_default() += 1;
+    }
+
+    fn epoch(&self, service: ServiceId) -> u64 {
+        self.epochs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&service)
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+/// The route epochs of every service at one moment (see
+/// [`ServiceManager::route_epochs`]).
+#[derive(Debug, Clone, Default)]
+pub struct RouteEpochs(HashMap<ServiceId, u64>);
+
+impl RouteEpochs {
+    /// The epoch of `service` (`0` before its first route write).
+    #[must_use]
+    pub fn get(&self, service: ServiceId) -> u64 {
+        self.0.get(&service).copied().unwrap_or_default()
+    }
 }
 
 /// Marks a service as being deployed until dropped (see
@@ -68,6 +118,7 @@ impl ServiceManager {
             instances,
             naming,
             deploying: Arc::default(),
+            routes: Arc::default(),
         }
     }
 
@@ -86,10 +137,61 @@ impl ServiceManager {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(service);
+        // A route repair computed before the deployment started is stale.
+        self.routes.bump(service);
         DeployGuard {
             deploying: Arc::clone(&self.deploying),
             service,
         }
+    }
+
+    /// Takes the node's route write lock and starts a new route epoch of
+    /// `service`. Hold the guard while writing the service's route.
+    pub(crate) async fn route_write(&self, service: ServiceId) -> tokio::sync::MutexGuard<'_, ()> {
+        let guard = self.routes.writes.lock().await;
+        self.routes.bump(service);
+        guard
+    }
+
+    /// The route epoch of every service now. A route repair planned after this
+    /// snapshot is applied only if the service's epoch did not move since (see
+    /// [`Self::repair_route`]).
+    #[must_use]
+    pub fn route_epochs(&self) -> RouteEpochs {
+        RouteEpochs(
+            self.routes
+                .epochs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        )
+    }
+
+    /// Applies `repair` to the route of `service`, unless the service is being
+    /// deployed or its route was written since `seen` (its epoch when the repair
+    /// was planned). Returns `false` when it was skipped: the next check plans
+    /// again from fresh state.
+    ///
+    /// # Errors
+    ///
+    /// The proxy's error.
+    pub async fn repair_route(
+        &self,
+        service: ServiceId,
+        seen: &RouteEpochs,
+        repair: &RouteRepair,
+    ) -> Result<bool, AgentError> {
+        let _write = self.routes.writes.lock().await;
+        if self.is_deploying(service) || self.routes.epoch(service) != seen.get(service) {
+            return Ok(false);
+        }
+        match repair {
+            RouteRepair::Create(route) | RouteRepair::Replace(route) => {
+                self.proxy.upsert_route(route).await?;
+            }
+            RouteRepair::Remove(id) => self.proxy.remove_route(id).await?,
+        }
+        Ok(true)
     }
 
     /// The naming scheme in use.
@@ -193,7 +295,11 @@ impl ServiceManager {
     ///
     /// Returns the failing port's error.
     pub async fn remove_service(&self, def: &ServiceDefinition) -> Result<(), AgentError> {
-        self.proxy.remove_route(&self.route_id(def)?).await?;
+        let route = self.route_id(def)?;
+        {
+            let _write = self.route_write(def.service.id).await;
+            self.proxy.remove_route(&route).await?;
+        }
         for container in self.service_containers(def).await? {
             self.runtime
                 .stop_container(&container.name, def.service.stop_grace)
@@ -248,6 +354,22 @@ impl ServiceManager {
         let live = self.instance(def).await?;
         self.publish_route(def, live.as_ref(), def.should_run())
             .await
+    }
+
+    /// The route the service should have now, as [`Self::sync_route`] would
+    /// write it: to the live container when it should run, the `503`
+    /// maintenance response when it is stopped, shed or not deployed yet, and
+    /// none for internal services or services without domains.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AgentError::Repository`] if the live instance cannot be read.
+    pub async fn desired_route(
+        &self,
+        def: &ServiceDefinition,
+    ) -> Result<ExpectedRoute, AgentError> {
+        let live = self.instance(def).await?;
+        self.expected_route(def, live.as_ref(), def.should_run())
     }
 
     /// Every container (any role, any state) labeled with this service's id.
@@ -307,15 +429,16 @@ impl ServiceManager {
         })
     }
 
-    async fn publish_route(
+    /// The route of a service whose live instance is `live`, proxying to it
+    /// when `running`.
+    fn expected_route(
         &self,
         def: &ServiceDefinition,
         live: Option<&ServiceInstance>,
         running: bool,
-    ) -> Result<(), AgentError> {
+    ) -> Result<ExpectedRoute, AgentError> {
         let Some(port) = Self::routing(def) else {
-            self.proxy.remove_route(&self.route_id(def)?).await?;
-            return Ok(());
+            return Ok(ExpectedRoute::Absent(self.route_id(def)?));
         };
         let target = match live {
             Some(live) if running => {
@@ -323,9 +446,21 @@ impl ServiceManager {
             }
             _ => RouteTarget::Maintenance,
         };
-        self.proxy
-            .upsert_route(&self.route_to(def, target)?)
-            .await?;
+        Ok(ExpectedRoute::Present(self.route_to(def, target)?))
+    }
+
+    async fn publish_route(
+        &self,
+        def: &ServiceDefinition,
+        live: Option<&ServiceInstance>,
+        running: bool,
+    ) -> Result<(), AgentError> {
+        let expected = self.expected_route(def, live, running)?;
+        let _write = self.route_write(def.service.id).await;
+        match expected {
+            ExpectedRoute::Absent(id) => self.proxy.remove_route(&id).await?,
+            ExpectedRoute::Present(route) => self.proxy.upsert_route(&route).await?,
+        }
         Ok(())
     }
 }

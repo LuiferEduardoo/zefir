@@ -14,6 +14,9 @@
 //!   optional migrations, automatic rollback, crash recovery and image pruning.
 //! - [`monitor::Monitor`]: metrics, health checks, crash-loop detection and
 //!   heartbeats, reported to the Control Plane through [`monitor::ControlLink`].
+//! - [`routes::RouteKeeper`]: converges Caddy to the routes of this node's
+//!   services at start and every 15 s, so a Caddy that lost its configuration
+//!   gets them back without a redeploy.
 //! - [`Shedder`]: Priority Shedding, stopping low-tier services under sustained
 //!   memory or CPU pressure and restoring them once the node is calm.
 //! - [`node`]: a node's configuration ([`node::NodeConfig`]), its wiring to the
@@ -35,6 +38,7 @@ mod error;
 pub mod monitor;
 pub mod node;
 pub mod remote;
+pub mod routes;
 pub mod services;
 pub mod shedding;
 mod spec;

@@ -243,6 +243,28 @@ impl CaddyHarness {
         config.server.admin_listen = Some("0.0.0.0:2019".to_owned());
         config
     }
+
+    /// Replaces Caddy's whole configuration with an empty one that only keeps
+    /// the admin listener, like a Caddy restarted without its saved
+    /// configuration.
+    ///
+    /// # Panics
+    ///
+    /// When the Admin API refuses or cannot be reached.
+    pub async fn reset_config(&self) {
+        let response = reqwest::Client::new()
+            .post(format!("{}/load", self.admin_url))
+            .header("Content-Type", "application/json")
+            .body(r#"{"admin":{"listen":"0.0.0.0:2019"}}"#)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            response.status().is_success(),
+            "cannot reset Caddy: {}",
+            response.text().await.unwrap_or_default()
+        );
+    }
 }
 
 impl TestScope {

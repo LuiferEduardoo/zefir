@@ -11,7 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use zefir_adapters::caddy::CaddyGateway;
+use tokio_util::sync::CancellationToken;
+use zefir_adapters::caddy::{CaddyGateway, HostRoute, RouteChange};
 use zefir_adapters::crypto::{MasterKey, XChaChaCipher};
 use zefir_adapters::probe::NetworkProber;
 use zefir_adapters::sqlite::{
@@ -21,6 +22,8 @@ use zefir_adapters::sqlite::{
 use zefir_adapters::test_support::{
     CADDY, CaddyHarness, TestScope, WHOAMI, https_client, wait_for_https,
 };
+use zefir_agent::routes::RouteKeeper;
+use zefir_agent::testing::FakeWorkloads;
 use zefir_agent::{
     DeployOptions, DeployPorts, DeployRequest, Deployer, PullPolicy, ServiceDefinition,
     ServiceManager,
@@ -29,10 +32,11 @@ use zefir_domain::ports::{
     Clock, ContainerRuntime, ContainerState, DeploymentRepository, Labels, NetworkSpec,
     ProjectRepository, ProxyGateway, ReleaseRepository, ServiceRepository,
 };
+use zefir_domain::routing::ExpectedRoute;
 use zefir_domain::{
-    DeployTrigger, Deployment, DeploymentId, DeploymentStatus, DomainId, EnvKey, Exposure,
-    Hostname, ImageRef, ProbeSpec, Project, ProjectId, ProjectName, Release, ReleaseId, Service,
-    ServiceDomain, ServiceId, ServiceName, Timestamp,
+    DeployTrigger, Deployment, DeploymentId, DeploymentStatus, DesiredState, DomainId, EnvKey,
+    Exposure, Hostname, ImageRef, ProbeSpec, Project, ProjectId, ProjectName, Release, ReleaseId,
+    Service, ServiceDomain, ServiceId, ServiceName, Timestamp,
 };
 
 const HOST: &str = "shop.zefir.test";
@@ -432,6 +436,91 @@ async fn services_are_isolated_routed_and_controllable() {
                 ContainerState::Running
             );
             s.manager.remove_service(&db).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn the_route_keeper_restores_routes_after_caddy_loses_its_configuration() {
+    TestScope::new()
+        .run(async |scope| {
+            let v1 = scope.tag_image(WHOAMI, "app", "v1").await;
+            let v2 = scope.tag_image(WHOAMI, "app", "v2").await;
+            let s = stack(scope, Duration::from_secs(30)).await;
+            let mut api = s.service("api", &v1, true).await;
+            for image in [&v1, &v2] {
+                let done = s.deploy(&api, image).await;
+                assert_eq!(done.status, DeploymentStatus::Succeeded, "{:?}", done.error);
+            }
+            wait_for_https(s.caddy.https_port, HOST, |st, b| {
+                st == 200 && b.contains("Name: api")
+            })
+            .await;
+
+            let workloads = Arc::new(FakeWorkloads::default());
+            *workloads.0.lock().unwrap() = vec![api.clone()];
+            let keeper = Arc::new(RouteKeeper::new(s.manager.clone(), workloads.clone()));
+
+            // Routes written by the agent read back unchanged: nothing to do.
+            let check = keeper.check().await.unwrap();
+            assert!(check.repaired.is_empty(), "{check:?}");
+
+            let shutdown = CancellationToken::new();
+            let task =
+                tokio::spawn(Arc::clone(&keeper).run(Duration::from_millis(500), shutdown.clone()));
+
+            // Caddy loses its configuration: the route to the live colour is
+            // back within a few ticks, without a redeploy.
+            s.caddy.reset_config().await;
+            wait_for_https(s.caddy.https_port, HOST, |st, b| {
+                st == 200 && b.contains("Name: api")
+            })
+            .await;
+            // To the v2 container (the live colour), exactly as the agent writes it.
+            let routes = s.gateway.list_routes().await.unwrap();
+            assert_eq!(routes.len(), 1, "{routes:?}");
+            assert_eq!(
+                s.manager.desired_route(&api).await.unwrap(),
+                ExpectedRoute::Present(routes[0].route.clone().unwrap())
+            );
+
+            // A stopped service comes back in maintenance, not proxying.
+            api.service.desired_state = DesiredState::Stopped;
+            s.manager.stop_service(&api).await.unwrap();
+            *workloads.0.lock().unwrap() = vec![api.clone()];
+            s.caddy.reset_config().await;
+            wait_for_https(s.caddy.https_port, HOST, |st, _| st == 503).await;
+
+            // A route of someone else's, outside the service prefix.
+            let foreign = HostRoute {
+                id: "zefir-test-foreign".to_owned(),
+                hosts: vec![Hostname::new("other.zefir.test").unwrap()],
+                dial: "127.0.0.1:9".to_owned(),
+                response_headers: Vec::new(),
+            };
+            s.gateway.upsert_host_route(&foreign).await.unwrap();
+
+            // A shed service (running container) is switched to maintenance.
+            api.service.desired_state = DesiredState::Running;
+            s.manager.start_service(&api).await.unwrap();
+            wait_for_https(s.caddy.https_port, HOST, |st, b| {
+                st == 200 && b.contains("Name: api")
+            })
+            .await;
+            api.service.shed = true;
+            *workloads.0.lock().unwrap() = vec![api.clone()];
+            wait_for_https(s.caddy.https_port, HOST, |st, _| st == 503).await;
+
+            // The foreign route was never touched.
+            assert_eq!(
+                s.gateway.upsert_host_route(&foreign).await.unwrap(),
+                RouteChange::Unchanged
+            );
+
+            shutdown.cancel();
+            task.await.unwrap();
+            s.manager.remove_service(&api).await.unwrap();
         })
         .await;
 }

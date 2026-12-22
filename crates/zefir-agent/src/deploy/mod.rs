@@ -749,6 +749,7 @@ impl Run<'_> {
         let proxy = manager.proxy();
         let route_id = manager.route_id(&self.def)?;
         self.route_touched = true;
+        let write = manager.route_write(self.def.service.id).await;
         if let Some(port) = ServiceManager::routing(&self.def) {
             let upstreams = vec![Upstream::new(name, port)];
             let switched = if self.previous.is_some() {
@@ -769,6 +770,7 @@ impl Run<'_> {
         } else {
             proxy.remove_route(&route_id).await?;
         }
+        drop(write);
 
         let now = self.deployer.clock.now();
         self.instance_updated = true;

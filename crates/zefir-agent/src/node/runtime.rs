@@ -25,6 +25,7 @@ use zefir_domain::ports::{
 
 use super::{NodeConfig, NodeConfigError, NodeOps};
 use crate::monitor::{ControlLink, Monitor, MonitorPorts, WorkloadSource};
+use crate::routes::{ROUTE_CHECK_INTERVAL, RouteKeeper};
 use crate::shedding::ShedderPorts;
 use crate::{AgentError, DeployPorts, Deployer, ServiceManager, Shedder};
 
@@ -86,6 +87,7 @@ pub struct NodeRuntime {
     ops: NodeOps,
     monitor: Arc<Monitor>,
     shedder: Arc<Shedder>,
+    routes: Arc<RouteKeeper>,
 }
 
 impl NodeRuntime {
@@ -163,6 +165,11 @@ impl NodeRuntime {
             .await
             .map_err(NodeError::Shedding)?,
         );
+        // Shed services keep their maintenance route.
+        let routes = Arc::new(RouteKeeper::new(
+            manager.clone(),
+            shedder.workloads(links.workloads.clone()),
+        ));
         let monitor = Arc::new(Monitor::new(
             manager.clone(),
             MonitorPorts {
@@ -187,6 +194,7 @@ impl NodeRuntime {
             ops,
             monitor,
             shedder,
+            routes,
         })
     }
 
@@ -208,9 +216,17 @@ impl NodeRuntime {
         &self.shedder
     }
 
-    /// Starts the monitoring loops and the shedder on `tasks` until `shutdown`.
+    /// The node's route keeper.
+    #[must_use]
+    pub fn routes(&self) -> &Arc<RouteKeeper> {
+        &self.routes
+    }
+
+    /// Starts the monitoring loops, the shedder and the route keeper on `tasks`
+    /// until `shutdown`.
     pub fn spawn(&self, tasks: &mut JoinSet<()>, shutdown: &CancellationToken) {
         self.monitor.spawn(tasks, shutdown);
+        tasks.spawn(Arc::clone(&self.routes).run(ROUTE_CHECK_INTERVAL, shutdown.clone()));
         tasks.spawn(Arc::clone(&self.shedder).run(self.monitor.samples(), shutdown.clone()));
         info!(
             enabled = self.shedder.status().policy.enabled,

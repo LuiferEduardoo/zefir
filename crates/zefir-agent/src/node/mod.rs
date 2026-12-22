@@ -5,7 +5,8 @@
 //!   `zefir.toml` and reused by a standalone agent.
 //! - [`NodeRuntime`]: wires the agent of a node to Docker, Caddy, `/proc`, the
 //!   prober and the agent database ([`NodeRuntime::build`]) and starts its
-//!   background loops ([`NodeRuntime::spawn`]).
+//!   background loops ([`NodeRuntime::spawn`]): monitor, shedder and route
+//!   keeper.
 //! - [`NodeOps`]: every command and query of a node, coordinated with Priority
 //!   Shedding. The Control Plane's in-process agent and the remote command
 //!   executor are thin wrappers over it, so both paths behave alike.

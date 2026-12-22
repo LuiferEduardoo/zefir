@@ -80,7 +80,8 @@ a mandatory label filter. Zefir never touches resources it did not create.
 
 Zefir drives Caddy exclusively through its [Admin API](https://caddyserver.com/docs/api)
 and treats Caddy's config as a **cache of the agent's desired state**: every call is
-idempotent, and `ProxyGateway::reconcile` can rebuild all routes from scratch.
+idempotent, `ProxyGateway::reconcile` can rebuild all routes from scratch, and the
+agent's [route keeper](#route-keeper) puts back routes that Caddy lost.
 
 ### Managed configuration
 
@@ -125,11 +126,45 @@ response: `static_response` with status `503`, `Retry-After: 30`.
 | Upsert route | `GET /id/<id>`; `PATCH /id/<id>` if it exists, else `PUT …/routes/0` (wildcard hosts: `POST …/routes`, appended) |
 | Remove route | `DELETE /id/<id>` (missing route = success) |
 | Switch upstreams | `GET /id/<id>/handle/0` (must be `reverse_proxy`), then `PATCH /id/<id>/handle/0/upstreams` |
-| List routes | `GET /config/apps/http/servers/zefir/routes`, filtered by the `zefir-svc-` prefix |
+| List routes (ids, or ids and contents) | `GET /config/apps/http/servers/zefir/routes`, filtered by the `zefir-svc-` prefix |
 
 Specific hostnames are inserted at the head of the route list and wildcard hostnames
 at the tail, so `api.example.com` wins over `*.example.com`. Routes whose `@id` does
 not start with the managed prefix are never listed, modified or removed.
+
+### Route keeper
+
+Caddy is a cache, so a Caddy that starts from an empty configuration (its
+`zefir-caddy-config` volume deleted, a configuration loaded over the Admin API,
+a container started without `--resume`, a manual `docker rm`) must not leave
+services unrouted until their next deployment. Every agent (the embedded one of
+`zefir-control serve --with-agent` and every remote `zefir-agent`) runs a
+**route keeper** (`zefir_agent::routes::RouteKeeper`) at start and every 15
+seconds:
+
+1. One `GET …/servers/zefir/routes` (`ProxyGateway::list_routes`): the managed
+   routes and their contents. A route whose JSON is not exactly what Zefir
+   writes (a hand edit) counts as different.
+2. For every service of the node, the route it should have, exactly as a route
+   sync would write it: to its live container (the current blue/green colour),
+   the `503` maintenance response when it is stopped, shed or never deployed,
+   none when it is internal or has no domains.
+3. The domain's `routing::plan_route_repairs` keeps only the differences:
+   create missing routes, replace different ones, remove routes of services that
+   should have none. Nothing is written when everything matches. Before creating
+   a route the server is bootstrapped, since an empty Caddy has none.
+
+Every repair is logged (`service route repaired in the proxy`, with the
+service, the repair and the new target). The keeper never fights other writers:
+services being deployed or recovered are skipped until the next check, and a
+repair is applied under the agent's route write lock only if no route write
+(start, stop, shed, restore, route sync, cutover) and no deployment touched the
+service since the check started. Routes outside the `zefir-svc-` prefix (the
+dashboard, the migration's fallback) are never listed, and a managed route of
+a service the agent does not know is left alone. The Docker integration test
+`the_route_keeper_restores_routes_after_caddy_loses_its_configuration`
+(`crates/zefir-agent/tests/deploy_e2e.rs`) wipes a real Caddy and checks that
+the proxying, maintenance and shed routes come back.
 
 Two routes of Zefir's own live outside that prefix (`CaddyGateway::upsert_host_route`:
 `GET /id/<id>`, nothing sent when it is already as wanted, otherwise `PATCH` or
@@ -202,7 +237,9 @@ services:
   **directory** keeps everyone else out: `/run/zefir/caddy` with mode `0750`,
   owned by `root:zefir` (and recreated so at boot by `tmpfiles.d`, see
   [security](security.md#caddy-admin-api)). `--resume` restarts Caddy from the
-  configuration it autosaved in `/config`, so routes survive a restart.
+  configuration it autosaved in `/config`, so routes survive a restart (and
+  when that configuration is lost, the agents' [route keeper](#route-keeper)
+  and the Control Plane's dashboard route put the routes back).
   `zefir install` recreates a `zefir-caddy` started by an older installer
   without `--resume` (see
   [installation](installation.md#what-it-changes)). The

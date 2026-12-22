@@ -279,6 +279,11 @@ agent recovers its own and reports the outcome through its outbox):
 - otherwise the route is pointed back at the live container and the deployment ends
   `failed` (`interrupted by an agent restart`).
 
+While a deployment (or its recovery) runs, the agent's [route
+keeper](networking.md#route-keeper) leaves the service's route alone; the
+cutover writes the route under the same route write lock the keeper uses, so a
+repair planned before the cutover is never applied after it.
+
 ## Image pruning
 
 After each successful deployment the agent removes:
