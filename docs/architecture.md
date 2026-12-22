@@ -21,7 +21,7 @@ flowchart TD
 
 | Crate | Layer | Role |
 |---|---|---|
-| `zefir-domain` | Domain | Entities (`Project`, `Service`, `ServiceDomain`, `Release`, `Deployment`, `Secret`, `Node`), validated value objects (`ServiceName`, `Hostname`, `ImageRef`, …), policies (deploy state machine, monitoring, alerting, `shedding::HysteresisController`, `EnrollPolicy` for one-time enrollment tokens, `CertificatePolicy` for node certificate lifetimes and renewal at two thirds, the `Placement` resolver that picks the nodes a service runs on, `RolloutStatus::aggregate` for multi-node deploys), resource naming, and the **ports**. Pure: no I/O, no async runtime. |
+| `zefir-domain` | Domain | Entities (`Project`, `Service`, `ServiceDomain`, `Release`, `Deployment`, `Secret`, `Node`), validated value objects (`ServiceName`, `Hostname`, `ImageRef`, …), policies (deploy state machine, monitoring, alerting, `shedding::HysteresisController`, `EnrollPolicy` for one-time enrollment tokens, `CertificatePolicy` for node certificate lifetimes and renewal at two thirds, the `Placement` resolver that picks the nodes a service runs on, `RolloutStatus::aggregate` for multi-node deploys, the `migration::Planner` that matches nginx sites to unmanaged containers and classifies them for import), resource naming, and the **ports**. Pure: no I/O, no async runtime. |
 | `zefir-adapters` | Adapters | Implementations of the ports, each behind a cargo feature: `docker` (bollard), `caddy` (Caddy Admin API via reqwest), `sqlite` (sqlx + migrations), `crypto` (XChaCha20-Poly1305 secret cipher), `probe` (TCP/HTTP readiness probes), `host` (procfs metrics), `notify` (notifiers), `tls` (the PEM files, fingerprints and rustls configurations of the agent ↔ Control Plane mutual TLS), `pki` (the fleet's internal CA with rcgen: CA generation, CSR signing, the Control Plane's server certificate, node CSRs). |
 | `zefir-agent` | Application | Per-node use cases: `Deployer` (blue-green deployments, rollback, crash recovery, image pruning; see [`deployments.md`](deployments.md)), `ServiceManager` (start/stop/restart/remove, route sync), `monitor::Monitor` (metrics, health, crash loops, heartbeats; see [`monitoring.md`](monitoring.md)) and `Shedder` (Priority Shedding; see [`shedding.md`](shedding.md)). `node` holds a node's configuration (`NodeConfig`), its wiring to the real adapters (`NodeRuntime`) and the shed-aware operations every transport delegates to (`NodeOps`). `remote` holds a remote node's autonomy: `LocalWorkloads` (services from the cached desired state), the idempotent `CommandExecutor`, the `OutboxDeploymentRepository` decorator, startup recovery of interrupted deployments and the `Session` with the Control Plane (`Hello`, outbox flush and `Ack`, command/query dispatch, prioritized log streams, reconnect with backoff; the monitor reports through its `StreamLink`). `remote::TlsDial` dials the Control Plane over TCP and mutual TLS (reloadable after a renewal), `remote::enroll` enrolls a node with its first contact pinned to the CA fingerprint (`adapters::tls::PinnedCaVerifier`), `remote::CertificateRenewer` renews an enrolled node's certificate at two thirds of its lifetime, and `remote::AgentConfig` is the binary's configuration. The `test-support` feature exports in-memory port doubles (`testing`). Library + binary (`zefir-agent enroll` and `zefir-agent run`, a remote node's agent). |
 | `zefir-control` | Application | Control Plane: HTTP API (axum), signed deploy webhooks, API tokens, deploy queue, crash recovery at startup, alert routing, the embedded [dashboard](dashboard.md) (built from `web/`, served as the router fallback) and the node installer `deploy/install.sh` (compiled in, served at `GET /install.sh`). Talks to agents through the `NodeAgent` seam (`InProcessAgent` in all-in-one mode, a thin wrapper over `zefir_agent::node::NodeOps`; `fleet::RemoteAgent` for a remote node). `fleet` serves the gRPC `AgentService` to remote agents (`FleetServer`), writes node liveness, upserts their deployment snapshots (`ProgressSink`) and holds the `AgentDirectory` the use cases route through (see [The fleet](#the-fleet)). `grpc` serves it on the `[grpc]` listener over mutual TLS, with a server certificate the internal CA issues and renews in memory (`SelfIssuedCertificate`) or operator files, and identifies nodes by their client certificate (`CertificateAuthenticator`). `app::enroll` holds node enrollment (one-time tokens, the `Enroll` and `RenewCertificate` use cases behind the `fleet::Enrollment` seam) and `app::fleet` node revocation. Library + binary. |
@@ -71,6 +71,8 @@ All ports live in `zefir_domain::ports`.
 | `MetricRollupRepository` | 1-minute metric rollups (agent side) | `adapters::sqlite::SqliteMetricRollupRepository` (M3) |
 | `ShedStateRepository` | Priority Shedding state and API policy override (agent side) | `adapters::sqlite::SqliteShedStateRepository` (M4) |
 | `Clock` | Current time; `ManualClock` for deterministic tests | system clock |
+| `ContainerDiscovery` | Read-only listing and inspection of the containers Zefir does not manage, for the migration | — (M6e, unit 25) |
+| `NginxConfigSource` | Read-only `nginx -T` dump of the host's or a container's nginx, for the migration | — (M6e, unit 25) |
 
 Async ports use `#[async_trait]` instead of native `async fn` in traits, because use
 cases store them as trait objects (`Arc<dyn ContainerRuntime>`) and native async trait
@@ -296,6 +298,28 @@ exception to naming: they keep the literal name the service gives
 (`zefir_domain::Volume`), so an existing volume is reused in place. The adapter
 labels the volumes it creates and never removes any. See
 [`networking.md`](networking.md) for the network layout.
+
+## Migration planning (M6e)
+
+`zefir_domain::migration` plans the import of an existing Docker + nginx host
+(see plan 0002, "Interactive installer and migration"). It is pure: discovery
+adapters produce `DiscoveredContainer`s (the containers without Zefir's managed
+label) and an `NginxConfig` (the `server` and `upstream` blocks of `nginx -T`),
+and `Planner::plan` returns a `MigrationPlan`:
+
+- each container is a `Candidate` with its Compose project (or `imported`),
+  service name, image, exposure (the container port nginx proxies to), domains
+  (`server_name`s), environment (credential-looking values marked as secret
+  candidates), volumes (reused in place, checked against the `BindPolicy`) and
+  a `Cutover` (`StopFirst` for databases with read-write data, so their data is
+  never mounted by two containers);
+- each candidate is `ready` (one `location /` proxying to it and nothing else),
+  `needs_review` (with every `Finding`: the exact nginx directives Caddy will
+  not replicate, settings that change) or `unsupported` (no image reference,
+  host network, privileged, a refused bind mount);
+- each `server` block is a `SitePlan` (proxy, HTTPS redirect, other redirect,
+  static, other) with the candidates it goes with and what to review if it
+  stays in nginx behind Caddy.
 
 ## Error handling
 

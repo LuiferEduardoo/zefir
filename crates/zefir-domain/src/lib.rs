@@ -37,6 +37,7 @@ mod service;
 mod time;
 mod volume;
 
+pub mod migration;
 pub mod monitor;
 pub mod ports;
 pub mod shedding;
