@@ -2,7 +2,7 @@
 //! and the `/auth/*` endpoints (status, setup, login, logout, session, sessions).
 //! Payloads are documented in `docs/api.md`.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{FromRequestParts, Path, State};
@@ -104,8 +104,15 @@ pub(super) fn check_csrf(
     }
 }
 
-/// The client of a request: its TCP peer address (when the server provides
-/// it) and `User-Agent`.
+/// The client address the reverse proxy reported (the last `X-Forwarded-For`
+/// entry), set by the proxy-only listener only
+/// ([`crate::server::serve_proxy`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForwardedClient(pub IpAddr);
+
+/// The client of a request: its address and `User-Agent`. The address is the
+/// [`ForwardedClient`] on the proxy listener, the TCP peer otherwise (when the
+/// server provides it).
 #[derive(Debug, Clone)]
 pub struct Client(pub ClientInfo);
 
@@ -113,11 +120,18 @@ impl Client {
     /// Reads the client from request parts.
     #[must_use]
     pub fn from_parts(parts: &Parts) -> Self {
-        Self(ClientInfo {
-            ip: parts
+        let forwarded = parts
+            .extensions
+            .get::<ForwardedClient>()
+            .map(|ForwardedClient(ip)| *ip);
+        let peer = || {
+            parts
                 .extensions
                 .get::<ConnectInfo<SocketAddr>>()
-                .map(|ConnectInfo(addr)| addr.ip().to_string()),
+                .map(|ConnectInfo(addr)| addr.ip())
+        };
+        Self(ClientInfo {
+            ip: forwarded.or_else(peer).map(|ip| ip.to_string()),
             user_agent: parts
                 .headers
                 .get(header::USER_AGENT)

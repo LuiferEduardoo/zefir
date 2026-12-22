@@ -44,6 +44,9 @@ public_url = "https://zefir.example.com"
 cert_file = "/etc/zefir/tls/cert.pem"
 key_file = "/etc/zefir/tls/key.pem"
 
+[proxy]                 # proxy-only listener for Caddy (optional)
+socket = "/run/zefir/caddy/control/http.sock"
+
 [grpc]                  # remote agents (optional)
 listen = "0.0.0.0:8444"
 server_names = ["cp.example.com"]
@@ -169,6 +172,20 @@ HTTPS on `listen`; see [transport security](security.md#transport).
 
 With TLS, keep `auth.cookie_secure = true` and set `auth.public_url` to the
 `https://` URL of the dashboard.
+
+### Proxy listener
+
+A second listener for the API and the dashboard, reachable only by Caddy, which
+publishes them on a domain with automatic HTTPS (see
+[transport security](security.md#transport)).
+
+| Option | Environment | Default | Description |
+|---|---|---|---|
+| `proxy.socket` | `ZEFIR_PROXY_SOCKET` | — | Absolute path of a Unix socket, created mode `0600` at start (a stale socket file is replaced; any other file there is an error). Use `/run/zefir/caddy/control/http.sock`: the systemd unit creates `/run/zefir/caddy/control` for it, and the Caddy container sees it as `/run/zefir/control/http.sock`. An empty variable disables it. |
+
+On this listener only, the client address (login throttling, sessions, audit
+log) is the last `X-Forwarded-For` entry, which Caddy sets from the TCP peer;
+on `listen` the header is never trusted. Same routes as `listen`.
 
 ### gRPC
 

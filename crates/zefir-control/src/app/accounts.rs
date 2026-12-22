@@ -22,7 +22,8 @@ const MAX_THROTTLE_KEY: usize = 64;
 /// Where a request comes from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClientInfo {
-    /// Client address (the TCP peer).
+    /// Client address (the TCP peer, or the proxy's `X-Forwarded-For` on the
+    /// proxy listener).
     pub ip: Option<String>,
     /// `User-Agent` header.
     pub user_agent: Option<String>,

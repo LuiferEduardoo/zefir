@@ -834,8 +834,9 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     Ok(())
 }
 
-/// Serves the API on `config.listen` (HTTPS with `tls`) until `SIGTERM`/`Ctrl-C`,
-/// which cancels `shutdown`.
+/// Serves the API on `config.listen` (HTTPS with `tls`), and on the proxy
+/// socket of `[proxy]` when configured, until `SIGTERM`/`Ctrl-C`, which cancels
+/// `shutdown`. If either listener fails, both stop.
 async fn listen(
     config: &Config,
     tls: Option<TlsConfig>,
@@ -859,6 +860,14 @@ async fn listen(
             "serving HTTPS with auth.cookie_secure = false: enable it so the session cookie never travels in clear text"
         );
     }
+    let proxy = match &config.proxy.socket {
+        Some(path) => {
+            let listener = zefir_control::server::bind_proxy_socket(path)?;
+            info!(socket = %path.display(), "serving the proxy listener (X-Forwarded-For trusted)");
+            Some(listener)
+        }
+        None => None,
+    };
     info!(listen = %config.listen, tls = tls.is_some(), with_agent, "zefir-control is ready");
     let signal = {
         let shutdown = shutdown.clone();
@@ -867,13 +876,17 @@ async fn listen(
             shutdown.cancel();
         })
     };
-    let served = zefir_control::server::serve(
-        listener,
-        zefir_control::http::router(app),
-        tls,
-        shutdown.clone(),
-    )
-    .await;
+    let router = zefir_control::http::router(app);
+    let direct = zefir_control::server::serve(listener, router.clone(), tls, shutdown.clone());
+    let proxied = async {
+        match proxy {
+            Some(listener) => {
+                zefir_control::server::serve_proxy(listener, router, shutdown.clone()).await
+            }
+            None => Ok(()),
+        }
+    };
+    let served = tokio::try_join!(direct, proxied).map(|((), ())| ());
     signal.abort();
     shutdown.cancel();
     Ok(served?)

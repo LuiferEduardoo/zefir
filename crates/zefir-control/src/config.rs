@@ -40,6 +40,9 @@
 //! key_file = "/etc/zefir/tls/key.pem"
 //! # allow_plain_http = false      # plain HTTP on a non-loopback `listen`
 //!
+//! [proxy]                         # proxy-only listener for Caddy (optional)
+//! socket = "/run/zefir/caddy/control/http.sock"
+//!
 //! [grpc]                          # remote agents over mutual TLS (optional)
 //! listen = "0.0.0.0:8444"
 //! server_names = ["cp.example.com"] # names agents dial; the internal CA
@@ -151,6 +154,8 @@ pub struct Config {
     pub auth: AuthSection,
     /// HTTPS for the API and dashboard listener.
     pub tls: TlsSection,
+    /// The proxy-only listener (a Unix socket for Caddy).
+    pub proxy: ProxySection,
     /// The mutual-TLS gRPC listener of remote agents; `None` (no `[grpc]`
     /// section) serves none.
     pub grpc: Option<GrpcSection>,
@@ -174,6 +179,7 @@ struct ConfigFile {
     shedding: ShedPolicyInput,
     auth: AuthSection,
     tls: TlsSection,
+    proxy: ProxySection,
     grpc: Option<GrpcSection>,
 }
 
@@ -196,6 +202,7 @@ impl Default for ConfigFile {
             heartbeat,
             auth,
             tls,
+            proxy,
             grpc,
         } = Config::default();
         Self {
@@ -212,6 +219,7 @@ impl Default for ConfigFile {
             shedding,
             auth,
             tls,
+            proxy,
             grpc,
         }
     }
@@ -235,6 +243,7 @@ impl From<ConfigFile> for Config {
             heartbeat: file.heartbeat,
             auth: file.auth,
             tls: file.tls,
+            proxy: file.proxy,
             grpc: file.grpc,
         }
     }
@@ -253,6 +262,24 @@ pub struct TlsSection {
     /// for a TLS-terminating proxy on a trusted network. Refused otherwise,
     /// because session cookies and bearer tokens would travel in clear text.
     pub allow_plain_http: bool,
+}
+
+/// `[proxy]`: a second listener for the API and the dashboard, reachable only
+/// by the reverse proxy (Caddy) that publishes them on a domain (see
+/// `docs/security.md#transport`).
+///
+/// It is a Unix socket in a directory mounted into the Caddy container and
+/// nowhere else, created with mode `0600`: app containers on `zefir-edge`
+/// cannot reach it. On this listener only, the client address of a request is
+/// the last `X-Forwarded-For` entry (set by Caddy from the TCP peer); on
+/// `listen` the header is never trusted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ProxySection {
+    /// Path of the socket (`ZEFIR_PROXY_SOCKET`; empty disables it), for
+    /// example `/run/zefir/caddy/control/http.sock`. A stale socket file is
+    /// replaced at start; any other file there is an error.
+    pub socket: Option<PathBuf>,
 }
 
 /// `[grpc]`: the listener remote agents connect to, over mutual TLS (see
@@ -441,6 +468,7 @@ impl Default for Config {
             heartbeat: HeartbeatSection::default(),
             auth: AuthSection::default(),
             tls: TlsSection::default(),
+            proxy: ProxySection::default(),
             grpc: None,
         }
     }
@@ -508,6 +536,9 @@ impl Config {
             self.heartbeat.interval_secs = v
                 .parse()
                 .map_err(|e| invalid("ZEFIR_HEARTBEAT_INTERVAL_SECS", format!("{e}")))?;
+        }
+        if let Some(v) = env("ZEFIR_PROXY_SOCKET") {
+            self.proxy.socket = Some(PathBuf::from(v)).filter(|p| !p.as_os_str().is_empty());
         }
         self.apply_auth_env(&env)?;
         self.apply_tls_env(&env)?;
@@ -605,9 +636,18 @@ impl Config {
     /// - a session lifetime is zero, or `auth.public_url` is not an
     ///   `http(s)://host[:port]` URL;
     /// - `[grpc]` has only one of `cert_file` and `key_file`, or neither and
-    ///   no `server_names`, or an empty server name.
+    ///   no `server_names`, or an empty server name;
+    /// - `proxy.socket` is not an absolute path.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.node.validate()?;
+        if self
+            .proxy
+            .socket
+            .as_deref()
+            .is_some_and(|p| !p.is_absolute())
+        {
+            return Err(invalid("proxy.socket", "must be an absolute path"));
+        }
         self.validate_alerts()?;
         self.validate_heartbeat()?;
         self.validate_tls()?;
@@ -840,6 +880,40 @@ mod tests {
             AdminEndpoint::Unix(DEFAULT_ADMIN_SOCKET.into())
         );
         assert_eq!(config.node.deploy_options(), DeployOptions::default());
+    }
+
+    #[test]
+    fn proxy_section_from_file_and_environment() {
+        assert_eq!(Config::default().proxy.socket, None);
+        let mut config = Config::from_toml(
+            r#"
+            [proxy]
+            socket = "/run/zefir/caddy/control/http.sock"
+            "#,
+        )
+        .unwrap();
+        config.validate().unwrap();
+        assert_eq!(
+            config.proxy.socket.as_deref(),
+            Some(Path::new("/run/zefir/caddy/control/http.sock"))
+        );
+        assert!(Config::from_toml("[proxy]\nlisten = \"x\"").is_err());
+
+        config
+            .apply_env(|k| (k == "ZEFIR_PROXY_SOCKET").then(|| "/run/other.sock".to_owned()))
+            .unwrap();
+        assert_eq!(
+            config.proxy.socket.as_deref(),
+            Some(Path::new("/run/other.sock"))
+        );
+        config
+            .apply_env(|k| (k == "ZEFIR_PROXY_SOCKET").then(String::new))
+            .unwrap();
+        assert_eq!(config.proxy.socket, None, "empty disables it");
+
+        config.proxy.socket = Some("relative/http.sock".into());
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("proxy.socket"), "{err}");
     }
 
     #[test]

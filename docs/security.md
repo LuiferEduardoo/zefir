@@ -85,6 +85,20 @@ headers, so:
   proxy on a trusted network (for example the Control Plane in a container behind
   a reverse proxy), set `tls.allow_plain_http = true`; the server then logs a
   warning on every start.
+- **Proxy listener (Caddy)**: `[proxy] socket` adds a second, plain-HTTP
+  listener on a Unix socket for Zefir's own Caddy, which terminates TLS on the
+  dashboard's domain ([configuration](configuration.md#proxy-listener)). It is
+  not a TCP port: app containers on `zefir-edge` cannot reach it, and the
+  Control Plane is not bound to the bridge address. The socket is created mode
+  `0600` (the Control Plane's user, and root, which Caddy runs as in its
+  container) in `/run/zefir/caddy/control`, which only the Caddy container
+  mounts. On this listener only, the client address is the **last**
+  `X-Forwarded-For` entry: Caddy sets it from the TCP peer and, without
+  `trusted_proxies`, ignores the client's own `X-Forwarded-*` headers, so the
+  login throttle and the audit log see real client addresses. On `listen` the
+  header is never trusted (otherwise any local client could pick the address
+  the throttle keys on). Whoever can connect to the socket can choose the
+  address, hence the mode.
 
 A self-signed certificate for testing (clients must trust `cert.pem`):
 

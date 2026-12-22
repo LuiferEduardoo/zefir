@@ -20,10 +20,12 @@ Restart=on-failure
 TimeoutStopSec=5min
 RestartSec=5s
 # /var/lib/zefir: cp.db, agent.db. /run/zefir: the Caddy Admin API
-# socket directory, kept across restarts because the Caddy container mounts it.
+# socket directory, kept across restarts because the Caddy container mounts it;
+# /run/zefir/caddy/control holds the proxy socket of [proxy] (Caddy dials it
+# through the same mount).
 StateDirectory=zefir
 StateDirectoryMode=0750
-RuntimeDirectory=zefir
+RuntimeDirectory=zefir zefir/caddy/control
 RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=yes
 UMask=0077
