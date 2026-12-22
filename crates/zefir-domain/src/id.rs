@@ -114,6 +114,12 @@ define_id!(
 );
 
 define_id!(
+    /// Identifies an [`crate::EnrollToken`] (public; never the token itself).
+    EnrollTokenId,
+    "enroll token id"
+);
+
+define_id!(
     /// Identifies a [`crate::User`].
     UserId,
     "user id"

@@ -8,10 +8,10 @@ use crate::monitor::{MetricSubject, Rollup};
 use crate::shedding::{ShedPolicy, ShedSnapshot};
 use crate::{
     AlertChannel, AlertChannelId, AlertRecord, ApiToken, ApiTokenId, AuditEntry, Deployment,
-    DeploymentEvent, DeploymentId, DomainId, EnvKey, Hostname, ImageRef, Node, NodeCertificate,
-    NodeId, NodeName, NodeRecord, NodeStatus, Project, ProjectId, ProjectName, Release, ReleaseId,
-    SealedSecret, Secret, SecretScope, Service, ServiceDomain, ServiceId, ServiceInstance,
-    ServiceName, Session, SessionId, Timestamp, User, UserId, Username,
+    DeploymentEvent, DeploymentId, DomainId, EnrollToken, EnrollTokenId, EnvKey, Hostname,
+    ImageRef, Node, NodeCertificate, NodeId, NodeName, NodeRecord, NodeStatus, Project, ProjectId,
+    ProjectName, Release, ReleaseId, SealedSecret, Secret, SecretScope, Service, ServiceDomain,
+    ServiceId, ServiceInstance, ServiceName, Session, SessionId, Timestamp, User, UserId, Username,
 };
 
 /// A persistence failure.
@@ -363,6 +363,41 @@ pub trait MetricRollupRepository: Send + Sync {
     ) -> Result<Vec<Rollup>, RepositoryError>;
     /// Deletes rollups of buckets starting before `before`; returns how many.
     async fn delete_before(&self, before: Timestamp) -> Result<u64, RepositoryError>;
+}
+
+/// Stores the one-time [`EnrollToken`]s of node enrollment (Control Plane side,
+/// `enroll_tokens`). Only token hashes are stored.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait EnrollTokenRepository: Send + Sync {
+    /// Records a new token.
+    async fn insert(&self, token: &EnrollToken) -> Result<(), RepositoryError>;
+    /// Finds the token with this hash, used or not, expired or not: the caller
+    /// checks it with [`crate::EnrollPolicy::redeem`].
+    async fn find_by_hash(&self, hash: &[u8]) -> Result<Option<EnrollToken>, RepositoryError>;
+    /// Every token, newest first.
+    async fn list(&self) -> Result<Vec<EnrollToken>, RepositoryError>;
+    /// Redeems token `id` at `at` and records the node it enrolls, with its
+    /// tags and certificate, in one transaction: the token is marked used (by
+    /// `node`) only if it is unused and unexpired at `at`, and the node is
+    /// inserted only if the token could be marked.
+    ///
+    /// [`RepositoryError::Conflict`] if the token is used, expired or unknown
+    /// (a concurrent redemption won), or if the node's name or certificate is
+    /// taken; nothing is written then.
+    async fn redeem(
+        &self,
+        id: EnrollTokenId,
+        node: &Node,
+        certificate: &NodeCertificate,
+        at: Timestamp,
+    ) -> Result<(), RepositoryError>;
+    /// Deletes an unused token (an administrator withdraws it); returns
+    /// `false` if no unused token has this id.
+    async fn delete_unused(&self, id: EnrollTokenId) -> Result<bool, RepositoryError>;
+    /// Deletes the unused tokens that expired before `before`; returns how
+    /// many. Redeemed tokens are kept: they record who enrolled each node.
+    async fn delete_expired(&self, before: Timestamp) -> Result<u64, RepositoryError>;
 }
 
 /// Stores the [`Node`]s of the fleet and their liveness (Control Plane side,

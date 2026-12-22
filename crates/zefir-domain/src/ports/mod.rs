@@ -17,6 +17,7 @@ mod agent_state;
 mod clock;
 mod metrics;
 mod notify;
+mod pki;
 mod probe;
 mod proxy;
 mod repository;
@@ -31,15 +32,17 @@ pub use agent_state::{AppliedCommandRepository, DesiredStateRepository, OutboxRe
 pub use clock::{Clock, ManualClock};
 pub use metrics::{DiskUsage, HostMetrics, MetricsError, MetricsSource};
 pub use notify::{HeartbeatPinger, Notifier, NotifyError};
+pub use pki::{CertificateIssuer, IssueError, IssuedCertificate};
 pub use probe::{ProbeOutcome, ProbeTarget, Prober};
 pub use proxy::{
     ProxyError, ProxyGateway, ProxyRoute, ReconcileReport, RouteId, RouteTarget, Upstream,
 };
 pub use repository::{
     AlertChannelRepository, AlertQuery, AlertRepository, ApiTokenRepository, AuditRepository,
-    DeploymentRepository, DomainRepository, InstanceRepository, MetricRollupRepository,
-    NodeRepository, ProjectRepository, ReleaseRepository, RepositoryError, SecretRepository,
-    ServiceRepository, SessionRepository, ShedStateRepository, UserRepository, WebhookRepository,
+    DeploymentRepository, DomainRepository, EnrollTokenRepository, InstanceRepository,
+    MetricRollupRepository, NodeRepository, ProjectRepository, ReleaseRepository, RepositoryError,
+    SecretRepository, ServiceRepository, SessionRepository, ShedStateRepository, UserRepository,
+    WebhookRepository,
 };
 pub use runtime::{
     BindMount, ContainerEvent, ContainerEventKind, ContainerId, ContainerInfo, ContainerRuntime,
@@ -55,14 +58,16 @@ pub use {
     clock::MockClock,
     metrics::MockMetricsSource,
     notify::{MockHeartbeatPinger, MockNotifier},
+    pki::MockCertificateIssuer,
     probe::MockProber,
     proxy::MockProxyGateway,
     repository::{
         MockAlertChannelRepository, MockAlertRepository, MockApiTokenRepository,
         MockAuditRepository, MockDeploymentRepository, MockDomainRepository,
-        MockInstanceRepository, MockMetricRollupRepository, MockNodeRepository,
-        MockProjectRepository, MockReleaseRepository, MockSecretRepository, MockServiceRepository,
-        MockSessionRepository, MockShedStateRepository, MockUserRepository, MockWebhookRepository,
+        MockEnrollTokenRepository, MockInstanceRepository, MockMetricRollupRepository,
+        MockNodeRepository, MockProjectRepository, MockReleaseRepository, MockSecretRepository,
+        MockServiceRepository, MockSessionRepository, MockShedStateRepository, MockUserRepository,
+        MockWebhookRepository,
     },
     runtime::MockContainerRuntime,
     secrets::{MockPasswordHasher, MockSecretCipher},

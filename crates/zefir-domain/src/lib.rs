@@ -13,9 +13,11 @@
 
 mod alert;
 mod auth;
+mod certificate;
 mod command;
 mod deploy;
 mod desired;
+mod enroll;
 mod error;
 mod hostname;
 mod id;
@@ -44,14 +46,16 @@ pub use auth::{
     Actor, ActorKind, ApiToken, AuditEntry, LoginThrottle, MAX_PASSWORD_LEN, MIN_PASSWORD_LEN,
     Scope, Session, User, Username, scopes_allow, validate_password,
 };
+pub use certificate::{CertificatePolicy, Validity};
 pub use command::AppliedCommand;
 pub use deploy::{DeployMachine, InvalidTransition};
 pub use desired::{CachedService, DesiredSecret, DesiredService, DesiredSnapshot, DesiredSpec};
+pub use enroll::{EnrollClaim, EnrollError, EnrollGrant, EnrollPolicy, EnrollToken};
 pub use error::ValidationError;
 pub use hostname::Hostname;
 pub use id::{
-    AlertChannelId, AlertId, ApiTokenId, CommandId, DeploymentId, DomainId, NodeId, ProjectId,
-    ReleaseId, SecretId, ServiceId, SessionId, UserId,
+    AlertChannelId, AlertId, ApiTokenId, CommandId, DeploymentId, DomainId, EnrollTokenId, NodeId,
+    ProjectId, ReleaseId, SecretId, ServiceId, SessionId, UserId,
 };
 pub use image::ImageRef;
 pub use instance::ServiceInstance;
