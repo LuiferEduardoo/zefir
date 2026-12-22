@@ -13,6 +13,9 @@
 //!   their owning processes.
 //! - [`nginx::parse`] turns that output into a
 //!   [`zefir_domain::migration::NginxConfig`]; [`load`] does both.
+//! - [`nginx::rewrite`] computes, purely, the new text of an nginx file for
+//!   the migration's port hand-over (blocks rebound off ports 80/443 or
+//!   commented out); writing it is the migration executor's job.
 //!
 //! Nothing here changes the host: no container is created, started, stopped or
 //! relabeled, and no nginx file is written.

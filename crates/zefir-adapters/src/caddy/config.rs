@@ -1,6 +1,7 @@
 //! Pure builders for the Caddy JSON configuration managed by Zefir.
 
 use serde_json::{Value, json};
+use zefir_domain::Hostname;
 use zefir_domain::ports::{ProxyRoute, RouteTarget, Upstream};
 
 /// Which certificate issuer Caddy uses for routed hostnames.
@@ -133,9 +134,47 @@ pub fn route(route: &ProxyRoute) -> Value {
     };
     json!({
         "@id": route.id.as_str(),
-        "match": [{ "host": route.hosts.iter().map(zefir_domain::Hostname::as_str).collect::<Vec<_>>() }],
+        "match": [{ "host": route.hosts.iter().map(Hostname::as_str).collect::<Vec<_>>() }],
         "handle": [handler],
         "terminal": true,
+    })
+}
+
+/// The route that forwards `hosts` to `dial` (nginx, during a migration from
+/// Docker + nginx): a plain `reverse_proxy`, which keeps the `Host` header and
+/// sets `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`. Caddy
+/// obtains certificates for `hosts` like for any other route.
+pub fn fallback_route(id: &str, hosts: &[Hostname], dial: &str) -> Value {
+    json!({
+        "@id": id,
+        "match": [{ "host": hosts.iter().map(Hostname::as_str).collect::<Vec<_>>() }],
+        "handle": [{
+            "handler": "reverse_proxy",
+            "upstreams": [{ "dial": dial }],
+        }],
+        "terminal": true,
+    })
+}
+
+/// Returns `true` when one of `routes` (a server's `routes` array) whose `@id`
+/// starts with `prefix` matches `host` and proxies it.
+pub fn proxies_host(routes: &Value, prefix: &str, host: &Hostname) -> bool {
+    routes.as_array().into_iter().flatten().any(|route| {
+        let owned = route
+            .get("@id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with(prefix));
+        let matches = route
+            .get("match")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.get("host").and_then(Value::as_array))
+            .flatten()
+            .any(|h| h.as_str() == Some(host.as_str()));
+        let proxies =
+            route.pointer("/handle/0/handler").and_then(Value::as_str) == Some("reverse_proxy");
+        owned && matches && proxies
     })
 }
 
@@ -143,7 +182,6 @@ pub fn route(route: &ProxyRoute) -> Value {
 mod tests {
     use std::num::NonZeroU16;
 
-    use zefir_domain::Hostname;
     use zefir_domain::ports::RouteId;
 
     use super::*;
@@ -175,6 +213,42 @@ mod tests {
                 "terminal": true,
             })
         );
+    }
+
+    #[test]
+    fn fallback_route_json() {
+        let hosts = [Hostname::new("blog.example.com").unwrap()];
+        assert_eq!(
+            fallback_route("zefir-nginx-fallback", &hosts, "172.18.0.1:8080"),
+            json!({
+                "@id": "zefir-nginx-fallback",
+                "match": [{ "host": ["blog.example.com"] }],
+                "handle": [{
+                    "handler": "reverse_proxy",
+                    "upstreams": [{ "dial": "172.18.0.1:8080" }],
+                }],
+                "terminal": true,
+            })
+        );
+    }
+
+    #[test]
+    fn finds_the_route_proxying_a_host() {
+        let up = Upstream::new("zefir-shop--api", NonZeroU16::new(8080).unwrap());
+        let shop = Hostname::new("shop.example").unwrap();
+        let blog = Hostname::new("blog.example.com").unwrap();
+        let routes = json!([
+            route(&proxy_route(RouteTarget::Upstreams(vec![up]))),
+            fallback_route("zefir-nginx-fallback", std::slice::from_ref(&blog), "x:1"),
+        ]);
+        assert!(proxies_host(&routes, "zefir-svc-", &shop));
+        assert!(
+            !proxies_host(&routes, "zefir-svc-", &blog),
+            "not a Zefir route"
+        );
+        let maintenance = json!([route(&proxy_route(RouteTarget::Maintenance))]);
+        assert!(!proxies_host(&maintenance, "zefir-svc-", &shop));
+        assert!(!proxies_host(&Value::Null, "zefir-svc-", &shop));
     }
 
     #[test]

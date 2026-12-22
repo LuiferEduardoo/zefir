@@ -158,6 +158,69 @@ impl CaddyGateway {
     }
 }
 
+impl CaddyGateway {
+    /// Makes the route `id` forward `hosts` to `dial`, appended after every
+    /// other route (or replaced in place); without hosts, removes it. Used by
+    /// the migration from Docker + nginx: `id` must not start with the route
+    /// prefix, so the agent never reconciles it away.
+    ///
+    /// # Errors
+    ///
+    /// Returns the Admin API's [`ProxyError`].
+    pub async fn set_fallback(
+        &self,
+        id: &str,
+        hosts: &[zefir_domain::Hostname],
+        dial: &str,
+    ) -> Result<(), ProxyError> {
+        if hosts.is_empty() {
+            return self.remove_fallback(id).await;
+        }
+        let body = config::fallback_route(id, hosts, dial);
+        let id_path = format!("/id/{id}");
+        if self.get_optional(&id_path).await?.is_some() {
+            self.request(Method::PATCH, &id_path, Some(&body)).await?;
+        } else {
+            let routes = format!("{}/routes", self.server_path());
+            self.request(Method::POST, &routes, Some(&body)).await?;
+        }
+        Ok(())
+    }
+
+    /// Removes the route `id`; a missing route is not an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns the Admin API's [`ProxyError`].
+    pub async fn remove_fallback(&self, id: &str) -> Result<(), ProxyError> {
+        match self
+            .request(Method::DELETE, &format!("/id/{id}"), None)
+            .await
+        {
+            Err(e) if !is_missing(&e) => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Returns `true` when a route of Zefir's (its `@id` starts with the
+    /// route prefix) proxies `host`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the Admin API's [`ProxyError`].
+    pub async fn proxies_host(&self, host: &zefir_domain::Hostname) -> Result<bool, ProxyError> {
+        let routes = self
+            .get_optional(&format!("{}/routes", self.server_path()))
+            .await?
+            .unwrap_or(Value::Null);
+        Ok(config::proxies_host(
+            &routes,
+            &self.config.route_prefix,
+            host,
+        ))
+    }
+}
+
 /// Extracts `{"error": "..."}` from a Caddy error body.
 fn caddy_error_message(body: &str) -> String {
     serde_json::from_str::<Value>(body)

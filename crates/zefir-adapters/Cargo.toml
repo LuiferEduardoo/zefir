@@ -12,7 +12,7 @@ authors.workspace = true
 workspace = true
 
 [features]
-default = ["caddy", "crypto", "discovery", "docker", "host", "notify", "pki", "probe", "sqlite", "tls"]
+default = ["caddy", "crypto", "discovery", "docker", "host", "migration", "notify", "pki", "probe", "sqlite", "tls"]
 ## Caddy Admin API proxy gateway (reqwest).
 caddy = ["dep:reqwest", "dep:serde_json"]
 ## XChaCha20-Poly1305 secret cipher and master key handling.
@@ -20,6 +20,10 @@ crypto = ["dep:argon2", "dep:chacha20poly1305", "dep:getrandom", "dep:base64", "
 ## Read-only discovery for the migration: unmanaged Docker containers
 ## (bollard) and the nginx configuration (`nginx -T` parser).
 discovery = ["docker", "tokio/process"]
+## Host operations of the migration from Docker + nginx: stop, start and
+## remove the migrated containers (never volumes), `docker exec`, nginx's
+## files, `nginx -t`, reloads and `systemctl` (bollard, tokio).
+migration = ["discovery", "dep:serde_json", "tokio/io-util", "tokio/time"]
 ## Docker container runtime (bollard).
 docker = ["dep:bollard", "dep:futures-util", "dep:tokio"]
 ## Host metrics from /proc and statvfs.

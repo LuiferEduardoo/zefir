@@ -14,6 +14,8 @@
 //! double quotes group a word (with `\"`, `\'`, `\\`, `\n`, `\r`, `\t`
 //! escapes), and `${var}` stays inside a word.
 
+pub mod rewrite;
+
 use std::collections::HashMap;
 
 use thiserror::Error;
@@ -79,6 +81,13 @@ pub fn parse(dump: &str) -> Result<NginxConfig, NginxParseError> {
     Ok(config)
 }
 
+/// The files of an `nginx -T` dump, as `(path, contents)` in dump order
+/// (text without any file header is one file named `nginx.conf`).
+#[must_use]
+pub fn files(dump: &str) -> Vec<(&str, &str)> {
+    sections(dump)
+}
+
 /// Splits the dump into `(file, text)` sections.
 fn sections(dump: &str) -> Vec<(&str, &str)> {
     let mut sections = Vec::new();
@@ -117,6 +126,10 @@ enum Tok {
 struct Token {
     tok: Tok,
     line: usize,
+    /// Byte offset of its first character.
+    start: usize,
+    /// Byte offset just past it.
+    end: usize,
 }
 
 fn error(file: &str, line: usize, message: impl Into<String>) -> NginxParseError {
@@ -127,12 +140,12 @@ fn error(file: &str, line: usize, message: impl Into<String>) -> NginxParseError
     }
 }
 
-/// Splits one file into tokens.
+/// Splits one file into tokens (with their byte offsets).
 fn tokenize(text: &str, file: &str) -> Result<Vec<Token>, NginxParseError> {
     let mut tokens = Vec::new();
-    let mut chars = text.chars().peekable();
+    let mut chars = text.char_indices().peekable();
     let mut line = 1;
-    while let Some(&c) = chars.peek() {
+    while let Some(&(at, c)) = chars.peek() {
         match c {
             '\n' => {
                 line += 1;
@@ -141,7 +154,7 @@ fn tokenize(text: &str, file: &str) -> Result<Vec<Token>, NginxParseError> {
             c if c.is_whitespace() => {
                 chars.next();
             }
-            '#' => while chars.next_if(|&c| c != '\n').is_some() {},
+            '#' => while chars.next_if(|&(_, c)| c != '\n').is_some() {},
             ';' | '{' | '}' => {
                 chars.next();
                 let tok = match c {
@@ -149,17 +162,22 @@ fn tokenize(text: &str, file: &str) -> Result<Vec<Token>, NginxParseError> {
                     '{' => Tok::Open,
                     _ => Tok::Close,
                 };
-                tokens.push(Token { tok, line });
+                tokens.push(Token {
+                    tok,
+                    line,
+                    start: at,
+                    end: at + 1,
+                });
             }
             '"' | '\'' => {
                 let start = line;
                 chars.next();
                 let mut word = String::new();
                 loop {
-                    match chars.next() {
+                    match chars.next().map(|(_, ch)| ch) {
                         None => return Err(error(file, start, "unterminated quoted string")),
                         Some(q) if q == c => break,
-                        Some('\\') => match chars.next() {
+                        Some('\\') => match chars.next().map(|(_, ch)| ch) {
                             Some(e) if e == c || e == '\\' => word.push(e),
                             Some('n') => word.push('\n'),
                             Some('r') => word.push('\r'),
@@ -186,11 +204,13 @@ fn tokenize(text: &str, file: &str) -> Result<Vec<Token>, NginxParseError> {
                 tokens.push(Token {
                     tok: Tok::Word(word),
                     line: start,
+                    start: at,
+                    end: chars.peek().map_or(text.len(), |&(i, _)| i),
                 });
             }
             _ => {
                 let mut word = String::new();
-                while let Some(&ch) = chars.peek() {
+                while let Some(&(_, ch)) = chars.peek() {
                     if ch.is_whitespace() || ch == ';' || ch == '}' {
                         break;
                     }
@@ -199,10 +219,10 @@ fn tokenize(text: &str, file: &str) -> Result<Vec<Token>, NginxParseError> {
                             break;
                         }
                         // `${name}`: the braces belong to the variable.
-                        while let Some(v) = chars.next_if(|&v| v != '}' && v != '\n') {
+                        while let Some((_, v)) = chars.next_if(|&(_, v)| v != '}' && v != '\n') {
                             word.push(v);
                         }
-                        if let Some(close) = chars.next_if_eq(&'}') {
+                        if let Some((_, close)) = chars.next_if(|&(_, v)| v == '}') {
                             word.push(close);
                         }
                         continue;
@@ -213,6 +233,8 @@ fn tokenize(text: &str, file: &str) -> Result<Vec<Token>, NginxParseError> {
                 tokens.push(Token {
                     tok: Tok::Word(word),
                     line,
+                    start: at,
+                    end: chars.peek().map_or(text.len(), |&(i, _)| i),
                 });
             }
         }
@@ -229,6 +251,12 @@ struct Node {
     /// Index of the file section.
     file: usize,
     line: usize,
+    /// Byte offset of the name in its file.
+    start: usize,
+    /// Byte offset just past its `;` or closing `}`.
+    end: usize,
+    /// Byte offset just past its `{`, for a block.
+    body: Option<usize>,
 }
 
 /// Parses directives until the end of the input (`depth == 0`) or the `}`
@@ -258,6 +286,7 @@ fn parse_block(
             Tok::Open => return Err(error(file, token.line, "unexpected `{`")),
         };
         let mut args = Vec::new();
+        let mut body = None;
         let block = loop {
             match tokens.get(*pos).map(|t| &t.tok) {
                 Some(Tok::Word(arg)) => {
@@ -269,6 +298,7 @@ fn parse_block(
                     break None;
                 }
                 Some(Tok::Open) => {
+                    body = Some(tokens[*pos].end);
                     *pos += 1;
                     if depth + 1 > MAX_DEPTH {
                         return Err(error(file, token.line, "blocks are nested too deeply"));
@@ -290,6 +320,9 @@ fn parse_block(
             block,
             file: file_index,
             line: token.line,
+            start: token.start,
+            end: tokens[*pos - 1].end,
+            body,
         });
     }
 }

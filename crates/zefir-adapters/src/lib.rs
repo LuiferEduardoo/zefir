@@ -4,8 +4,8 @@
 //! Admin API (reqwest), SQLite (sqlx), secret encryption (XChaCha20-Poly1305), host metrics
 //! (`/proc`, `statvfs`), notifiers (Telegram, Discord, Slack, external heartbeat) and the
 //! mutual TLS material of the agent ↔ Control Plane gRPC link (rustls), the fleet's
-//! internal CA (rcgen) and the read-only discovery of a Docker + nginx host for the
-//! migration.
+//! internal CA (rcgen), the read-only discovery of a Docker + nginx host for the
+//! migration, and the host operations of that migration (Docker, nginx).
 //!
 //! Adapters are thin translators between domain types and external systems. They hold
 //! no business rules. Each adapter lives behind a cargo feature of the same name so
@@ -22,6 +22,8 @@ pub mod discovery;
 pub mod docker;
 #[cfg(feature = "host")]
 pub mod host;
+#[cfg(feature = "migration")]
+pub mod migration;
 #[cfg(feature = "notify")]
 pub mod notify;
 #[cfg(feature = "pki")]
