@@ -13,7 +13,8 @@ Zefir gives you the parts of a PaaS that actually matter on a $5–$40 VPS — *
 > issues one-time enrollment tokens and revokes nodes, and agents enroll with
 > `zefir-agent enroll` and renew their certificates on their own; services are
 > placed on nodes by name or tags and deployed to all of their nodes at once
-> (rollouts); per-node routes are not done yet.
+> (rollouts); every node has its own metrics, health and shedding routes, and
+> service logs merge every node's output.
 > See [Roadmap](#roadmap).
 
 ## Why Zefir?

@@ -55,11 +55,15 @@ pub fn action_for(method: &Method, route: &str) -> String {
         ("PATCH", "/alert-channels/{id}", _) => "alert_channel.update",
         ("DELETE", "/alert-channels/{id}", _) => "alert_channel.delete",
         ("POST", "/alert-channels/{id}/test", _) => "alert_channel.test",
-        ("PUT", "/shedding/policy", _) => "shedding.policy_set",
-        ("DELETE", "/shedding/policy", _) => "shedding.policy_reset",
-        ("POST", "/shedding/release-all", _) => "shedding.release_all",
-        ("POST", "/shedding/pause", _) => "shedding.pause",
-        ("POST", "/shedding/resume", _) => "shedding.resume",
+        ("PUT", "/shedding/policy" | "/nodes/{node}/shedding/policy", _) => "shedding.policy_set",
+        ("DELETE", "/shedding/policy" | "/nodes/{node}/shedding/policy", _) => {
+            "shedding.policy_reset"
+        }
+        ("POST", "/shedding/release-all" | "/nodes/{node}/shedding/release-all", _) => {
+            "shedding.release_all"
+        }
+        ("POST", "/shedding/pause" | "/nodes/{node}/shedding/pause", _) => "shedding.pause",
+        ("POST", "/shedding/resume" | "/nodes/{node}/shedding/resume", _) => "shedding.resume",
         ("POST", "/auth/logout", _) => "auth.logout",
         ("DELETE", "/auth/sessions/{id}", _) => "session.revoke",
         ("POST", "/users", _) => "user.create",
@@ -289,6 +293,16 @@ mod tests {
             ),
             (Method::DELETE, "/api/v1/nodes/{node}", "node.revoke"),
             (Method::PUT, "/api/v1/nodes/{node}/tags", "node.tags_set"),
+            (
+                Method::PUT,
+                "/api/v1/nodes/{node}/shedding/policy",
+                "shedding.policy_set",
+            ),
+            (
+                Method::POST,
+                "/api/v1/nodes/{node}/shedding/pause",
+                "shedding.pause",
+            ),
             (Method::POST, "/api/v1/auth/logout", "auth.logout"),
             (Method::PATCH, "/api/v1/somewhere", "request.patch"),
         ] {

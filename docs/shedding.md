@@ -7,7 +7,10 @@ least important services, serves `503` on their domains, and brings them back on
 the node has been calm for a while.
 
 Everything runs on the agent, from the metrics it already collects. It keeps
-working when the Control Plane is down and survives agent restarts.
+working when the Control Plane is down and survives agent restarts. Each node of
+a fleet sheds on its own, with its own policy: the `/api/v1/shedding/…` routes
+address the default node (the local node, or the only one; `400` "specify a
+node" otherwise) and `/api/v1/nodes/{node}/shedding/…` any node.
 
 ## Tiers
 
@@ -106,9 +109,11 @@ is measured again from scratch.
 | `POST /api/v1/shedding/pause` | No automatic action until `resume`; shed services stay shed. Pressure is still measured. |
 | Control Plane down | Shedding continues on the agent. |
 
-`GET /api/v1/shedding/status` reports the phase, since when, the shed services (with
-tier and time), pins, the last action and the policy source; service responses
-carry `shed: true` while a service is shed. See the [API](api.md#priority-shedding).
+`GET /api/v1/shedding/status` (or `/api/v1/nodes/{node}/shedding/status`) reports
+the phase, since when, the shed services (with tier and time), pins, the last
+action and the policy source; service responses carry `shed: true` while a
+node the service is placed on has it shed, and a service's `instances` say
+which node (`"state": "shed"`). See the [API](api.md#priority-shedding).
 
 ## Alerts and live events
 

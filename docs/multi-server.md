@@ -9,9 +9,8 @@ Nodes join through **enrollment** (the default): the Control Plane runs an
 internal certificate authority, an administrator creates a one-time token, and
 the new node trades it for a certificate. Operators who run their own CA can
 register nodes by certificate instead ([manual PKI](#manual-pki)). Services
-run where their [placement](#placement) puts them; node-level routes (host
-metrics, health, shedding) target the default node (the local node, otherwise
-the only node).
+run where their [placement](#placement) puts them; every node's metrics,
+health and shedding have their own routes ([per-node routes](#per-node-routes)).
 
 ```text
    remote node                                  Control Plane
@@ -251,6 +250,46 @@ node the placement selects, all of the same release, running in parallel.
 
 A service published on several nodes needs DNS round-robin or a load balancer
 in front of them; ACME HTTP-01 only succeeds on the node its domain points to.
+
+## Per-node routes
+
+`GET /api/v1/nodes` lists the fleet (status, agent version, tags, certificate
+expiry, last seen, whether the Control Plane reaches the node now, heartbeat)
+and `GET /api/v1/nodes/{node}` one node with the services placed on it. Each
+node has its own:
+
+- host metrics (`/nodes/{node}/metrics`) and health (`/nodes/{node}/health`);
+- [Priority Shedding](shedding.md) (`/nodes/{node}/shedding/…`): every node
+  sheds on its own, with its own policy.
+
+The node-less routes (`/metrics/host`, `/health`, `/shedding/…`) keep working
+on a single-node install: they go to the local node with `serve --with-agent`,
+otherwise to the only node. With several remote nodes and no local one they
+answer `400` "specify a node".
+
+Service routes follow the placement and take `?node=<name>` to address one of
+the service's nodes:
+
+```bash
+# Logs of every node, merged; each line names its node
+curl -N "https://zefir.example.com/api/v1/projects/shop/services/api/logs?follow=true" \
+  -H "Authorization: Bearer $ZEFIR_TOKEN"
+# Restart the container on one node only
+curl -X POST "https://zefir.example.com/api/v1/projects/shop/services/api/restart?node=edge-2" \
+  -H "Authorization: Bearer $ZEFIR_TOKEN"
+```
+
+- `start`, `stop`, `restart`: every node, or one. A service has one
+  running/stopped intent for all its nodes, so stopping one node of a running
+  multi-node service is refused (`409`); restarting one, or starting one whose
+  container died, is fine.
+- `metrics`, `health`: one node; a service on several nodes needs `?node=`.
+- `logs`: one node, or every node merged (an offline node is reported by a
+  `[zefir]` line instead of failing the stream).
+
+`GET` of a service lists `instances`: each node's view of it (`running` with
+its health, `unmonitored`, `shed`, `offline` or `unknown`). See the
+[API](api.md#services).
 
 ## Manual PKI
 

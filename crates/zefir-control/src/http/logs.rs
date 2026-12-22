@@ -1,5 +1,6 @@
 //! `GET /api/v1/projects/{project}/services/{service}/logs`: a service's container
-//! output as Server-Sent Events (see `docs/api.md#logs`).
+//! output as Server-Sent Events, each line tagged with its node (see
+//! `docs/api.md#logs`).
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -10,12 +11,13 @@ use futures_util::{Stream, StreamExt as _};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zefir_domain::Timestamp;
-use zefir_domain::ports::{LogLine, LogStream};
+use zefir_domain::ports::LogStream;
 
 use super::{ApiResult, AppState};
-use crate::app::{AppError, LogsInput};
+use crate::app::{AppError, LogsInput, NodeLogLine};
 
-/// The query string: `follow`, `tail`, `since` (Unix milliseconds).
+/// The query string: `follow`, `tail`, `since` (Unix milliseconds) and `node`
+/// (one node's output; without it, every node's, merged).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LogsQuery {
@@ -23,17 +25,19 @@ pub(super) struct LogsQuery {
     follow: bool,
     tail: Option<u32>,
     since: Option<i64>,
+    node: Option<String>,
 }
 
 /// The `data` of a `log` event.
-fn log_json(line: &LogLine) -> Value {
+fn log_json(line: &NodeLogLine) -> Value {
     json!({
-        "stream": match line.stream {
+        "node": line.node.as_str(),
+        "stream": match line.line.stream {
             LogStream::Stdout => "stdout",
             LogStream::Stderr => "stderr",
         },
-        "line": line.message,
-        "at": line.at.map(Timestamp::as_millis),
+        "line": line.line.message,
+        "at": line.line.at.map(Timestamp::as_millis),
     })
 }
 
@@ -58,7 +62,9 @@ pub(super) async fn service_logs(
         tail: query.tail,
         since: query.since,
     };
-    let lines = app.service_logs(&project, &service, input).await?;
+    let lines = app
+        .service_logs(&project, &service, query.node.as_deref(), input)
+        .await?;
     // `log` events, then one `end` event; `None` once it was sent.
     let events = futures_util::stream::unfold(Some(lines), |lines| async move {
         let mut lines = lines?;

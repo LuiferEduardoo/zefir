@@ -1,14 +1,20 @@
-//! Service logs: bounded, backpressured streams of a live container's output.
+//! Service logs: bounded, backpressured streams of a service's live containers'
+//! output, from one node or merged from every node it runs on.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use futures_util::StreamExt as _;
+use futures_util::future::join_all;
+use futures_util::stream::SelectAll;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
-use zefir_domain::ports::{BoxStream, LogLine, LogOptions};
-use zefir_domain::{Timestamp, ValidationError};
+use zefir_agent::AgentError;
+use zefir_domain::ports::{BoxStream, LogLine, LogOptions, LogStream};
+use zefir_domain::{NodeName, Timestamp, ValidationError};
 
+use super::placement::placed;
 use super::{AppError, ControlPlane};
 use crate::agent::LogLines;
 
@@ -60,11 +66,22 @@ impl LogsInput {
     }
 }
 
-/// The lines of a log stream. It ends after the container's output (or the
-/// first error, yielded as the last item), or when the server shuts down.
-/// Dropping it (a client disconnecting) stops reading from the agent and frees
-/// its slot.
-pub type ServiceLogs = BoxStream<'static, Result<LogLine, AppError>>;
+/// A line of a service's output and the node it comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeLogLine {
+    /// The node whose container wrote it (or, for a `[zefir]` notice, the
+    /// node it is about).
+    pub node: NodeName,
+    /// The line.
+    pub line: LogLine,
+}
+
+/// The lines of a log stream, from one node or merged from every node of the
+/// service as they arrive. It ends after the containers' output (with one
+/// node, or after the first error, yielded as the last item), or when the
+/// server shuts down. Dropping it (a client disconnecting) stops reading from
+/// the agents and frees its slots.
+pub type ServiceLogs = BoxStream<'static, Result<NodeLogLine, AppError>>;
 
 /// Truncates `message` to [`MAX_LOG_LINE_BYTES`] (on a character boundary) and
 /// marks it with `…`.
@@ -80,64 +97,172 @@ fn truncate_line(mut line: LogLine) -> LogLine {
     line
 }
 
+/// A `[zefir]` notice about `node`, on stderr.
+fn notice(node: &NodeName, message: impl std::fmt::Display) -> NodeLogLine {
+    NodeLogLine {
+        node: node.clone(),
+        line: LogLine {
+            stream: LogStream::Stderr,
+            message: format!("[zefir] {message}"),
+            at: None,
+        },
+    }
+}
+
+/// One node's lines; its error (if any) is its last item.
+type NodeLines = BoxStream<'static, Result<NodeLogLine, (NodeName, AgentError)>>;
+
+fn node_lines(node: NodeName, lines: LogLines) -> NodeLines {
+    lines
+        .scan(false, move |failed, item| {
+            if *failed {
+                return std::future::ready(None);
+            }
+            *failed = item.is_err();
+            std::future::ready(Some(match item {
+                Ok(line) => Ok(NodeLogLine {
+                    node: node.clone(),
+                    line: truncate_line(line),
+                }),
+                Err(err) => Err((node.clone(), err)),
+            }))
+        })
+        .boxed()
+}
+
 struct LogState {
-    lines: LogLines,
+    /// Notices to send before any line (nodes that could not be read).
+    notices: VecDeque<NodeLogLine>,
+    lines: SelectAll<NodeLines>,
+    /// With several nodes, a node's failure becomes a notice and the others go
+    /// on; with one, it ends the stream.
+    merged: bool,
     shutdown: CancellationToken,
-    /// Held for as long as the stream lives.
-    _slot: OwnedSemaphorePermit,
+    /// One per open node stream, held for as long as the stream lives.
+    _slots: OwnedSemaphorePermit,
+}
+
+impl LogState {
+    async fn next(mut self) -> Option<(Result<NodeLogLine, AppError>, Option<Self>)> {
+        if let Some(notice) = self.notices.pop_front() {
+            return Some((Ok(notice), Some(self)));
+        }
+        let next = tokio::select! {
+            () = self.shutdown.cancelled() => None,
+            next = self.lines.next() => next,
+        };
+        match next? {
+            Ok(line) => Some((Ok(line), Some(self))),
+            Err((node, err)) => {
+                warn!(node = %node, error = %err, "log stream failed");
+                if self.merged {
+                    Some((
+                        Ok(notice(&node, format_args!("log stream failed: {err}"))),
+                        Some(self),
+                    ))
+                } else {
+                    Some((Err(AppError::from(err)), None))
+                }
+            }
+        }
+    }
 }
 
 impl ControlPlane {
-    /// Streams the output of a service's live container, from the agent of the
-    /// first node it is placed on.
+    /// Streams the output of a service's live containers: from `node` only,
+    /// or merged from every node the service is placed on, each line tagged
+    /// with its node.
+    ///
+    /// Merged, lines of different nodes interleave as they arrive; a node
+    /// that is offline, cannot open its stream or fails midway yields one
+    /// `[zefir]` notice on stderr instead of failing the others. The request
+    /// fails only when no node can be read.
     ///
     /// # Errors
     ///
-    /// `NotFound` service, `Invalid` query, `Unavailable` without an agent or when
-    /// [`MAX_LOG_STREAMS`] streams are already open, `Conflict` if the service was
-    /// never deployed.
+    /// `NotFound` service, `Invalid` query, the errors of choosing the nodes
+    /// (placement, `?node=`), `Unavailable` when the node (every node) is
+    /// offline or when [`MAX_LOG_STREAMS`] streams are already open,
+    /// `Conflict` if the service was never deployed on the node (any node).
     pub async fn service_logs(
         &self,
         project: &str,
         service: &str,
+        node: Option<&str>,
         input: LogsInput,
     ) -> Result<ServiceLogs, AppError> {
         let options = input.to_options()?;
         let (project, service) = self.find_service(project, service).await?;
-        let agent = self.primary_node(&service).await?.agent;
-        let slot = Arc::clone(&self.log_slots)
-            .try_acquire_owned()
+        let nodes = if node.is_none() {
+            let views = self.node_views().await?;
+            let ids = placed(&service, &views)?;
+            let mut reachable: Vec<_> = ids.iter().filter_map(|id| self.fleet.get(*id)).collect();
+            if reachable.is_empty()
+                && let Some(first) = ids.first()
+            {
+                // None is reachable by this process: the first names the error.
+                reachable.push(self.entry(*first, &views)?);
+            }
+            reachable
+        } else {
+            self.select_nodes(&service, node).await?.0
+        };
+        let merged = nodes.len() > 1;
+        let (online, offline): (Vec<_>, Vec<_>) =
+            nodes.into_iter().partition(|n| n.agent.is_connected());
+        let mut notices: VecDeque<NodeLogLine> = offline
+            .iter()
+            .map(|n| notice(&n.name, "the node is offline: its lines are missing"))
+            .collect();
+        if online.is_empty() {
+            let node = offline
+                .first()
+                .map_or_else(String::new, |n| n.name.to_string());
+            return Err(AppError::Unavailable(format!("node `{node}` is offline")));
+        }
+        let count = u32::try_from(online.len()).unwrap_or(u32::MAX);
+        let slots = Arc::clone(&self.log_slots)
+            .try_acquire_many_owned(count)
             .map_err(|_| {
                 AppError::Unavailable(format!(
                     "too many log streams are open (at most {MAX_LOG_STREAMS}), retry later"
                 ))
             })?;
-        let name = service.name.clone();
         let definition = self.definition(project, service).await?;
-        let lines = agent.logs(definition, options).await?;
-        let state = LogState {
-            lines,
-            shutdown: self.shutdown.clone(),
-            _slot: slot,
-        };
-        Ok(futures_util::stream::unfold(Some(state), move |state| {
-            let name = name.clone();
-            async move {
-                let mut state = state?;
-                let next = tokio::select! {
-                    () = state.shutdown.cancelled() => None,
-                    next = state.lines.next() => next,
-                };
-                match next? {
-                    Ok(line) => Some((Ok(truncate_line(line)), Some(state))),
-                    Err(err) => {
-                        warn!(service = %name, error = %err, "log stream failed");
-                        Some((Err(AppError::from(err)), None))
-                    }
+        let opened = join_all(
+            online
+                .iter()
+                .map(|n| n.agent.logs(definition.clone(), options)),
+        )
+        .await;
+        let mut lines = SelectAll::new();
+        let mut first_error = None;
+        for (node, result) in online.iter().zip(opened) {
+            match result {
+                Ok(stream) => lines.push(node_lines(node.name.clone(), stream)),
+                Err(err) => {
+                    warn!(node = %node.name, error = %err, "cannot read a node's logs");
+                    notices.push_back(notice(&node.name, format_args!("cannot read logs: {err}")));
+                    first_error.get_or_insert(err);
                 }
             }
-        })
-        .boxed())
+        }
+        if lines.is_empty()
+            && let Some(err) = first_error
+        {
+            return Err(err.into());
+        }
+        let state = LogState {
+            notices,
+            lines,
+            merged,
+            shutdown: self.shutdown.clone(),
+            _slots: slots,
+        };
+        Ok(
+            futures_util::stream::unfold(Some(state), |state| async move { state?.next().await })
+                .boxed(),
+        )
     }
 }
 

@@ -1,5 +1,6 @@
-//! Priority Shedding use cases: the node's status, its policy and operator
-//! actions. The agent owns shedding; the Control Plane only relays.
+//! Priority Shedding use cases: a node's status, its policy and operator
+//! actions. The agent of each node owns its shedding; the Control Plane only
+//! relays.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -13,52 +14,77 @@ use super::{AppError, ControlPlane};
 use crate::fleet::DirectoryEntry;
 
 impl ControlPlane {
-    /// The node's shedding state.
+    /// The shedding state of `node`, or of the default node.
     ///
     /// # Errors
     ///
-    /// `Unavailable` without an agent or when shedding is not running.
-    pub async fn shedding(&self) -> Result<ShedStatus, AppError> {
-        Ok(self.agent()?.shedding().await?)
+    /// The errors of choosing the node (`400` "specify a node", `404`, `409`
+    /// revoked), `Unavailable` when the node is offline or runs no shedder.
+    pub async fn shedding(&self, node: Option<&str>) -> Result<ShedStatus, AppError> {
+        Ok(self.node_target(node).await?.agent.shedding().await?)
     }
 
-    /// Replaces the node's policy (persisted by the agent, overriding the
-    /// configuration until reset).
+    /// Replaces the policy of `node` (or of the default node), persisted by
+    /// its agent and overriding its configuration until reset.
     ///
     /// # Errors
     ///
-    /// `Invalid` policy, `Unavailable`.
-    pub async fn set_shed_policy(&self, input: ShedPolicyInput) -> Result<ShedStatus, AppError> {
+    /// `Invalid` policy, and the errors of [`Self::shedding`].
+    pub async fn set_shed_policy(
+        &self,
+        node: Option<&str>,
+        input: ShedPolicyInput,
+    ) -> Result<ShedStatus, AppError> {
         let policy = input.to_policy();
         policy.validate()?;
-        Ok(self.agent()?.set_shed_policy(policy).await?)
+        let node = self.node_target(node).await?;
+        Ok(node.agent.set_shed_policy(policy).await?)
     }
 
-    /// Drops the policy override: the configuration applies again.
+    /// Drops the policy override of `node`: its configuration applies again.
     ///
     /// # Errors
     ///
-    /// `Unavailable`.
-    pub async fn reset_shed_policy(&self) -> Result<ShedStatus, AppError> {
-        Ok(self.agent()?.reset_shed_policy().await?)
+    /// Like [`Self::shedding`].
+    pub async fn reset_shed_policy(&self, node: Option<&str>) -> Result<ShedStatus, AppError> {
+        Ok(self
+            .node_target(node)
+            .await?
+            .agent
+            .reset_shed_policy()
+            .await?)
     }
 
-    /// Restores every shed service now.
+    /// Restores every service `node` has shed, now.
     ///
     /// # Errors
     ///
-    /// `Unavailable`.
-    pub async fn release_all_shed(&self) -> Result<ShedStatus, AppError> {
-        Ok(self.agent()?.release_all_shed().await?)
+    /// Like [`Self::shedding`].
+    pub async fn release_all_shed(&self, node: Option<&str>) -> Result<ShedStatus, AppError> {
+        Ok(self
+            .node_target(node)
+            .await?
+            .agent
+            .release_all_shed()
+            .await?)
     }
 
-    /// Pauses or resumes automatic shedding.
+    /// Pauses or resumes automatic shedding on `node`.
     ///
     /// # Errors
     ///
-    /// `Unavailable`.
-    pub async fn pause_shedding(&self, paused: bool) -> Result<ShedStatus, AppError> {
-        Ok(self.agent()?.pause_shedding(paused).await?)
+    /// Like [`Self::shedding`].
+    pub async fn pause_shedding(
+        &self,
+        node: Option<&str>,
+        paused: bool,
+    ) -> Result<ShedStatus, AppError> {
+        Ok(self
+            .node_target(node)
+            .await?
+            .agent
+            .pause_shedding(paused)
+            .await?)
     }
 
     /// Services the agents of `nodes` have shed (a node without shedding, or

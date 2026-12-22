@@ -15,14 +15,14 @@ bearer tokens travel in headers.
 
   | Status | Meaning |
   |---|---|
-  | `400` | Invalid input (bad name, image, key, probe, missing secret value…) |
+  | `400` | Invalid input (bad name, image, key, probe, missing secret value…), or a request that must name a node and does not ("specify a node", see [nodes](#choosing-a-node)) |
   | `401` | Missing/invalid/expired credentials, bad login, or a rejected webhook (no detail is given) |
   | `403` | Authenticated, but the token lacks the [scope](#scopes), or a cookie-authenticated request failed the [CSRF check](#csrf) |
   | `404` | Unknown project, service, secret, deployment or release |
-  | `409` | Duplicate name or hostname, a deployment already running on one of the service's nodes, nothing to roll back to, service not deployed yet |
+  | `409` | Duplicate name or hostname, a deployment already running on one of the service's nodes, nothing to roll back to, service not deployed yet, a revoked node, a service not placed on the requested node |
   | `429` | Too many failed logins: retry after the `Retry-After` header (seconds) |
   | `502` | A notification channel rejected a test notification (the message never contains credentials) |
-  | `503` | No agent attached (`serve` without `--with-agent`), or monitoring disabled |
+  | `503` | No agent attached (`serve` without `--with-agent`), a node offline or not reachable, or monitoring disabled |
   | `500` | Internal error (details are only logged) |
 
 ## Authentication
@@ -51,9 +51,9 @@ Tokens carry one or more scopes. Each scope includes the ones before it:
 
 | Scope | Allows |
 |---|---|
-| `read` | Every `GET` except the admin listings below, including `/events` and logs |
+| `read` | Every `GET` except the admin listings below, including `/events`, logs and `/nodes` |
 | `deploy` | `read` + `POST …/deployments`, `…/rollback`, `…/start`, `…/stop`, `…/restart` |
-| `admin` | Everything: catalog, secrets, webhook secrets, alert channels, shedding, tokens, users, `GET /tokens`, `GET /users`, `GET /audit` |
+| `admin` | Everything: catalog, secrets, webhook secrets, alert channels, shedding (of every node), nodes (tags, revocation, enrollment tokens), tokens, users, `GET /tokens`, `GET /users`, `GET /audit` |
 
 A request whose token lacks the scope gets `403 {"error": "insufficient scope: <scope> required"}`.
 Tokens created before scopes existed were migrated to `admin`.
@@ -229,14 +229,14 @@ A project: `{"id", "name", "internal_network", "created_at"}`.
 |---|---|---|---|
 | `GET` | `/projects/{project}/services` | | `200` list |
 | `POST` | `/projects/{project}/services` | service (with `name`) | `201` service |
-| `GET` | `/projects/{project}/services/{service}` | | `200` service |
+| `GET` | `/projects/{project}/services/{service}` | | `200` service, with `instances` |
 | `PUT` | `/projects/{project}/services/{service}` | service (full replacement) | `200` service |
 | `DELETE` | `/projects/{project}/services/{service}` | | `204`; removes containers and route |
-| `POST` | `…/{service}/start` | | `204`; a [shed](shedding.md) service is released and pinned until shedding ends |
-| `POST` | `…/{service}/stop` | | `204`; domains answer `503` (a shed service is no longer restored) |
-| `POST` | `…/{service}/restart` | | `204`; like `start` for a shed service |
+| `POST` | `…/{service}/start?node=` | | `204`; a [shed](shedding.md) service is released and pinned until shedding ends |
+| `POST` | `…/{service}/stop?node=` | | `204`; domains answer `503` (a shed service is no longer restored) |
+| `POST` | `…/{service}/restart?node=` | | `204`; like `start` for a shed service |
 | `POST` | `…/{service}/webhook-secret` | | `200` `{"secret": "<64 hex>"}`, shown once; rotates |
-| `GET` | `…/{service}/logs?follow=&tail=&since=` | | `200` `text/event-stream` of [log lines](#logs) |
+| `GET` | `…/{service}/logs?follow=&tail=&since=&node=` | | `200` `text/event-stream` of [log lines](#logs) |
 
 Service body:
 
@@ -277,14 +277,47 @@ variable **names** only; in a `PUT`, a variable set to `null` keeps its current
 value (so a client can edit a service without knowing every value; `400` if it
 has none).
 
+`GET` of one service adds `instances`, each placed node's view of it, by node
+name (the nodes are asked at once; each answers within 10 s or counts as
+`unknown`):
+
+```json
+"instances": [
+  { "node": "edge-1", "state": "running", "health": "healthy" },
+  { "node": "edge-2", "state": "offline", "health": null }
+]
+```
+
+| `state` | Meaning |
+|---|---|
+| `running` | The node's monitor watches it; `health` is `unknown`, `healthy` or `unhealthy`. |
+| `unmonitored` | The node answered and does not watch it: stopped, not deployed there yet, being deployed, or internal without a probe. |
+| `shed` | The node's [Priority Shedding](shedding.md) stopped it. |
+| `offline` | The node has no session (or this Control Plane does not reach it). |
+| `unknown` | The node answered neither (monitoring and shedding off, or an error). |
+
 Deploys, rollbacks, start, stop, restart, logs, metrics and health of a service
-go to the nodes its placement selects (logs, metrics and health to the first
-one, by name; a deploy or rollback is a [rollout](#deployments-and-releases)
-with one deployment per node). They answer `409` when the placement selects no
-node (an unknown or revoked node, tags no node carries, or no placement on a
-fleet of several remote nodes and no local node: "set a placement"). Changing a
-placement removes the service from the nodes that no longer match (best
-effort); nodes that start matching run it after the next deploy.
+go to the nodes its placement selects (a deploy or rollback is a
+[rollout](#deployments-and-releases) with one deployment per node). They
+answer `409` when the placement selects no node (an unknown or revoked node,
+tags no node carries, or no placement on a fleet of several remote nodes and no
+local node: "set a placement"). Changing a placement removes the service from
+the nodes that no longer match (best effort; an offline node removes it when it
+reconnects); nodes that start matching run it after the next deploy.
+
+`?node=<name>` narrows an operation to one of the service's nodes (`404`
+unknown node, `409` revoked or not one of the service's nodes, `503` offline):
+
+- `start`, `stop`, `restart`: without it, every placed node (each is tried;
+  the first failure is returned). The running/stopped intent is shared by all
+  of a service's nodes, so `stop?node=` of a running service (or `start?node=`
+  of a stopped one) placed on several nodes is `409`; `restart?node=` of a
+  running service, `start?node=` to revive one node's container, or any of
+  them on a single-node service, are fine.
+- `metrics`, `health`: without it, the only node the service runs on; a
+  service on several nodes answers `400` "service `api` runs on 2 nodes
+  (edge-1, edge-2): specify a node".
+- `logs`: without it, every node's output, merged (see [logs](#logs)).
 
 ## Secrets
 
@@ -388,25 +421,37 @@ pinned) or `POST /shedding/release-all` first.
 ## Logs
 
 `GET /api/v1/projects/{project}/services/{service}/logs` streams the output of the
-service's live container as Server-Sent Events (scope `read`; a session works with
-`EventSource`).
+service's live containers as Server-Sent Events (scope `read`; a session works with
+`EventSource`), from one node (`?node=`) or merged from every node the service
+is placed on.
 
 | Query | Default | Meaning |
 |---|---|---|
 | `follow` | `false` | Keep streaming new output until the container stops or the client disconnects. |
 | `tail` | `200` | Only the last `n` existing lines (`0`-`10000`). |
 | `since` | none | Only output after this time (ms). |
+| `node` | every node | Only this node's output. |
 
 | `event` | `data` |
 |---|---|
-| `log` | `{"stream": "stdout"\|"stderr", "line": "…", "at": 1767225600123}` (`at`: Docker's timestamp, or `null`) |
+| `log` | `{"node": "edge-1", "stream": "stdout"\|"stderr", "line": "…", "at": 1767225600123}` (`at`: Docker's timestamp, or `null`) |
 | `end` | `{"reason": "eof"\|"error", "error"?: "…"}`; the server then closes the stream |
 
 Lines longer than 16 KiB are truncated (`…` appended). The stream is pulled from
 Docker only as fast as the client reads it (bounded buffer, backpressure), and it
 is dropped, closing the Docker request, as soon as the client disconnects. At most
-32 log streams run at once (`503` beyond). A service that was never deployed gets
-`409`. A shutdown of the server ends every stream (with `end` `eof`).
+32 node streams run at once (a merged stream holds one per node; `503` beyond). A
+service that was never deployed gets `409`. A shutdown of the server ends every
+stream (with `end` `eof`).
+
+Merged, the lines of different nodes interleave as they arrive (each node's
+stay in order; sort by `at` for a timeline), and the stream ends once every
+node's ended. A node that is offline, cannot open its stream (never deployed
+there…) or fails midway does not fail the others: it gets one `log` line on
+`stderr` tagged with its node, such as `[zefir] the node is offline: its lines
+are missing`. The request fails only when no node can be read (`503` when they
+are all offline, otherwise the first node's error). With one node (`?node=` or
+a single-node service) errors behave as above: an `end` `error` event.
 
 ## Monitoring
 
@@ -414,15 +459,18 @@ See [monitoring](monitoring.md) for what is measured and when alerts fire.
 
 | Method | Path | Response |
 |---|---|---|
-| `GET` | `/metrics/host?from=&to=&resolution=` | `200` metric series of the node |
-| `GET` | `/projects/{project}/services/{service}/metrics?from=&to=&resolution=` | `200` metric series of the service's live container |
-| `GET` | `/health` | `200` health of every monitored service |
-| `GET` | `/projects/{project}/services/{service}/health` | `200` one service (`{"state": "unknown", "monitored": false}` when not monitored) |
-| `GET` | `/nodes` | `200` `[{"name", "status": "online"\|"lost", "last_seen"}]` |
+| `GET` | `/metrics/host?from=&to=&resolution=&node=` | `200` metric series of a node |
+| `GET` | `/nodes/{node}/metrics?from=&to=&resolution=` | `200` the same, for `{node}` |
+| `GET` | `/projects/{project}/services/{service}/metrics?from=&to=&resolution=&node=` | `200` metric series of the service's live container on a node |
+| `GET` | `/health?node=` | `200` health of every service a node monitors |
+| `GET` | `/nodes/{node}/health` | `200` the same, for `{node}` |
+| `GET` | `/projects/{project}/services/{service}/health?node=` | `200` one service on a node (`{"state": "unknown", "monitored": false}` when not monitored there) |
 | `GET` | `/alerts?limit=50&before=<ms>&open=true` | `200` alert history, newest first (`open=true`: still firing) |
 | `GET` | `/events` | `200` `text/event-stream` ([live events](#live-events-sse)) |
 
-Metric ranges: `from`/`to` in milliseconds (default: the last 15 minutes, at most
+Without `node`, host metrics and health go to the default node and a
+service's metrics and health to the only node it runs on ([choosing a
+node](#choosing-a-node)). Metric ranges: `from`/`to` in milliseconds (default: the last 15 minutes, at most
 31 days); `resolution` is `raw` (ring buffer, last hour) or `1m` (rollups); by
 default ranges starting within the last hour are raw. A series:
 
@@ -498,6 +546,11 @@ token routes answer `503` without the `[grpc]` listener.
 
 | Method | Path | Scope | Body | Response |
 |---|---|---|---|---|
+| `GET` | `/nodes` | `read` | | `200` every node (revoked ones included), by name |
+| `GET` | `/nodes/{node}` | `read` | | `200` the node and the services placed on it; `404` unknown |
+| `GET` | `/nodes/{node}/metrics?from=&to=&resolution=` | `read` | | `200` its host [metrics](#monitoring) |
+| `GET` | `/nodes/{node}/health` | `read` | | `200` the health of every service it monitors |
+| `GET`, … | `/nodes/{node}/shedding/…` | | | its [Priority Shedding](#priority-shedding) |
 | `GET` | `/nodes/enroll-tokens` | `admin` | | `200` list, newest first |
 | `POST` | `/nodes/enroll-tokens` | `admin` | `{"name"?: "edge-1", "tags"?: ["prod"], "ttl_secs"?: 900}` (or no body) | `201` token with `"token": "zfe_…"`, shown **once** |
 | `DELETE` | `/nodes/enroll-tokens/{id}` | `admin` | | `204`; `404` if no unused token has this id |
@@ -537,6 +590,40 @@ refused from then on (terminal). The response is the node:
 }
 ```
 
+`GET /nodes` lists the same object per node, plus what the Control Plane sees
+now:
+
+```json
+{
+  "id": "…", "name": "edge-1", "tags": ["prod"], "status": "online",
+  "local": false, "agent_version": "0.1.0", "last_seen_at": 1767225600000,
+  "cert_fingerprint": "9c0e…", "cert_not_after": 1769817600000,
+  "created_at": 1767225000000,
+  "connected": true,                                 // reached right now (embedded agent, or a session)
+  "heartbeat": { "status": "online", "last_seen": 1767225600000 }   // or "lost"; null without monitoring
+}
+```
+
+`status` is the session as `cp.db` records it (`pending` until the first
+connection; the local node is `online` while the Control Plane runs);
+`connected` is whether this process reaches the node now (`false` for the local
+node without `--with-agent`); `heartbeat` is the [monitoring](monitoring.md)
+hub's view, which also sees an embedded agent whose monitor stopped. The
+certificate fields are `null` for the local node. `GET /nodes/{node}` adds
+`"services": [{"id", "project", "name"}]`, the services placed on the node
+(none for a revoked node).
+
+### Choosing a node
+
+Node-level routes without a node (`/metrics/host`, `/health`, `/shedding/…`)
+go to the **default node**: the local node with `serve --with-agent`,
+otherwise the only node. With several remote nodes and no local one they answer
+`400` "N nodes are attached and none runs the Control Plane: specify a node":
+add `?node=<name>` (metrics, health) or use `/nodes/{node}/…`. A named node
+that is unknown is `404`, revoked `409`, offline (or not reachable by this
+Control Plane) `503`. A `/nodes/{node}/…` route refuses a `?node=` query
+(`400`).
+
 `PUT /nodes/{node}/tags` replaces every tag of a node (the local node
 included) and answers the node. Services placed by tag follow at once: the
 services the node no longer matches are removed from it (best effort), and a
@@ -548,8 +635,12 @@ On the server: `zefir-control node token create [--name N] [--tag T]…
 
 ## Priority Shedding
 
-See [shedding](shedding.md). Every endpoint answers `503` when no agent (or no
-shedder) is attached.
+See [shedding](shedding.md). Each node runs its own shedder: every route exists
+for the default node (`/shedding/…`, see [choosing a node](#choosing-a-node))
+and for one node (`/nodes/{node}/shedding/…`, same methods, bodies and
+responses; reads need `read`, the rest `admin`, audited like the node-less
+routes). Every endpoint answers `503` when the node is offline or runs no
+shedder.
 
 | Method | Path | Body | Response |
 |---|---|---|---|

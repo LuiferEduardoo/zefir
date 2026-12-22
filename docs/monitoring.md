@@ -48,7 +48,8 @@ sampled (they are not running).
 **Storage**: the last hour of raw samples stays in memory (`ring_buffer_secs`);
 every minute is rolled up (min/avg/max) into `agent.db` (`metric_rollups`) and kept
 for `rollup_retention_days` (default 7) — an hourly task deletes older rows. Query
-them with [`GET /api/v1/metrics/host`](api.md#monitoring): ranges that start within
+them with [`GET /api/v1/metrics/host`](api.md#monitoring) (or
+`/api/v1/nodes/{node}/metrics` for one node of a fleet): ranges that start within
 the last hour return raw samples, older ranges return 1-minute rollups (force one
 with `resolution=raw|1m`).
 
@@ -68,6 +69,10 @@ A stopped container counts as a failure. Services that are stopped, **shed** (th
 agent's own shed list, see [shedding](shedding.md)), never deployed or **being
 deployed** are skipped — auto-restart never resurrects a shed service; after a deployment the new container
 starts over from `unknown`.
+
+Every node monitors the services it runs: `GET /api/v1/health` reads the
+default node, `/api/v1/nodes/{node}/health` one node, and a service's
+`instances` (`GET` of the service) show its health on each of its nodes.
 
 Optional **auto-restart** (`monitoring.auto_restart = true`): an unhealthy service is
 restarted, then again with exponential backoff (30 s, 60 s, … up to 10 min) while it
@@ -93,7 +98,8 @@ flapping.
 **Agent → Control Plane.** The agent sends a heartbeat every
 `heartbeat_interval_secs` (5 s). A node silent for `heartbeat_missed` intervals
 (3) raises `heartbeat_lost`; the next heartbeat resolves it. `GET /api/v1/nodes`
-lists every node with its last heartbeat. In all-in-one mode this catches a stuck
+lists every node with its last heartbeat (`heartbeat`), next to its session
+status. In all-in-one mode this catches a stuck
 agent; with remote agents (M6) it catches dead nodes.
 
 **External dead man's switch.** If the whole server (or Zefir) dies, nothing is
@@ -253,7 +259,9 @@ The payloads are documented in the [API reference](api.md#live-events-sse).
 ## Logs
 
 `GET /api/v1/projects/{project}/services/{service}/logs` streams the output of a
-service's live container as Server-Sent Events (`log` events, then one `end`). The
+service's live container as Server-Sent Events (`log` events, then one `end`).
+For a service on several nodes it merges every node's output (or one node's,
+with `?node=`), and each line names its node. The
 agent owns runtime truth: it resolves which container is live and reads its stdout
 and stderr from Docker, with Docker's timestamp on every line. `since` is
 honored to the millisecond (Docker itself filters by whole seconds).

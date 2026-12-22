@@ -8,6 +8,7 @@
 	import AlertList from '#lib/components/organisms/AlertList.svelte';
 	import HealthTable from '#lib/components/organisms/HealthTable.svelte';
 	import NodeList from '#lib/components/organisms/NodeList.svelte';
+	import { applyLiveness } from '#lib/nodes.ts';
 	import { activity } from '#lib/stores/activity.svelte.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
 	import { api } from '#lib/stores/session.svelte.ts';
@@ -58,13 +59,7 @@
 			if (event.type === 'health_changed' || event.type === 'crash_loop' || event.type === 'crash_loop_recovered')
 				void loadHealth().catch(() => {});
 			else if (event.type === 'alert') void loadAlerts().catch(() => {});
-			else if (event.type === 'node_liveness') {
-				const { node, status, at } = event.data;
-				const known = nodes.some((n) => n.name === node);
-				nodes = known
-					? nodes.map((n) => (n.name === node ? { ...n, status, last_seen: at } : n))
-					: [...nodes, { name: node, status, last_seen: at }];
-			}
+			else if (event.type === 'node_liveness') nodes = applyLiveness(nodes, event.data);
 		});
 	});
 

@@ -83,43 +83,6 @@ impl ControlPlane {
         })
     }
 
-    /// Every node `service` runs on.
-    ///
-    /// # Errors
-    ///
-    /// `Conflict` when the placement selects no node (`409` "set a
-    /// placement" for an unplaced service on a fleet without a default node),
-    /// `Unavailable` without nodes or when one of them is not reachable.
-    pub(super) async fn service_nodes(
-        &self,
-        service: &Service,
-    ) -> Result<Vec<DirectoryEntry>, AppError> {
-        let views = self.node_views().await?;
-        placed(service, &views)?
-            .into_iter()
-            .map(|id| self.entry(id, &views))
-            .collect()
-    }
-
-    /// The first reachable node `service` runs on, for reads that one node
-    /// answers (logs, metrics, health) until per-node routes exist.
-    ///
-    /// # Errors
-    ///
-    /// Like [`Self::service_nodes`], when no node is reachable.
-    pub(super) async fn primary_node(&self, service: &Service) -> Result<DirectoryEntry, AppError> {
-        let views = self.node_views().await?;
-        let ids = placed(service, &views)?;
-        if let Some(entry) = ids.iter().find_map(|id| self.fleet.get(*id)) {
-            return Ok(entry);
-        }
-        // `resolve` never selects nothing; the first node names the error.
-        match ids.first() {
-            Some(id) => self.entry(*id, &views),
-            None => Err(PlacementError::NoNodes.into()),
-        }
-    }
-
     /// The reachable nodes among `ids` (best-effort work skips the others).
     pub(super) fn reachable(&self, ids: &BTreeSet<NodeId>) -> Vec<DirectoryEntry> {
         ids.iter().filter_map(|id| self.fleet.get(*id)).collect()

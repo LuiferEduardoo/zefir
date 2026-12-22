@@ -119,6 +119,16 @@ export interface Service {
 	shed: boolean;
 	created_at: number;
 	updated_at: number;
+	/** Each placed node's view of the service (`GET` of one service only). */
+	instances?: ServiceInstance[];
+}
+
+export type InstanceState = 'running' | 'unmonitored' | 'shed' | 'offline' | 'unknown';
+
+export interface ServiceInstance {
+	node: string;
+	state: InstanceState;
+	health: HealthState | null;
 }
 
 export interface MaskedSecret {
@@ -213,10 +223,30 @@ export interface ServiceHealth {
 	crash_looping?: boolean;
 }
 
-export interface NodeInfo {
-	name: string;
+export type NodeStatus = 'pending' | 'online' | 'offline' | 'revoked';
+
+export interface NodeHeartbeat {
 	status: 'online' | 'lost';
-	last_seen: number | null;
+	last_seen: number;
+}
+
+/** A node of `GET /nodes`. */
+export interface NodeInfo {
+	id: string;
+	name: string;
+	tags: string[];
+	/** The Control Plane's view of its session. */
+	status: NodeStatus;
+	local: boolean;
+	agent_version: string | null;
+	last_seen_at: number | null;
+	cert_fingerprint: string | null;
+	cert_not_after: number | null;
+	created_at: number;
+	/** The Control Plane reaches the node right now. */
+	connected: boolean;
+	/** The monitoring hub's view of its heartbeats. */
+	heartbeat: NodeHeartbeat | null;
 }
 
 export type Severity = 'info' | 'warning' | 'critical';

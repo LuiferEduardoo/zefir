@@ -3,7 +3,7 @@
 //! SQLite, the real cipher, a recording notifier and a fake agent.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,11 +34,12 @@ use zefir_domain::monitor::{
     Sample, SeriesPoint, ServiceRef,
 };
 use zefir_domain::ports::{
-    Clock, DeploymentRepository, ManualClock, Notifier, NotifyError, ReleaseRepository,
+    Clock, DeploymentRepository, ManualClock, NodeRepository as _, Notifier, NotifyError,
+    ReleaseRepository,
 };
 use zefir_domain::{
-    Alert, ChannelConfig, Deployment, DeploymentStatus, NodeName, ProjectName, ServiceId,
-    ServiceName, Timestamp,
+    Alert, ChannelConfig, Deployment, DeploymentStatus, Node, NodeId, NodeName, ProjectName,
+    ServiceId, ServiceName, Timestamp,
 };
 
 const NOW: i64 = 1_800_000_000_000;
@@ -475,6 +476,28 @@ async fn lost_heartbeats_raise_and_resolve_an_alert() {
     )
     .await;
     let node = NodeName::new("prod-1").unwrap();
+    // `GET /nodes` lists the fleet's `nodes` rows, with the hub's view of
+    // their heartbeats.
+    SqliteNodeRepository::new(h.pool.clone())
+        .insert(&Node {
+            id: NodeId::generate(),
+            name: node.clone(),
+            tags: BTreeSet::new(),
+            created_at: Timestamp::from_millis(NOW),
+        })
+        .await
+        .unwrap();
+    let prod = |nodes: Value| {
+        nodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == "prod-1")
+            .cloned()
+            .unwrap()
+    };
+    let (_, nodes) = h.api("GET", "/nodes", None).await;
+    assert_eq!(prod(nodes)["heartbeat"], Value::Null);
     h.hub
         .heartbeat(Heartbeat {
             node: node.clone(),
@@ -485,7 +508,7 @@ async fn lost_heartbeats_raise_and_resolve_an_alert() {
     h.hub.check_heartbeats().await;
     assert_eq!(h.notifier.titles(), Vec::<String>::new());
     let (_, nodes) = h.api("GET", "/nodes", None).await;
-    assert_eq!(nodes[0]["status"], "online");
+    assert_eq!(prod(nodes)["heartbeat"]["status"], "online");
 
     h.clock.advance(Duration::from_secs(1));
     h.hub.check_heartbeats().await;
@@ -495,7 +518,15 @@ async fn lost_heartbeats_raise_and_resolve_an_alert() {
         ["Node prod-1 stopped sending heartbeats"]
     );
     let (_, nodes) = h.api("GET", "/nodes", None).await;
-    assert_eq!(nodes[0]["status"], "lost");
+    // The local node comes first (by name), connected through its embedded
+    // agent.
+    assert_eq!(nodes[0]["name"], "local");
+    assert_eq!(nodes[0]["connected"], true);
+    let prod = prod(nodes);
+    assert_eq!(prod["heartbeat"]["status"], "lost");
+    // The session status is the Control Plane's, not the hub's.
+    assert_eq!(prod["status"], "pending");
+    assert_eq!(prod["connected"], false);
 
     h.hub
         .heartbeat(Heartbeat {
@@ -671,7 +702,6 @@ async fn monitoring_endpoints_need_monitoring_and_a_token() {
     for uri in [
         "/api/v1/alerts",
         "/api/v1/alert-channels",
-        "/api/v1/nodes",
         "/api/v1/events",
         "/api/v1/health",
         "/api/v1/metrics/host",

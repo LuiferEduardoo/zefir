@@ -1,5 +1,10 @@
-//! Fleet administration endpoints (scope `admin`): node enrollment tokens,
-//! node tags and node revocation. Payloads are documented in `docs/api.md#nodes`.
+//! Fleet endpoints. Payloads are documented in `docs/api.md#nodes`.
+//!
+//! - `GET /nodes`, `GET /nodes/{node}` (scope `read`): the fleet and one node
+//!   with the services placed on it. A node's metrics, health and shedding
+//!   live in [`super::monitoring`] and [`super::shedding`].
+//!
+//! The rest needs the `admin` scope:
 //!
 //! - `GET /nodes/enroll-tokens`, `POST /nodes/enroll-tokens` (the response
 //!   carries the token and the install command, shown only once),
@@ -16,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zefir_domain::{EnrollTokenId, ValidationError};
 
-use super::dto::{EnrollTokenDto, NodeDto};
+use super::dto::{EnrollTokenDto, NodeDetailDto, NodeDto, NodeInfoDto};
 use super::{ApiError, ApiResult, AppState};
 use crate::app::{AppError, NewEnrollToken, Principal};
 
@@ -30,6 +35,19 @@ pub(super) struct EnrollTokenBody {
     tags: Vec<String>,
     /// The token's lifetime in seconds (60 to 86 400; default 900).
     ttl_secs: Option<u64>,
+}
+
+/// `GET /nodes`: every node, by name.
+pub(super) async fn list_nodes(State(app): State<AppState>) -> ApiResult<Json<Vec<NodeInfoDto>>> {
+    Ok(Json(app.nodes().await?.iter().map(Into::into).collect()))
+}
+
+/// `GET /nodes/{node}`: the node and the services placed on it.
+pub(super) async fn get_node(
+    State(app): State<AppState>,
+    Path(node): Path<String>,
+) -> ApiResult<Json<NodeDetailDto>> {
+    Ok(Json((&app.node(&node).await?).into()))
 }
 
 /// `GET /nodes/enroll-tokens`.

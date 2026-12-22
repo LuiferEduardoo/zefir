@@ -225,7 +225,7 @@ async fn services_without_a_placement_need_one_on_a_fleet_of_remote_nodes() {
         matches!(&err, AppError::Conflict(message) if message.contains("set a placement")),
         "{err}"
     );
-    let err = h.app.start_service("shop", "api").await.unwrap_err();
+    let err = h.app.start_service("shop", "api", None).await.unwrap_err();
     assert!(matches!(err, AppError::Conflict(_)), "{err}");
 }
 

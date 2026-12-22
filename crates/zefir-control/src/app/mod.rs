@@ -9,6 +9,7 @@ mod enroll;
 mod fleet;
 mod logs;
 mod monitoring;
+mod nodes;
 mod placement;
 mod secrets;
 mod shedding;
@@ -35,7 +36,6 @@ use zefir_domain::{
 };
 use zeroize::Zeroizing;
 
-use crate::agent::NodeAgent;
 use crate::fleet::{AgentDirectory, DirectoryEntry, FleetServer, NoDefaultNode};
 use crate::monitoring::MonitoringHub;
 use crate::webhook::WebhookError;
@@ -48,9 +48,11 @@ pub use deploys::{NODE_OFFLINE, NodeDeployment, Rollout};
 pub use enroll::{CreatedEnrollToken, EnrollmentPorts, NewEnrollToken};
 pub use fleet::LocalAgent;
 pub use logs::{
-    DEFAULT_LOG_TAIL, LogsInput, MAX_LOG_LINE_BYTES, MAX_LOG_STREAMS, MAX_LOG_TAIL, ServiceLogs,
+    DEFAULT_LOG_TAIL, LogsInput, MAX_LOG_LINE_BYTES, MAX_LOG_STREAMS, MAX_LOG_TAIL, NodeLogLine,
+    ServiceLogs,
 };
 pub use monitoring::RangeInput;
+pub use nodes::{InstanceState, NodeDetail, NodeInfo, ServiceInstance};
 pub use secrets::SecretTarget;
 pub use shedding::{RecoveryInput, ShedPolicyInput, TriggerInput};
 
@@ -60,6 +62,10 @@ pub enum AppError {
     /// The request is malformed or violates a domain rule (`400`).
     #[error(transparent)]
     Invalid(#[from] ValidationError),
+    /// The request leaves out a choice the Control Plane cannot make for it,
+    /// such as which node to ask (`400`). The message is returned.
+    #[error("{0}")]
+    BadRequest(String),
     /// Missing or invalid credentials or signature (`401`). The reason is logged,
     /// never returned.
     #[error("unauthorized")]
@@ -315,20 +321,15 @@ impl ControlPlane {
     /// The node that node-level operations without a node (host metrics,
     /// health, shedding) are sent to ([`AgentDirectory::default_node`]).
     /// Service operations go to the service's placement instead
-    /// ([`Self::service_nodes`]).
+    /// ([`Self::select_nodes`]).
     fn target(&self) -> Result<DirectoryEntry, AppError> {
         self.fleet.default_node().map_err(|err| match err {
             NoDefaultNode::Empty => AppError::Unavailable(
                 "no agent is attached to this Control Plane (start it with --with-agent)"
                     .to_owned(),
             ),
-            NoDefaultNode::Ambiguous(_) => AppError::Conflict(format!("{err}: specify a node")),
+            NoDefaultNode::Ambiguous(_) => AppError::BadRequest(format!("{err}: specify a node")),
         })
-    }
-
-    /// The agent of [`Self::target`].
-    fn agent(&self) -> Result<Arc<dyn NodeAgent>, AppError> {
-        Ok(self.target()?.agent)
     }
 
     /// Runs `task` in the background, tracked so [`Self::shutdown`] can wait for it.

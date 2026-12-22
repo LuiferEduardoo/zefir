@@ -1,8 +1,9 @@
-//! Priority Shedding endpoints: status, policy and operator actions. Payloads are
-//! documented in `docs/api.md`.
+//! Priority Shedding endpoints: status, policy and operator actions, of the
+//! default node (`/shedding/…`) or of one node (`/nodes/{node}/shedding/…`).
+//! Payloads are documented in `docs/api.md`.
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use serde_json::{Value, json};
 use zefir_agent::shedding::ShedStatus;
 use zefir_domain::Timestamp;
@@ -50,33 +51,94 @@ pub fn policy_json(status: &ShedStatus) -> Value {
     })
 }
 
+// Every route exists for the default node (`/shedding/…`, the local node or
+// the only node) and for one node (`/nodes/{node}/shedding/…`).
+
 pub(super) async fn status(State(app): State<AppState>) -> ApiResult<Json<Value>> {
-    Ok(Json(status_json(&app.shedding().await?)))
+    Ok(Json(status_json(&app.shedding(None).await?)))
+}
+
+pub(super) async fn node_status(
+    State(app): State<AppState>,
+    Path(node): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(status_json(&app.shedding(Some(&node)).await?)))
 }
 
 pub(super) async fn get_policy(State(app): State<AppState>) -> ApiResult<Json<Value>> {
-    Ok(Json(policy_json(&app.shedding().await?)))
+    Ok(Json(policy_json(&app.shedding(None).await?)))
+}
+
+pub(super) async fn node_get_policy(
+    State(app): State<AppState>,
+    Path(node): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(policy_json(&app.shedding(Some(&node)).await?)))
 }
 
 pub(super) async fn put_policy(
     State(app): State<AppState>,
     Json(input): Json<ShedPolicyInput>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(policy_json(&app.set_shed_policy(input).await?)))
+    Ok(Json(policy_json(&app.set_shed_policy(None, input).await?)))
+}
+
+pub(super) async fn node_put_policy(
+    State(app): State<AppState>,
+    Path(node): Path<String>,
+    Json(input): Json<ShedPolicyInput>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(policy_json(
+        &app.set_shed_policy(Some(&node), input).await?,
+    )))
 }
 
 pub(super) async fn reset_policy(State(app): State<AppState>) -> ApiResult<Json<Value>> {
-    Ok(Json(policy_json(&app.reset_shed_policy().await?)))
+    Ok(Json(policy_json(&app.reset_shed_policy(None).await?)))
+}
+
+pub(super) async fn node_reset_policy(
+    State(app): State<AppState>,
+    Path(node): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(policy_json(
+        &app.reset_shed_policy(Some(&node)).await?,
+    )))
 }
 
 pub(super) async fn release_all(State(app): State<AppState>) -> ApiResult<Json<Value>> {
-    Ok(Json(status_json(&app.release_all_shed().await?)))
+    Ok(Json(status_json(&app.release_all_shed(None).await?)))
+}
+
+pub(super) async fn node_release_all(
+    State(app): State<AppState>,
+    Path(node): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(status_json(&app.release_all_shed(Some(&node)).await?)))
 }
 
 pub(super) async fn pause(State(app): State<AppState>) -> ApiResult<Json<Value>> {
-    Ok(Json(status_json(&app.pause_shedding(true).await?)))
+    Ok(Json(status_json(&app.pause_shedding(None, true).await?)))
+}
+
+pub(super) async fn node_pause(
+    State(app): State<AppState>,
+    Path(node): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(status_json(
+        &app.pause_shedding(Some(&node), true).await?,
+    )))
 }
 
 pub(super) async fn resume(State(app): State<AppState>) -> ApiResult<Json<Value>> {
-    Ok(Json(status_json(&app.pause_shedding(false).await?)))
+    Ok(Json(status_json(&app.pause_shedding(None, false).await?)))
+}
+
+pub(super) async fn node_resume(
+    State(app): State<AppState>,
+    Path(node): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(status_json(
+        &app.pause_shedding(Some(&node), false).await?,
+    )))
 }

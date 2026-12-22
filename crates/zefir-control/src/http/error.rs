@@ -23,7 +23,7 @@ impl ApiError {
     #[must_use]
     pub fn status_of(err: &AppError) -> StatusCode {
         match err {
-            AppError::Invalid(_) => StatusCode::BAD_REQUEST,
+            AppError::Invalid(_) | AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             AppError::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
             AppError::Forbidden(_) => StatusCode::FORBIDDEN,
@@ -40,6 +40,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match &self.0 {
             AppError::Invalid(err) => (StatusCode::BAD_REQUEST, err.to_string()),
+            AppError::BadRequest(message) => (StatusCode::BAD_REQUEST, message.clone()),
             AppError::Unauthorized(reason) => {
                 warn!(reason = %reason, "unauthorized request");
                 (StatusCode::UNAUTHORIZED, "unauthorized".to_owned())

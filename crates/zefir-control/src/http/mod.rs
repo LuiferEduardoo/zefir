@@ -11,8 +11,10 @@
 //!   scope per route (see [`router`]), including the monitoring
 //!   endpoints ([`monitoring`]), the live event stream `GET /api/v1/events`
 //!   and service logs (Server-Sent Events), and Priority Shedding ([`shedding`]:
-//!   `/api/v1/shedding/{status,policy,release-all,pause,resume}`), and node
-//!   enrollment tokens, tags and revocation ([`nodes`]).
+//!   `/api/v1/shedding/{status,policy,release-all,pause,resume}`), the fleet
+//!   ([`nodes`]: `/api/v1/nodes`, one node and its metrics, health and
+//!   shedding under `/api/v1/nodes/{node}/…`), and node enrollment tokens,
+//!   tags and revocation.
 //!
 //! - Every other path serves the embedded [`dashboard`] (an SPA: unknown paths
 //!   get its `index.html`; unknown `/api/…` paths answer `404`).
@@ -67,7 +69,14 @@ type ApiResult<T> = Result<T, ApiError>;
 /// the caller's own session (`/auth/*`, `/users/me/password`), `deploy` for
 /// deployments, rollbacks and start/stop/restart, and `admin` for everything
 /// else (catalog, secrets, webhook secrets, alert channels, shedding, users,
-/// tokens, node enrollment, tags and revocation, and the audit log). Mutating requests are recorded in the audit log.
+/// tokens, node enrollment, tags and revocation, a node's shedding, and the
+/// audit log). Mutating requests are recorded in the audit log.
+///
+/// Node-level reads and actions without a node (`/metrics/host`, `/health`,
+/// `/shedding/…`) target the default node (the local node, or the only one)
+/// and answer `400` "specify a node" when there is none to choose; `?node=`
+/// (or `/nodes/{node}/…`) names the node. Service start/stop/restart,
+/// metrics, health and logs take `?node=` too.
 pub fn router(app: Arc<ControlPlane>) -> Router {
     const SVC: &str = "/projects/{project}/services/{service}";
     let read = Router::new()
@@ -84,7 +93,15 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route(&format!("{SVC}/health"), get(mon::service_health))
         .route("/metrics/host", get(mon::host_metrics))
         .route("/health", get(mon::health))
-        .route("/nodes", get(mon::nodes))
+        .route("/nodes", get(nodes::list_nodes))
+        .route("/nodes/{node}", get(nodes::get_node))
+        .route("/nodes/{node}/metrics", get(mon::node_metrics))
+        .route("/nodes/{node}/health", get(mon::node_health))
+        .route("/nodes/{node}/shedding/status", get(shedding::node_status))
+        .route(
+            "/nodes/{node}/shedding/policy",
+            get(shedding::node_get_policy),
+        )
         .route("/alerts", get(mon::alerts))
         .route("/alert-channels", get(mon::list_channels))
         .route("/alert-channels/{id}", get(mon::get_channel))
@@ -166,6 +183,16 @@ fn admin_routes(svc: &str) -> Router<AppState> {
         .route("/shedding/release-all", post(shedding::release_all))
         .route("/shedding/pause", post(shedding::pause))
         .route("/shedding/resume", post(shedding::resume))
+        .route(
+            "/nodes/{node}/shedding/policy",
+            put(shedding::node_put_policy).delete(shedding::node_reset_policy),
+        )
+        .route(
+            "/nodes/{node}/shedding/release-all",
+            post(shedding::node_release_all),
+        )
+        .route("/nodes/{node}/shedding/pause", post(shedding::node_pause))
+        .route("/nodes/{node}/shedding/resume", post(shedding::node_resume))
         .route("/users", get(admin::list_users).post(admin::create_user))
         .route("/users/{id}", delete(admin::delete_user))
         .route("/tokens", get(admin::list_tokens).post(admin::create_token))
@@ -368,12 +395,16 @@ async fn create_service(
     ))
 }
 
+/// One service, with each placed node's view of it (`instances`).
 async fn get_service(
     State(app): State<AppState>,
     Path((project, service)): Path<(String, String)>,
 ) -> ApiResult<Json<ServiceDto>> {
     let (service, domains) = app.service(&project, &service).await?;
-    Ok(Json(ServiceDto::new(&service, &domains)))
+    let instances = app.instances(&service).await?;
+    let mut dto = ServiceDto::new(&service, &domains);
+    dto.instances = Some(instances.iter().map(Into::into).collect());
+    Ok(Json(dto))
 }
 
 async fn update_service(
@@ -396,24 +427,30 @@ async fn delete_service(
 async fn start_service(
     State(app): State<AppState>,
     Path((project, service)): Path<(String, String)>,
+    Query(query): Query<mon::NodeQuery>,
 ) -> ApiResult<StatusCode> {
-    app.start_service(&project, &service).await?;
+    app.start_service(&project, &service, query.node.as_deref())
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn stop_service(
     State(app): State<AppState>,
     Path((project, service)): Path<(String, String)>,
+    Query(query): Query<mon::NodeQuery>,
 ) -> ApiResult<StatusCode> {
-    app.stop_service(&project, &service).await?;
+    app.stop_service(&project, &service, query.node.as_deref())
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn restart_service(
     State(app): State<AppState>,
     Path((project, service)): Path<(String, String)>,
+    Query(query): Query<mon::NodeQuery>,
 ) -> ApiResult<StatusCode> {
-    app.restart_service(&project, &service).await?;
+    app.restart_service(&project, &service, query.node.as_deref())
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

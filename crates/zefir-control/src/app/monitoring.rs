@@ -65,56 +65,69 @@ impl ControlPlane {
         })
     }
 
-    /// Host metrics of the node.
+    /// Host metrics of `node`, or of the default node.
     ///
     /// # Errors
     ///
-    /// `Invalid` range, `Unavailable` without an agent or monitoring.
-    pub async fn host_metrics(&self, range: RangeInput) -> Result<MetricSeries, AppError> {
+    /// `Invalid` range, the errors of choosing the node (`400` "specify a
+    /// node" with several remote nodes and no local one, `404`, `409`
+    /// revoked), `Unavailable` when the node is offline or runs no monitor.
+    pub async fn host_metrics(
+        &self,
+        node: Option<&str>,
+        range: RangeInput,
+    ) -> Result<MetricSeries, AppError> {
         let query = self.query(MetricSubject::Host, range)?;
-        Ok(self.agent()?.metrics(query).await?)
+        let node = self.node_target(node).await?;
+        Ok(node.agent.metrics(query).await?)
     }
 
-    /// Metrics of a service's live container, from the first node it is placed
-    /// on.
+    /// Metrics of a service's live container on `node`, or on the only node
+    /// it is placed on.
     ///
     /// # Errors
     ///
-    /// `NotFound` service, `Invalid` range, `Unavailable`.
+    /// `NotFound` service, `Invalid` range, `BadRequest` ("specify a node")
+    /// for a service on several nodes without `node`, `Conflict` when `node`
+    /// does not run it, `Unavailable`.
     pub async fn service_metrics(
         &self,
         project: &str,
         service: &str,
+        node: Option<&str>,
         range: RangeInput,
     ) -> Result<MetricSeries, AppError> {
         let (_, service) = self.find_service(project, service).await?;
         let query = self.query(MetricSubject::Service(service.id), range)?;
-        let node = self.primary_node(&service).await?;
+        let node = self.service_node(&service, node).await?;
         Ok(node.agent.metrics(query).await?)
     }
 
-    /// The health of every monitored service.
+    /// The health of every service monitored by `node`, or by the default
+    /// node.
     ///
     /// # Errors
     ///
-    /// `Unavailable` without an agent or monitoring.
-    pub async fn health(&self) -> Result<Vec<ServiceHealth>, AppError> {
-        Ok(self.agent()?.health().await?)
+    /// Like [`Self::host_metrics`].
+    pub async fn health(&self, node: Option<&str>) -> Result<Vec<ServiceHealth>, AppError> {
+        Ok(self.node_target(node).await?.agent.health().await?)
     }
 
-    /// The health of one service; `None` if it is not monitored (stopped, shed,
-    /// never deployed, being deployed, or internal without a probe).
+    /// The health of one service on `node`, or on the only node it is placed
+    /// on; `None` if that node does not monitor it (stopped, shed, never
+    /// deployed, being deployed, or internal without a probe).
     ///
     /// # Errors
     ///
-    /// `NotFound` service, `Unavailable`.
+    /// Like [`Self::service_metrics`].
     pub async fn service_health(
         &self,
         project: &str,
         service: &str,
+        node: Option<&str>,
     ) -> Result<Option<ServiceHealth>, AppError> {
         let (_, service) = self.find_service(project, service).await?;
-        let node = self.primary_node(&service).await?;
+        let node = self.service_node(&service, node).await?;
         Ok(node
             .agent
             .health()

@@ -10,7 +10,7 @@ does can be scripted with an [API token](api.md#api-tokens).
 
 | Page | What it does |
 |---|---|
-| Overview | Nodes, service health, open alerts, recent deployments and a live activity feed from [`/events`](api.md#live-events-sse). |
+| Overview | Nodes (from [`/nodes`](api.md#nodes): session status and heartbeats, updated live), service health, open alerts, recent deployments and a live activity feed from [`/events`](api.md#live-events-sse). |
 | Projects | Create and delete projects, list their services, manage project secrets. |
 | Service | Start, stop, restart, deploy an image, roll back (to the previous or any release), edit the configuration (tier, port, domains, environment, secret references, probe, migration command), service secrets, rotate the webhook secret, delete. Links to its logs and metrics. |
 | Deployments | Recent deployments of every service; a deployment's page follows its progress until it finishes. |

@@ -3,13 +3,13 @@
 #![allow(missing_docs)]
 
 use serde::Serialize;
-use zefir_domain::monitor::ServiceRef;
+use zefir_domain::monitor::{HealthState, ServiceRef};
 use zefir_domain::{
     ApiToken, AuditEntry, Deployment, DeploymentEvent, EnrollToken, Exposure, NodeRecord, NodeTag,
     ProbeKind, Project, Release, Secret, SecretScope, Service, ServiceDomain, Timestamp, User,
 };
 
-use crate::app::Rollout;
+use crate::app::{NodeDetail, NodeInfo, Rollout, ServiceInstance};
 
 /// The placeholder shown instead of a secret value.
 pub const MASK: &str = "********";
@@ -70,6 +70,30 @@ pub struct ServiceDto {
     pub placement: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Each placed node's view of the service (`GET` of one service only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instances: Option<Vec<InstanceDto>>,
+}
+
+/// One node's view of a service.
+#[derive(Debug, Serialize)]
+pub struct InstanceDto {
+    /// The node's name.
+    pub node: String,
+    /// `running`, `unmonitored`, `shed`, `offline` or `unknown`.
+    pub state: &'static str,
+    /// The health the node's monitor tracks; `null` unless `running`.
+    pub health: Option<&'static str>,
+}
+
+impl From<&ServiceInstance> for InstanceDto {
+    fn from(i: &ServiceInstance) -> Self {
+        Self {
+            node: i.node.as_str().to_owned(),
+            state: i.state.as_str(),
+            health: i.health.map(HealthState::as_str),
+        }
+    }
 }
 
 impl ServiceDto {
@@ -111,6 +135,7 @@ impl ServiceDto {
             placement: s.placement.as_ref().map(ToString::to_string),
             created_at: s.created_at.as_millis(),
             updated_at: s.updated_at.as_millis(),
+            instances: None,
         }
     }
 }
@@ -391,6 +416,58 @@ impl From<&NodeRecord> for NodeDto {
             cert_fingerprint: r.certificate.as_ref().map(|c| c.fingerprint.clone()),
             cert_not_after: r.certificate.as_ref().map(|c| c.not_after.as_millis()),
             created_at: r.node.created_at.as_millis(),
+        }
+    }
+}
+
+/// A node as `GET /nodes` lists it: its record plus what the Control Plane
+/// sees now.
+#[derive(Debug, Serialize)]
+pub struct NodeInfoDto {
+    #[serde(flatten)]
+    pub node: NodeDto,
+    /// The Control Plane reaches the node now (embedded agent, or a remote
+    /// node holding a session).
+    pub connected: bool,
+    /// The monitoring hub's view of its heartbeats; `null` without monitoring
+    /// or before the first one.
+    pub heartbeat: Option<HeartbeatDto>,
+}
+
+/// Heartbeat liveness of a node.
+#[derive(Debug, Serialize)]
+pub struct HeartbeatDto {
+    /// `online` or `lost`.
+    pub status: &'static str,
+    pub last_seen: i64,
+}
+
+impl From<&NodeInfo> for NodeInfoDto {
+    fn from(i: &NodeInfo) -> Self {
+        Self {
+            node: (&i.record).into(),
+            connected: i.connected,
+            heartbeat: i.heartbeat.map(|l| HeartbeatDto {
+                status: if l.lost { "lost" } else { "online" },
+                last_seen: l.last_seen.as_millis(),
+            }),
+        }
+    }
+}
+
+/// `GET /nodes/{node}`: [`NodeInfoDto`] plus the services placed on it.
+#[derive(Debug, Serialize)]
+pub struct NodeDetailDto {
+    #[serde(flatten)]
+    pub node: NodeInfoDto,
+    pub services: Vec<ServiceRefDto>,
+}
+
+impl From<&NodeDetail> for NodeDetailDto {
+    fn from(d: &NodeDetail) -> Self {
+        Self {
+            node: (&d.info).into(),
+            services: d.services.iter().map(Into::into).collect(),
         }
     }
 }

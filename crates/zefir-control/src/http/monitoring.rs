@@ -1,5 +1,6 @@
-//! Monitoring endpoints: metrics, health, nodes, alerts, alert channels and the
-//! live event stream (Server-Sent Events). Payloads are documented in
+//! Monitoring endpoints: metrics and health (of the default node, of a node
+//! with `?node=` or `/nodes/{node}/…`, of a service), alerts, alert channels and
+//! the live event stream (Server-Sent Events). Payloads are documented in
 //! `docs/api.md`.
 
 use std::convert::Infallible;
@@ -200,16 +201,19 @@ pub fn live_json(event: &LiveEvent) -> (&'static str, Value) {
 
 // --- Handlers -------------------------------------------------------------------
 
+/// The query of metrics routes: a range and, outside `/nodes/{node}/…`, the
+/// node to ask.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RangeQuery {
     from: Option<i64>,
     to: Option<i64>,
     resolution: Option<String>,
+    node: Option<String>,
 }
 
 impl RangeQuery {
-    fn input(self) -> Result<RangeInput, AppError> {
+    fn input(&self) -> Result<RangeInput, AppError> {
         Ok(RangeInput {
             from: self.from,
             to: self.to,
@@ -218,34 +222,95 @@ impl RangeQuery {
     }
 }
 
+/// `?node=<name>`: the node a node-level or service read or command targets.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NodeQuery {
+    pub(super) node: Option<String>,
+}
+
+/// Refuses `?node=` on a `/nodes/{node}/…` route, which names its node.
+fn no_node_query(node: Option<&String>) -> Result<(), AppError> {
+    match node {
+        Some(_) => Err(AppError::BadRequest(
+            "the node is in the path: remove `node` from the query".to_owned(),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// `GET /metrics/host[?node=]`: host metrics of a node (the default node
+/// without `node`).
 pub(super) async fn host_metrics(
     State(app): State<AppState>,
     Query(range): Query<RangeQuery>,
 ) -> ApiResult<Json<Value>> {
-    let series = app.host_metrics(range.input()?).await?;
+    let series = app
+        .host_metrics(range.node.as_deref(), range.input()?)
+        .await?;
     Ok(Json(series_json(&series)))
 }
 
+/// `GET /nodes/{node}/metrics`: host metrics of the node.
+pub(super) async fn node_metrics(
+    State(app): State<AppState>,
+    Path(node): Path<String>,
+    Query(range): Query<RangeQuery>,
+) -> ApiResult<Json<Value>> {
+    no_node_query(range.node.as_ref())?;
+    let series = app.host_metrics(Some(&node), range.input()?).await?;
+    Ok(Json(series_json(&series)))
+}
+
+/// `GET …/services/{service}/metrics[?node=]`.
 pub(super) async fn service_metrics(
     State(app): State<AppState>,
     Path((project, service)): Path<(String, String)>,
     Query(range): Query<RangeQuery>,
 ) -> ApiResult<Json<Value>> {
     let series = app
-        .service_metrics(&project, &service, range.input()?)
+        .service_metrics(&project, &service, range.node.as_deref(), range.input()?)
         .await?;
     Ok(Json(series_json(&series)))
 }
 
-pub(super) async fn health(State(app): State<AppState>) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(app.health().await?.iter().map(health_json).collect()))
+/// `GET /health[?node=]`: the health of every service a node monitors.
+pub(super) async fn health(
+    State(app): State<AppState>,
+    Query(query): Query<NodeQuery>,
+) -> ApiResult<Json<Vec<Value>>> {
+    Ok(Json(
+        app.health(query.node.as_deref())
+            .await?
+            .iter()
+            .map(health_json)
+            .collect(),
+    ))
 }
 
+/// `GET /nodes/{node}/health`.
+pub(super) async fn node_health(
+    State(app): State<AppState>,
+    Path(node): Path<String>,
+) -> ApiResult<Json<Vec<Value>>> {
+    Ok(Json(
+        app.health(Some(&node))
+            .await?
+            .iter()
+            .map(health_json)
+            .collect(),
+    ))
+}
+
+/// `GET …/services/{service}/health[?node=]`.
 pub(super) async fn service_health(
     State(app): State<AppState>,
     Path((project, service)): Path<(String, String)>,
+    Query(query): Query<NodeQuery>,
 ) -> ApiResult<Json<Value>> {
-    let health = app.service_health(&project, &service).await?;
+    let health = app
+        .service_health(&project, &service, query.node.as_deref())
+        .await?;
     Ok(Json(match health {
         Some(h) => {
             let mut body = health_json(&h);
@@ -254,22 +319,6 @@ pub(super) async fn service_health(
         }
         None => json!({ "state": "unknown", "monitored": false }),
     }))
-}
-
-pub(super) async fn nodes(State(app): State<AppState>) -> ApiResult<Json<Vec<Value>>> {
-    let hub = app.monitoring()?;
-    Ok(Json(
-        hub.nodes()
-            .iter()
-            .map(|(name, l)| {
-                json!({
-                    "name": name.as_str(),
-                    "status": if l.lost { "lost" } else { "online" },
-                    "last_seen": l.last_seen.as_millis(),
-                })
-            })
-            .collect(),
-    ))
 }
 
 #[derive(Debug, Default, Deserialize)]

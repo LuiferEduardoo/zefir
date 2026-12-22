@@ -243,8 +243,16 @@ Service operations go to the nodes of the service's placement
 `zefir_domain::resolve` over the `nodes` rows (the local row only while the
 embedded agent runs): without a placement, the default node (the local node,
 otherwise the only node; `409` "set a placement" with several remote nodes and
-no local one). Node-level operations (host metrics, health, shedding) target the
-default node until per-node routes exist. `ControlPlane::desired_source` is the
+no local one). Node-level operations (host metrics, health, shedding) take an
+optional node (`/nodes/{node}/…`, `?node=`, `app::nodes`); without one they
+target `AgentDirectory::default_node` and answer `400` "specify a node" when it
+is ambiguous. Service operations take one too (`ControlPlane::select_nodes`):
+start/stop/restart go to every placed node or the named one (a shared
+running/stopped intent cannot differ per node), metrics and health need a node
+when the service runs on several, and logs merge every node's stream
+(`futures::stream::SelectAll`), tagging each line with its node. `GET` of a
+service asks each placed node for its health and shed list at once
+(`ControlPlane::instances`). `ControlPlane::desired_source` is the
 fleet server's `DesiredSource`, and `ControlPlane::push_desired` sends a remote
 node a fresh complete `DesiredSnapshot` (`FleetServer::push_desired`) when a
 service placed on it, a secret of such a service, or its tags change; nodes a

@@ -417,15 +417,20 @@ impl ControlPlane {
         Ok(())
     }
 
-    /// Starts a deployed service on every node it is placed on.
+    /// Starts a deployed service on every node it is placed on, or on `node`
+    /// only.
     ///
     /// # Errors
     ///
-    /// `Unavailable` without an agent or when a node is offline, `Conflict` if
-    /// never deployed or without a placement the fleet can resolve.
-    pub async fn start_service(&self, project: &str, name: &str) -> Result<(), AppError> {
+    /// The errors of [`Self::stop_service`].
+    pub async fn start_service(
+        &self,
+        project: &str,
+        name: &str,
+        node: Option<&str>,
+    ) -> Result<(), AppError> {
         let (def, nodes) = self
-            .set_desired_state(project, name, DesiredState::Running)
+            .set_desired_state(project, name, node, DesiredState::Running)
             .await?;
         let mut first_error = None;
         for node in nodes {
@@ -437,14 +442,28 @@ impl ControlPlane {
         first_error.map_or(Ok(()), |err| Err(err.into()))
     }
 
-    /// Stops a deployed service; its domains answer `503`.
+    /// Stops a deployed service (its domains answer `503`) on every node it
+    /// is placed on, or on `node` only. Every node is tried; the first
+    /// failure is returned.
+    ///
+    /// The running/stopped intent is one per service: with `node`, the
+    /// command is refused unless the intent already is the requested one or
+    /// the service runs on that node alone.
     ///
     /// # Errors
     ///
-    /// `Unavailable` without an agent, `Conflict` if never deployed.
-    pub async fn stop_service(&self, project: &str, name: &str) -> Result<(), AppError> {
+    /// `NotFound` service, placement errors and `Conflict` when the service
+    /// is never deployed, is not placed on `node` or would need an intent of
+    /// its own on `node`; `Unavailable` without an agent or when a node is
+    /// offline; the errors of choosing `node` (`404`, `409` revoked).
+    pub async fn stop_service(
+        &self,
+        project: &str,
+        name: &str,
+        node: Option<&str>,
+    ) -> Result<(), AppError> {
         let (def, nodes) = self
-            .set_desired_state(project, name, DesiredState::Stopped)
+            .set_desired_state(project, name, node, DesiredState::Stopped)
             .await?;
         let mut first_error = None;
         for node in nodes {
@@ -456,14 +475,20 @@ impl ControlPlane {
         first_error.map_or(Ok(()), |err| Err(err.into()))
     }
 
-    /// Restarts a deployed service.
+    /// Restarts a deployed service on every node it is placed on, or on
+    /// `node` only.
     ///
     /// # Errors
     ///
-    /// `Unavailable` without an agent, `Conflict` if never deployed.
-    pub async fn restart_service(&self, project: &str, name: &str) -> Result<(), AppError> {
+    /// The errors of [`Self::stop_service`].
+    pub async fn restart_service(
+        &self,
+        project: &str,
+        name: &str,
+        node: Option<&str>,
+    ) -> Result<(), AppError> {
         let (def, nodes) = self
-            .set_desired_state(project, name, DesiredState::Running)
+            .set_desired_state(project, name, node, DesiredState::Running)
             .await?;
         let mut first_error = None;
         for node in nodes {
@@ -476,17 +501,31 @@ impl ControlPlane {
     }
 
     /// Records `state` as the service's intent and returns its definition and
-    /// the nodes to send it to (resolved first: nothing changes when they
-    /// cannot be reached).
+    /// the nodes to send it to: every node it is placed on, or `node` only
+    /// (resolved first: nothing changes when they cannot be reached).
+    ///
+    /// The intent is shared by every node of the service, so changing it for
+    /// one node of several is refused (`409`): the others would follow it at
+    /// their next desired-state snapshot.
     async fn set_desired_state(
         &self,
         project: &str,
         name: &str,
+        node: Option<&str>,
         state: DesiredState,
     ) -> Result<(ServiceDefinition, Vec<DirectoryEntry>), AppError> {
         let (project, mut service) = self.find_service(project, name).await?;
-        let nodes = self.service_nodes(&service).await?;
+        let (nodes, placed) = self.select_nodes(&service, node).await?;
         if service.desired_state != state {
+            if let (Some(node), true) = (node, placed > 1) {
+                return Err(AppError::Conflict(format!(
+                    "service `{}` is {} on its {placed} nodes and that state is shared: {} it on \
+                     every node (without a node) rather than on `{node}` alone",
+                    service.name,
+                    intent(service.desired_state),
+                    verb(state),
+                )));
+            }
             service.desired_state = state;
             service.updated_at = self.clock.now();
             self.repos.services.update(&service).await?;
@@ -586,5 +625,21 @@ impl ControlPlane {
             }
         }
         Ok(nodes)
+    }
+}
+
+/// How a service's intent reads in a message.
+const fn intent(state: DesiredState) -> &'static str {
+    match state {
+        DesiredState::Running => "running",
+        DesiredState::Stopped => "stopped",
+    }
+}
+
+/// The operation that sets `state`.
+const fn verb(state: DesiredState) -> &'static str {
+    match state {
+        DesiredState::Running => "start",
+        DesiredState::Stopped => "stop",
     }
 }

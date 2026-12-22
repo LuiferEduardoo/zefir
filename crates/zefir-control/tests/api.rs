@@ -1290,7 +1290,12 @@ async fn service_logs_stream_as_server_sent_events() {
         events[0],
         (
             "log".to_owned(),
-            json!({ "stream": "stdout", "line": "listening on :8080", "at": 1_000 })
+            json!({
+                "node": "local",
+                "stream": "stdout",
+                "line": "listening on :8080",
+                "at": 1_000,
+            })
         )
     );
     assert_eq!(events[1].1["stream"], "stderr");
