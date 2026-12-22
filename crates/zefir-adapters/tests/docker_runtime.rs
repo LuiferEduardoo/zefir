@@ -46,6 +46,7 @@ fn whoami_spec(name: &str, networks: &[(&str, &[&str])]) -> ContainerSpec {
             .collect(),
         published_ports: vec![],
         mounts: vec![],
+        volumes: vec![],
         restart_policy: RestartPolicy::No,
         stop_grace: Duration::from_secs(2),
         memory_limit_bytes: Some(64 * 1024 * 1024),

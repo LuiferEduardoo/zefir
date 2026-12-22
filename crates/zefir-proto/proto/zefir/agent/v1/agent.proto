@@ -239,12 +239,30 @@ message Service {
   int64 created_at = 14;
   // Last change (also its desired-state revision).
   int64 updated_at = 15;
+  // Storage mounted into its containers, in order (`zefir_domain::Volume`).
+  // Empty from a Control Plane that predates volumes.
+  repeated Volume volumes = 16;
 
   // An argument vector (distinguishes "no command" from an empty one).
   message Argv {
     // Program and arguments.
     repeated string args = 1;
   }
+}
+
+// Storage mounted into a service's containers (`zefir_domain::Volume`).
+message Volume {
+  // What is mounted.
+  oneof source {
+    // A Docker named volume.
+    string name = 1;
+    // An absolute host path (bind mount).
+    string host_path = 2;
+  }
+  // Absolute path inside the container.
+  string target = 3;
+  // Mount read-only.
+  bool read_only = 4;
 }
 
 // Shedding tier of a service.

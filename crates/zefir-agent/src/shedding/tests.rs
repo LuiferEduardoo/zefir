@@ -197,6 +197,7 @@ impl Harness {
                 }],
                 published_ports: vec![],
                 mounts: vec![],
+                volumes: vec![],
                 restart_policy: RestartPolicy::UnlessStopped,
                 stop_grace: Duration::from_secs(3),
                 memory_limit_bytes: None,

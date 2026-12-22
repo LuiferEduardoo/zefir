@@ -10,7 +10,7 @@ use zefir_agent::ServiceDefinition;
 use zefir_domain::{
     DesiredState, DomainId, EnvKey, Exposure, Hostname, ImageRef, NodeId, Placement, ProbeKind,
     ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service, ServiceDomain, ServiceId,
-    ServiceName, Tier, ValidationError,
+    ServiceName, Tier, ValidationError, Volume,
 };
 
 use super::placement::placed_or_none;
@@ -81,6 +81,35 @@ pub struct ServiceInput {
     /// The nodes the service runs on.
     #[serde(default)]
     pub placement: PlacementInput,
+    /// Storage mounted into the service's containers. Absent (or `null`) keeps
+    /// the current volumes (none on creation), so a client that does not know
+    /// about volumes never drops them; `[]` removes them all.
+    #[serde(default)]
+    pub volumes: Option<Vec<VolumeInput>>,
+}
+
+/// One entry of a service body's `volumes`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeInput {
+    /// A Docker volume name or, when it starts with `/`, a host path (bind
+    /// mount).
+    pub source: String,
+    /// Absolute path inside the container.
+    pub target: String,
+    /// Mount read-only (default `false`).
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+impl VolumeInput {
+    fn to_volume(&self) -> Result<Volume, ValidationError> {
+        Ok(Volume {
+            source: self.source.parse()?,
+            target: self.target.parse()?,
+            read_only: self.read_only,
+        })
+    }
 }
 
 /// The `placement` field of a service body.
@@ -208,6 +237,12 @@ impl ServiceInput {
             .stop_grace_secs
             .map_or(Service::DEFAULT_STOP_GRACE, Duration::from_secs);
         service.migrate_cmd.clone_from(&self.migrate_cmd);
+        if let Some(volumes) = &self.volumes {
+            service.volumes = volumes
+                .iter()
+                .map(VolumeInput::to_volume)
+                .collect::<Result<_, _>>()?;
+        }
         match &self.placement {
             PlacementInput::Keep => {}
             PlacementInput::Unset => service.placement = None,

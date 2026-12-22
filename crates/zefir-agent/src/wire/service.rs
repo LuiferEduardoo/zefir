@@ -6,7 +6,7 @@ use std::time::Duration;
 use zefir_domain::{
     DesiredSecret, DesiredService, DesiredSnapshot, DesiredSpec, DesiredState, EnvKey, EnvVars,
     Exposure, ProbeKind, ProbeSpec, Project, SecretRef, SecretScope, SecretValue, Service,
-    ServiceDomain, Tier,
+    ServiceDomain, Tier, Volume, VolumeSource,
 };
 use zefir_proto::v1 as pb;
 
@@ -147,6 +147,7 @@ impl FromProto<pb::Service> for Service {
             exposure: Exposure::from_proto(required("service.exposure", proto.exposure)?)?,
             env,
             secrets,
+            volumes: decode_all(proto.volumes)?,
             probe: proto.probe.map(ProbeSpec::from_proto).transpose()?,
             migrate_cmd: proto.migrate_cmd.map(|argv| argv.args),
             stop_grace: Duration::from_millis(proto.stop_grace_ms),
@@ -182,6 +183,36 @@ impl IntoProto<pb::Service> for Service {
             shed: self.shed,
             created_at: self.created_at.as_millis(),
             updated_at: self.updated_at.as_millis(),
+            volumes: encode_all(self.volumes),
+        }
+    }
+}
+
+impl FromProto<pb::Volume> for Volume {
+    fn from_proto(proto: pb::Volume) -> Result<Self, WireError> {
+        let source = match required("volume.source", proto.source)? {
+            pb::volume::Source::Name(name) => VolumeSource::Named(parse("volume.name", &name)?),
+            pb::volume::Source::HostPath(path) => {
+                VolumeSource::Bind(parse("volume.host_path", &path)?)
+            }
+        };
+        Ok(Self {
+            source,
+            target: parse("volume.target", &proto.target)?,
+            read_only: proto.read_only,
+        })
+    }
+}
+
+impl IntoProto<pb::Volume> for Volume {
+    fn into_proto(self) -> pb::Volume {
+        pb::Volume {
+            source: Some(match self.source {
+                VolumeSource::Named(name) => pb::volume::Source::Name(name.to_string()),
+                VolumeSource::Bind(path) => pb::volume::Source::HostPath(path.to_string()),
+            }),
+            target: self.target.to_string(),
+            read_only: self.read_only,
         }
     }
 }

@@ -27,7 +27,7 @@
 	import { isTerminal, rolloutSummary, targetsBody } from '#lib/deployments.ts';
 	import { activeNodes } from '#lib/nodes.ts';
 	import { poll } from '#lib/poll.ts';
-	import { draftFromService, draftToBody, emptyDraft, type DraftErrors } from '#lib/service-form.ts';
+	import { draftFromService, draftToBody, emptyDraft, formatVolume, type DraftErrors } from '#lib/service-form.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
 	import { api } from '#lib/stores/session.svelte.ts';
@@ -339,6 +339,8 @@
 					<dd>{service.stop_grace_secs} s</dd>
 					<dt>Migration</dt>
 					<dd class="mono break">{service.migrate_cmd?.join(' ') ?? '—'}</dd>
+					<dt>Volumes</dt>
+					<dd class="mono break">{(service.volumes ?? []).map(formatVolume).join(', ') || '—'}</dd>
 				</dl>
 			{/if}
 		</Section>

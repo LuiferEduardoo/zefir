@@ -111,6 +111,7 @@ async fn start(scope: &TestScope, def: &ServiceDefinition, script: &str) -> Stri
             }],
             published_ports: vec![],
             mounts: vec![],
+            volumes: vec![],
             restart_policy: RestartPolicy::UnlessStopped,
             stop_grace: Duration::from_secs(1),
             memory_limit_bytes: Some(64 * 1024 * 1024),

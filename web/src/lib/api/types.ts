@@ -104,6 +104,17 @@ export interface ServiceBody {
 	 * Absent in a `PUT` keeps the current placement.
 	 */
 	placement?: string | null;
+	/** Absent (or `null`) in a `PUT` keeps the current volumes; `[]` removes them. */
+	volumes?: Volume[] | null;
+}
+
+/** Storage mounted into a service's containers. */
+export interface Volume {
+	/** A Docker volume name or, when it starts with `/`, a host path (bind mount). */
+	source: string;
+	/** Absolute path inside the container. */
+	target: string;
+	read_only?: boolean;
 }
 
 export interface Service {
@@ -122,6 +133,8 @@ export interface Service {
 	domains: string[];
 	/** `node:<name>`, `tags:<tag>,<tag>` (sorted) or `null` for the default node. */
 	placement: string | null;
+	/** Mounted storage, in order. */
+	volumes: Volume[];
 	desired_state: string;
 	shed: boolean;
 	created_at: number;

@@ -94,6 +94,7 @@ fn spec(name: &str, def: &ServiceDefinition) -> ContainerSpec {
         }],
         published_ports: vec![],
         mounts: vec![],
+        volumes: vec![],
         restart_policy: RestartPolicy::UnlessStopped,
         stop_grace: def.service.stop_grace,
         memory_limit_bytes: None,

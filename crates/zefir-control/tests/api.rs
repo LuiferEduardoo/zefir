@@ -1053,6 +1053,87 @@ async fn null_env_values_keep_the_current_value() {
 }
 
 #[tokio::test]
+async fn volumes_are_part_of_the_service_api() {
+    let h = harness().await;
+    h.shop().await;
+    let (_, body) = h.api("GET", "/projects/shop/services/api", None).await;
+    assert_eq!(body["volumes"], json!([]));
+    let service = |volumes: Option<Value>| {
+        let mut body = json!({ "image": "ghcr.io/acme/api:1", "port": 8080 });
+        if let Some(volumes) = volumes {
+            body["volumes"] = volumes;
+        }
+        body
+    };
+    let put = |body: Value| h.api("PUT", "/projects/shop/services/api", Some(body));
+
+    let volumes = json!([
+        { "source": "pgdata", "target": "/var/lib/data" },
+        { "source": "/srv/acme/uploads", "target": "/app/uploads", "read_only": true },
+        { "source": "/etc/localtime", "target": "/etc/localtime", "read_only": true }
+    ]);
+    let (status, body) = put(service(Some(volumes))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let expected = json!([
+        { "source": "pgdata", "target": "/var/lib/data", "read_only": false },
+        { "source": "/srv/acme/uploads", "target": "/app/uploads", "read_only": true },
+        { "source": "/etc/localtime", "target": "/etc/localtime", "read_only": true }
+    ]);
+    assert_eq!(body["volumes"], expected);
+    let (_, body) = h.api("GET", "/projects/shop/services/api", None).await;
+    assert_eq!(body["volumes"], expected);
+
+    // Absent (or `null`) keeps the volumes, `[]` removes them.
+    let (_, body) = put(service(None)).await;
+    assert_eq!(body["volumes"], expected);
+    let (_, body) = put(service(Some(Value::Null))).await;
+    assert_eq!(body["volumes"], expected);
+    let (_, body) = put(service(Some(json!([])))).await;
+    assert_eq!(body["volumes"], json!([]));
+
+    for bad in [
+        json!([{ "source": "/var/run/docker.sock", "target": "/var/run/docker.sock" }]),
+        json!([{ "source": "/run/zefir", "target": "/caddy", "read_only": true }]),
+        json!([{ "source": "/", "target": "/host", "read_only": true }]),
+        json!([{ "source": "/etc/ssl", "target": "/etc/ssl" }]),
+        json!([{ "source": "./data", "target": "/data" }]),
+        json!([{ "source": "/srv/../etc", "target": "/data" }]),
+        json!([{ "source": "data", "target": "data" }]),
+        json!([{ "source": "data", "target": "/" }]),
+        json!([{ "source": "a", "target": "/data" }]),
+        json!([
+            { "source": "one", "target": "/data" },
+            { "source": "two", "target": "/data" }
+        ]),
+    ] {
+        let (status, body) = put(service(Some(bad.clone()))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+    let unknown_field = json!([{ "source": "data", "target": "/data", "kind": "volume" }]);
+    let (status, _) = put(service(Some(unknown_field))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, body) = h.api("GET", "/projects/shop/services/api", None).await;
+    assert_eq!(body["volumes"], json!([]), "refused bodies change nothing");
+
+    let (status, body) = h
+        .api(
+            "POST",
+            "/projects/shop/services",
+            Some(json!({
+                "name": "db",
+                "image": "postgres:17",
+                "volumes": [{ "source": "shop-pgdata", "target": "/var/lib/postgresql/data" }]
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        body["volumes"],
+        json!([{ "source": "shop-pgdata", "target": "/var/lib/postgresql/data", "read_only": false }])
+    );
+}
+
+#[tokio::test]
 async fn placements_are_part_of_the_service_api() {
     let h = harness().await;
     h.shop().await;

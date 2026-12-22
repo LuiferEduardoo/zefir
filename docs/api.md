@@ -254,7 +254,11 @@ Service body:
   "stop_grace_secs": 20,
   "migrate_cmd": ["./api", "migrate"],
   "domains": ["api.example.com"],
-  "placement": "tags:prod"
+  "placement": "tags:prod",
+  "volumes": [
+    { "source": "api-data", "target": "/var/lib/api" },
+    { "source": "/srv/acme/uploads", "target": "/app/uploads", "read_only": true }
+  ]
 }
 ```
 
@@ -267,6 +271,7 @@ Service body:
 | `probe` | TCP on `port` | Readiness check for deployments: `kind` is `http` (2xx/3xx on `path`) or `tcp`. `healthy_threshold` consecutive successes are required. |
 | `migrate_cmd` | none | Run in an ephemeral container of the new image before each deployment; a non-zero exit aborts it. |
 | `domains` | `[]` | Hostnames, unique across the Control Plane, served with automatic HTTPS. |
+| `volumes` | `[]` | Storage mounted into the service's containers, in order: `source` is a Docker **volume name** (`[A-Za-z0-9][A-Za-z0-9_.-]+`, 2-128 characters) or, when it starts with `/`, an existing **host path** (bind mount); `target` is an absolute container path other than `/`, unique per service; `read_only` defaults to `false`. Paths must be normalized (no `//`, `.`, `..` or trailing `/`). Bind mounts are refused for the Docker socket, Zefir's own state and the kernel interfaces, and allowed read-only only inside system directories (see [security](security.md#volumes-and-bind-mounts)). Missing named volumes are created at deploy time; existing ones are reused in place; Zefir never deletes a volume. **Absent (or `null`) in a `PUT` keeps the current volumes**; `[]` removes them. A change takes effect at the next deployment. See [deployments](deployments.md#volumes). |
 | `placement` | none | The nodes the service runs on: `node:<name>` or `tags:<tag>,<tag>` (every node carrying **all** the tags; returned sorted). `null` (or none on creation) means the default node: the local node with `serve --with-agent`, otherwise the only node. **Absent in a `PUT` keeps the current placement**; `null` removes it. See [multi-server](multi-server.md#placement). |
 
 The service response echoes these fields, plus `id`, `project_id`,

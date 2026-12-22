@@ -18,7 +18,7 @@ caddy = ["dep:reqwest", "dep:serde_json"]
 ## XChaCha20-Poly1305 secret cipher and master key handling.
 crypto = ["dep:argon2", "dep:chacha20poly1305", "dep:getrandom", "dep:base64", "dep:sha2", "dep:hex", "dep:zeroize"]
 ## Docker container runtime (bollard).
-docker = ["dep:bollard", "dep:futures-util"]
+docker = ["dep:bollard", "dep:futures-util", "dep:tokio"]
 ## Host metrics from /proc and statvfs.
 host = ["dep:rustix", "dep:tokio"]
 ## Telegram, Discord and Slack notifiers and the external heartbeat (reqwest, rustls).
@@ -59,7 +59,7 @@ rustix = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true, features = ["net"] }
+tokio = { workspace = true, optional = true, features = ["fs", "net"] }
 
 [dev-dependencies]
 axum.workspace = true

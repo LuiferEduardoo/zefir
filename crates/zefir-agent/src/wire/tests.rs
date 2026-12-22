@@ -20,7 +20,7 @@ use zefir_domain::{
     EnvKey, EnvVars, Exposure, Hostname, ImageRef, NodeId, NodeName, OutboxEntry, OutboxPayload,
     OutboxSeq, ProbeSpec, Project, ProjectId, ProjectName, Release, ReleaseId, SecretRef,
     SecretScope, SecretValue, Service, ServiceDomain, ServiceId, ServiceName, Tier, Timestamp,
-    ValidationError,
+    ValidationError, Volume,
 };
 
 use super::proto as pb;
@@ -64,6 +64,18 @@ fn service(project: &Project) -> Service {
         secrets: vec![SecretRef {
             key: EnvKey::new("TOKEN").unwrap(),
         }],
+        volumes: vec![
+            Volume {
+                source: "pgdata".parse().unwrap(),
+                target: "/var/lib/data".parse().unwrap(),
+                read_only: false,
+            },
+            Volume {
+                source: "/etc/localtime".parse().unwrap(),
+                target: "/etc/localtime".parse().unwrap(),
+                read_only: true,
+            },
+        ],
         probe: Some(probe),
         migrate_cmd: Some(vec!["./migrate".to_owned(), "up".to_owned()]),
         stop_grace: Duration::from_millis(15_500),
@@ -341,6 +353,7 @@ fn service_definitions_round_trip() {
     minimal.service.migrate_cmd = Some(Vec::new());
     minimal.domains.clear();
     minimal.secrets.clear();
+    minimal.service.volumes.clear();
     assert_round_trip::<_, pb::ServiceDefinition>(minimal.clone());
     minimal.service.probe = None;
     minimal.service.migrate_cmd = None;
@@ -707,6 +720,13 @@ fn missing_required_fields_are_rejected() {
     );
 
     let mut proto = proto_definition();
+    proto.service.as_mut().unwrap().volumes[0].source = None;
+    assert_eq!(
+        decode_definition(proto).unwrap_err(),
+        WireError::Missing("volume.source")
+    );
+
+    let mut proto = proto_definition();
     proto.secrets[0].scope = None;
     assert_eq!(
         decode_definition(proto).unwrap_err(),
@@ -744,6 +764,52 @@ fn missing_required_fields_are_rejected() {
     assert_eq!(
         AgentError::from_proto(invalid_without_detail).unwrap_err(),
         WireError::Missing("error.invalid")
+    );
+}
+
+#[test]
+fn invalid_volumes_are_rejected() {
+    let mut proto = proto_definition();
+    proto.service.as_mut().unwrap().volumes[0].source =
+        Some(pb::volume::Source::HostPath("relative/path".to_owned()));
+    assert!(matches!(
+        decode_definition(proto).unwrap_err(),
+        WireError::Invalid {
+            field: "volume.host_path",
+            ..
+        }
+    ));
+
+    let mut proto = proto_definition();
+    proto.service.as_mut().unwrap().volumes[0].source =
+        Some(pb::volume::Source::Name("/srv".to_owned()));
+    assert!(matches!(
+        decode_definition(proto).unwrap_err(),
+        WireError::Invalid {
+            field: "volume.name",
+            ..
+        }
+    ));
+
+    let mut proto = proto_definition();
+    proto.service.as_mut().unwrap().volumes[0].target = "/".to_owned();
+    assert!(matches!(
+        decode_definition(proto).unwrap_err(),
+        WireError::Invalid {
+            field: "volume.target",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_service_without_volumes_decodes_with_none() {
+    // A Control Plane that predates volumes never sets field 16.
+    let mut proto = proto_definition();
+    proto.service.as_mut().unwrap().volumes.clear();
+    assert_eq!(
+        decode_definition(proto).unwrap().service.volumes,
+        Vec::new()
     );
 }
 

@@ -222,6 +222,7 @@ pub async fn show(ctx: &mut Ctx<'_>, target: &ServiceRef) -> Result<(), CliError
             ),
             ("Env", or_dash(&service.env.join(", "))),
             ("Secrets", or_dash(&service.secrets.join(", "))),
+            ("Volumes", volumes_label(&service)),
             ("Probe", probe),
             (
                 "Migrate",
@@ -248,6 +249,12 @@ pub async fn show(ctx: &mut Ctx<'_>, target: &ServiceRef) -> Result<(), CliError
         table.write(ctx.out)?;
     }
     Ok(())
+}
+
+/// A service's volumes in Compose's short syntax, comma-separated.
+fn volumes_label(service: &Service) -> String {
+    let volumes: Vec<String> = service.volumes.iter().map(ToString::to_string).collect();
+    or_dash(&volumes.join(", "))
 }
 
 /// `zefir start|stop|restart <project>/<service> [--node NAME]`.

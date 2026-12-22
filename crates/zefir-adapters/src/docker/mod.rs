@@ -7,6 +7,16 @@
 //! inspect, stream or list anything that does not carry all of them. Scope labels let
 //! several independent runtimes share one Docker daemon without seeing each other's
 //! resources; integration tests use `dev.zefir.test=true`.
+//!
+//! # Volumes
+//!
+//! A container's named volumes are created before it, labeled with the
+//! ownership labels, when they do not exist; an existing volume (managed or
+//! not: a migrated workload keeps its data) is mounted as-is. This runtime
+//! never removes a volume. Bind mounts are checked against the runtime's
+//! [`BindPolicy`] twice: as written, and again on the path Docker will mount
+//! once symlinks are resolved (when this process can see it). Their source must
+//! exist: Docker does not create it.
 
 mod convert;
 
@@ -16,8 +26,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bollard::Docker;
 use bollard::models::{
-    ContainerCreateBody, EndpointSettings, HostConfig, NetworkConnectRequest, NetworkCreateRequest,
-    NetworkingConfig, PortBinding,
+    ContainerCreateBody, EndpointSettings, HostConfig, Mount, MountBindOptions, MountType,
+    NetworkConnectRequest, NetworkCreateRequest, NetworkingConfig, PortBinding,
+    VolumeCreateRequest,
 };
 use bollard::query_parameters::{
     CreateContainerOptions, CreateImageOptions, EventsOptions, InspectContainerOptions,
@@ -32,7 +43,7 @@ use zefir_domain::ports::{
     ContainerStats, ImagePruneFilter, Labels, LogLine, LogOptions, LogStream, NetworkSpec,
     PortProtocol, PruneReport, RuntimeError,
 };
-use zefir_domain::{ImageRef, Service};
+use zefir_domain::{BindPolicy, HostPath, ImageRef, Service, Volume, VolumeSource};
 
 use self::convert::{is_not_found, map_err, split_log_line, to_hash_map};
 
@@ -46,6 +57,8 @@ pub struct DockerRuntime {
     docker: Docker,
     /// `dev.zefir.managed=true` plus the scope labels.
     ownership: Labels,
+    /// The host paths service bind mounts may use.
+    bind_policy: BindPolicy,
 }
 
 impl DockerRuntime {
@@ -69,7 +82,16 @@ impl DockerRuntime {
         Self {
             docker,
             ownership: Labels::from([(labels::MANAGED.to_owned(), "true".to_owned())]),
+            bind_policy: BindPolicy::standard(),
         }
+    }
+
+    /// Replaces the standard [`BindPolicy`] (for example to also deny the node's
+    /// own data directory).
+    #[must_use]
+    pub fn with_bind_policy(mut self, policy: BindPolicy) -> Self {
+        self.bind_policy = policy;
+        self
     }
 
     /// Adds scope labels: they are stamped on everything this runtime creates and
@@ -199,6 +221,8 @@ impl DockerRuntime {
                         })
                         .collect()
                 }),
+                mounts: (!spec.volumes.is_empty())
+                    .then(|| spec.volumes.iter().map(volume_mount).collect()),
                 port_bindings: (!port_bindings.is_empty()).then_some(port_bindings),
                 restart_policy: Some(convert::restart_policy(spec.restart_policy)),
                 memory: spec
@@ -241,6 +265,84 @@ impl DockerRuntime {
                 .map_err(|e| map_err(e, &format!("network `{}`", attachment.network)))?;
         }
         Ok(())
+    }
+}
+
+impl DockerRuntime {
+    /// Checks every bind mount of `spec` against the policy, on the path as
+    /// written and, when this process can resolve it, on the real path.
+    async fn check_binds(&self, spec: &ContainerSpec) -> Result<(), RuntimeError> {
+        for volume in &spec.volumes {
+            let VolumeSource::Bind(source) = &volume.source else {
+                continue;
+            };
+            self.bind_policy.check(source, volume.read_only)?;
+            // Best effort: a path hidden from this process (for example by
+            // systemd's `ProtectHome`) is only checked as written.
+            let Ok(real) = tokio::fs::canonicalize(source.as_str()).await else {
+                continue;
+            };
+            let real = real.to_str().map(HostPath::new).ok_or_else(|| {
+                RuntimeError::Invalid(zefir_domain::ValidationError::new(
+                    "bind mount",
+                    source.as_str(),
+                    "resolves to a path that is not UTF-8",
+                ))
+            })??;
+            if real != *source {
+                self.bind_policy.check(&real, volume.read_only)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates the missing named volumes of `spec`, labeled with the ownership
+    /// labels. Existing volumes are left as they are.
+    async fn ensure_volumes(&self, spec: &ContainerSpec) -> Result<(), RuntimeError> {
+        for volume in &spec.volumes {
+            let VolumeSource::Named(name) = &volume.source else {
+                continue;
+            };
+            let what = format!("volume `{name}`");
+            match self.docker.inspect_volume(name.as_str()).await {
+                Ok(_) => continue,
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Err(map_err(e, &what)),
+            }
+            // Creating a volume that appeared meanwhile returns it unchanged.
+            self.docker
+                .create_volume(VolumeCreateRequest {
+                    name: Some(name.to_string()),
+                    labels: Some(to_hash_map(&self.ownership)),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| map_err(e, &what))?;
+        }
+        Ok(())
+    }
+}
+
+/// The Docker mount of a service volume.
+fn volume_mount(volume: &Volume) -> Mount {
+    let (typ, bind_options) = match volume.source {
+        VolumeSource::Named(_) => (MountType::VOLUME, None),
+        VolumeSource::Bind(_) => (
+            MountType::BIND,
+            // Never create a missing host path (as root).
+            Some(MountBindOptions {
+                create_mountpoint: Some(false),
+                ..Default::default()
+            }),
+        ),
+    };
+    Mount {
+        target: Some(volume.target.to_string()),
+        source: Some(volume.source.to_string()),
+        typ: Some(typ),
+        read_only: Some(volume.read_only),
+        bind_options,
+        ..Default::default()
     }
 }
 
@@ -316,6 +418,7 @@ impl ContainerRuntime for DockerRuntime {
 
     async fn create_container(&self, spec: &ContainerSpec) -> Result<ContainerId, RuntimeError> {
         spec.validate()?;
+        self.check_binds(spec).await?;
         // Joining a network modifies it: only join networks we own.
         for attachment in &spec.networks {
             if self.managed_network(&attachment.network).await?.is_none() {
@@ -325,6 +428,7 @@ impl ContainerRuntime for DockerRuntime {
                 )));
             }
         }
+        self.ensure_volumes(spec).await?;
         let created = self
             .docker
             .create_container(

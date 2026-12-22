@@ -41,7 +41,7 @@ Services are always addressed as `<project>/<service>`. Every command has `--hel
 | `config path\|show\|use <p>\|remove <p>` | Inspect profiles (tokens masked), set the default, delete one | — (local) |
 | `projects` | List projects | `read` |
 | `ps [PROJECT]` (= `services list`) | Services with state (`running`, `stopped`, `shed`), health, tier, image, port, domains | `read` |
-| `services show P/S` | A service's configuration (env and secret **names** only), placement, health and each node's instance | `read` |
+| `services show P/S` | A service's configuration (env and secret **names** only, volumes in `source:target[:ro]` form), placement, health and each node's instance | `read` |
 | `start\|stop\|restart P/S [--node N]` | Lifecycle actions, on every node of the service or on one | `deploy` |
 | `deploy P/S [-i IMAGE] [--target T]… [-f]` | Deploy an image; without `--image`, redeploy the configured one | `deploy` |
 | `rollback P/S [--release ID] [--target T]… [-f]` | Roll back to the previous release, or to `ID` | `deploy` |

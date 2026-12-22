@@ -15,6 +15,7 @@ const service: Service = {
 	probe: null,
 	stop_grace_secs: 20,
 	migrate_cmd: null,
+	volumes: [],
 	domains: [],
 	placement: 'tags:prod',
 	desired_state: 'running',

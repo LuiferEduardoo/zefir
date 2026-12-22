@@ -15,6 +15,7 @@ use zefir_domain::{
     DesiredSecret, DesiredSnapshot, DesiredState, DomainId, EnvKey, Exposure, Hostname, ImageRef,
     ProbeKind, ProbeSpec, Project, ProjectId, ProjectName, Release, ReleaseId, SecretRef,
     SecretScope, SecretValue, Service, ServiceDomain, ServiceId, ServiceName, Tier, Timestamp,
+    Volume, VolumeSource,
 };
 
 use super::proto as pb;
@@ -101,6 +102,22 @@ fn probe() -> impl Strategy<Value = ProbeSpec> {
         )
 }
 
+fn absolute_path() -> impl Strategy<Value = String> {
+    vec("[A-Za-z0-9_][A-Za-z0-9_.-]{0,8}", 1..4).prop_map(|parts| format!("/{}", parts.join("/")))
+}
+
+fn volume() -> impl Strategy<Value = Volume> {
+    let source = prop_oneof![
+        "[a-z0-9][a-z0-9_.-]{1,20}".prop_map(|n| VolumeSource::Named(n.parse().unwrap())),
+        absolute_path().prop_map(|p| VolumeSource::Bind(p.parse().unwrap())),
+    ];
+    (source, absolute_path(), any::<bool>()).prop_map(|(source, target, read_only)| Volume {
+        source,
+        target: target.parse().unwrap(),
+        read_only,
+    })
+}
+
 fn service() -> impl Strategy<Value = Service> {
     let tier = prop_oneof![
         Just(Tier::Critical),
@@ -121,11 +138,12 @@ fn service() -> impl Strategy<Value = Service> {
         duration(),
     );
     let state = (desired, any::<bool>(), timestamp(), timestamp());
-    (identity, config, state).prop_map(
+    (identity, config, state, vec(volume(), 0..4)).prop_map(
         |(
             (id, project_id, name, image, tier, exposure),
             (env, secrets, probe, migrate_cmd, stop_grace),
             (desired_state, shed, created_at, updated_at),
+            volumes,
         )| Service {
             id: ServiceId::from_uuid(id),
             project_id: ProjectId::from_uuid(project_id),
@@ -135,6 +153,7 @@ fn service() -> impl Strategy<Value = Service> {
             exposure,
             env: env.into_iter().collect(),
             secrets: secrets.into_iter().map(|key| SecretRef { key }).collect(),
+            volumes,
             probe,
             migrate_cmd,
             stop_grace,

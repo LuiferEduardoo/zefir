@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use thiserror::Error;
 
 use super::BoxStream;
-use crate::{EnvVars, ImageRef, Timestamp, ValidationError};
+use crate::{EnvVars, ImageRef, Timestamp, ValidationError, Volume};
 
 /// Docker labels (`key -> value`).
 pub type Labels = BTreeMap<String, String>;
@@ -82,8 +82,9 @@ pub struct PublishedPort {
 
 /// A host path mounted into a container.
 ///
-/// Only infrastructure containers use mounts (for example the Caddy Admin API
-/// socket directory); service volumes are a later milestone.
+/// Only infrastructure containers use these (for example the Caddy Admin API
+/// socket directory), which is why they bypass the [`crate::BindPolicy`]; service
+/// storage is described by [`ContainerSpec::volumes`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindMount {
     /// Absolute path on the host.
@@ -128,6 +129,10 @@ pub struct ContainerSpec {
     pub published_ports: Vec<PublishedPort>,
     /// Host paths mounted into the container (infrastructure containers only).
     pub mounts: Vec<BindMount>,
+    /// Service volumes: named volumes (created, labeled as managed, when missing;
+    /// never removed) and bind mounts of existing host paths, checked against the
+    /// [`crate::BindPolicy`].
+    pub volumes: Vec<Volume>,
     /// Runtime restart policy.
     pub restart_policy: RestartPolicy,
     /// Default grace period between `SIGTERM` and `SIGKILL`.
@@ -141,8 +146,9 @@ impl ContainerSpec {
     ///
     /// # Errors
     ///
-    /// Returns a [`ValidationError`] if the name is empty, no network is attached, or
-    /// a network is attached twice.
+    /// Returns a [`ValidationError`] if the name is empty, no network is attached, a
+    /// network is attached twice, a mount path is relative, a volume is refused by
+    /// the standard [`crate::BindPolicy`], or two mounts or volumes share a target.
     pub fn validate(&self) -> Result<(), ValidationError> {
         let err = |reason: &str| Err(ValidationError::new("container spec", &self.name, reason));
         if self.name.is_empty() {
@@ -161,6 +167,19 @@ impl ContainerSpec {
             .any(|m| !m.source.is_absolute() || !m.target.starts_with('/'))
         {
             return err("mount paths must be absolute");
+        }
+        for volume in &self.volumes {
+            volume.validate()?;
+        }
+        let mut targets = std::collections::BTreeSet::new();
+        let unique = self
+            .mounts
+            .iter()
+            .map(|m| m.target.as_str())
+            .chain(self.volumes.iter().map(|v| v.target.as_str()))
+            .all(|target| targets.insert(target));
+        if !unique {
+            return err("two mounts share a target path");
         }
         Ok(())
     }
@@ -471,6 +490,7 @@ mod tests {
                 .collect(),
             published_ports: vec![],
             mounts: vec![],
+            volumes: vec![],
             restart_policy: RestartPolicy::default(),
             stop_grace: Duration::from_secs(1),
             memory_limit_bytes: None,
@@ -495,6 +515,34 @@ mod tests {
         assert!(with_mount.validate().is_ok());
         with_mount.mounts[0].source = PathBuf::from("relative");
         assert!(with_mount.validate().is_err());
+    }
+
+    #[test]
+    fn container_spec_volumes_follow_the_bind_policy_and_need_distinct_targets() {
+        let volume = |source: &str, target: &str| Volume {
+            source: source.parse().unwrap(),
+            target: target.parse().unwrap(),
+            read_only: false,
+        };
+        let mut with_volumes = spec(&["zefir-edge"]);
+        with_volumes.mounts = vec![BindMount {
+            source: PathBuf::from("/run/zefir"),
+            target: "/run/caddy".into(),
+            read_only: false,
+        }];
+        with_volumes.volumes = vec![volume("data", "/data"), volume("/srv/app", "/srv")];
+        assert!(with_volumes.validate().is_ok());
+
+        with_volumes.volumes.push(volume("other", "/run/caddy"));
+        assert!(with_volumes.validate().is_err(), "shares a mount's target");
+        with_volumes.volumes.pop();
+        with_volumes.volumes.push(volume("other", "/data"));
+        assert!(with_volumes.validate().is_err(), "shares a volume's target");
+        with_volumes.volumes.pop();
+        with_volumes
+            .volumes
+            .push(volume("/var/run/docker.sock", "/sock"));
+        assert!(with_volumes.validate().is_err(), "the Docker socket");
     }
 
     #[test]

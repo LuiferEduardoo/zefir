@@ -179,11 +179,16 @@ async fn ps_works_without_an_agent_and_json_adds_the_project() {
 
 #[tokio::test]
 async fn services_show_prints_configuration_and_health() {
+    let mut api = service("s1", "api", "nginx:1");
+    api["volumes"] = json!([
+        { "source": "pgdata", "target": "/var/lib/data", "read_only": false },
+        { "source": "/etc/localtime", "target": "/etc/localtime", "read_only": true }
+    ]);
     let mock = Mock::new();
     mock.on(
         "GET",
         "/projects/shop/services/api",
-        vec![Reply::json(200, &service("s1", "api", "nginx:1"))],
+        vec![Reply::json(200, &api)],
     )
     .on(
         "GET",
@@ -202,6 +207,10 @@ async fn services_show_prints_configuration_and_health() {
     assert!(out.contains("not monitored"), "{out}");
     assert!(out.contains("http /healthz on port 8080"), "{out}");
     assert!(out.contains("DATABASE_URL"), "{out}");
+    assert!(
+        out.contains("pgdata:/var/lib/data, /etc/localtime:/etc/localtime:ro"),
+        "{out}"
+    );
 }
 
 #[tokio::test]

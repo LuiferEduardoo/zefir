@@ -39,6 +39,7 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 - **Zero-downtime blue-green deploys**: start the new container, wait for it to be healthy, atomically switch traffic in Caddy, then gracefully drain the old one.
 - **Automatic and manual rollback** to previous releases.
 - **Optional migration step** (ephemeral container) before traffic is switched.
+- **Persistent volumes**: named Docker volumes and bind mounts (read-only or not), reused in place and never deleted; bind mounts of the Docker socket, Zefir's state and system directories are refused.
 - **Encrypted secrets** (`.env`) stored in SQLite with XChaCha20-Poly1305 and injected at container start.
 - **Automatic image pruning** so the disk never fills up silently.
 

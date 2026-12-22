@@ -39,6 +39,7 @@ mod rows;
 mod secrets;
 mod shedding;
 mod users;
+mod volumes;
 
 pub use alerts::{SqliteAlertChannelRepository, SqliteAlertRepository};
 pub use auth::{SqliteApiTokenRepository, SqliteWebhookRepository};

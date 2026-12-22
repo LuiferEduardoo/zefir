@@ -22,6 +22,7 @@ use zefir_domain::{
 };
 
 use super::rows::{corrupt, get, map_err, millis, parse, timestamp};
+use super::volumes::VolumeDto;
 
 const SPEC: &str = "desired_services.spec";
 
@@ -74,6 +75,9 @@ struct ServiceDto {
     env: BTreeMap<String, String>,
     secrets: Vec<String>,
     probe: Option<ProbeDto>,
+    /// Absent in specs stored before volumes existed.
+    #[serde(default)]
+    volumes: Vec<VolumeDto>,
     migrate_cmd: Option<Vec<String>>,
     stop_grace_ms: i64,
     desired_state: String,
@@ -157,6 +161,7 @@ fn spec_json(spec: &DesiredSpec) -> Result<String, RepositoryError> {
                 .map(|r| r.key.as_str().to_owned())
                 .collect(),
             probe: s.probe.as_ref().map(probe_dto).transpose()?,
+            volumes: s.volumes.iter().map(VolumeDto::from).collect(),
             migrate_cmd: s.migrate_cmd.clone(),
             stop_grace_ms: millis(s.stop_grace)?,
             desired_state: s.desired_state.as_str().to_owned(),
@@ -210,6 +215,11 @@ fn spec_from(json: &str, revision: i64) -> Result<DesiredSpec, RepositoryError> 
             .iter()
             .map(|k| Ok(SecretRef { key: field(k)? }))
             .collect::<Result<_, RepositoryError>>()?,
+        volumes: s
+            .volumes
+            .into_iter()
+            .map(|v| v.into_volume(SPEC))
+            .collect::<Result<_, _>>()?,
         probe: s.probe.map(probe_from).transpose()?,
         migrate_cmd: s.migrate_cmd,
         stop_grace: duration(s.stop_grace_ms)?,

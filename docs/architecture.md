@@ -52,7 +52,7 @@ All ports live in `zefir_domain::ports`.
 
 | Port | Purpose | Adapter (milestone) |
 |---|---|---|
-| `ContainerRuntime` | Networks, containers, images (pull, digest, remove, prune), logs, stats, events, exit codes | `adapters::docker::DockerRuntime` (M1) |
+| `ContainerRuntime` | Networks, containers (with service volumes, checked against the bind policy), images (pull, digest, remove, prune), logs, stats, events, exit codes | `adapters::docker::DockerRuntime` (M1) |
 | `ProxyGateway` | Host-based routes, atomic upstream switch, maintenance (503) | `adapters::caddy::CaddyGateway` (M1) |
 | `ProjectRepository`, `ServiceRepository`, `DomainRepository` | Control Plane intent | `adapters::sqlite::Sqlite*Repository` (M1) |
 | `ReleaseRepository`, `DeploymentRepository` | Releases, deployments (with the per-service and per-node deploy lock) and their events | `adapters::sqlite::Sqlite*Repository` (M2) |
@@ -291,7 +291,10 @@ text.
 Every Docker resource Zefir creates is named by `zefir_domain::naming::ResourceNaming`
 and labeled `dev.zefir.managed=true`. The Docker adapter refuses to stop, remove or
 reconfigure anything without that label, lists and streams events only for labeled
-containers, and prunes images only with a label filter. See
+containers, and prunes images only with a label filter. Service volumes are the
+exception to naming: they keep the literal name the service gives
+(`zefir_domain::Volume`), so an existing volume is reused in place. The adapter
+labels the volumes it creates and never removes any. See
 [`networking.md`](networking.md) for the network layout.
 
 ## Error handling

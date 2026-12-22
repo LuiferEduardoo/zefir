@@ -9,7 +9,7 @@ use zefir_domain::monitor::{HealthState, ServiceRef};
 use zefir_domain::{
     ApiToken, AuditEntry, Deployment, DeploymentEvent, EnrollToken, Exposure, NodeId, NodeName,
     NodeRecord, NodeTag, ProbeKind, Project, Release, Secret, SecretScope, Service, ServiceDomain,
-    Timestamp, User,
+    Timestamp, User, Volume,
 };
 
 use crate::app::{NodeDetail, NodeInfo, Rollout, ServiceInstance};
@@ -71,11 +71,32 @@ pub struct ServiceDto {
     pub domains: Vec<String>,
     /// `node:<name>` or `tags:<tag>,<tag>`; `null` for the default node.
     pub placement: Option<String>,
+    /// Mounted storage, in order.
+    pub volumes: Vec<VolumeDto>,
     pub created_at: i64,
     pub updated_at: i64,
     /// Each placed node's view of the service (`GET` of one service only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instances: Option<Vec<InstanceDto>>,
+}
+
+/// A service volume, in the shape of the service body's `volumes`.
+#[derive(Debug, Serialize)]
+pub struct VolumeDto {
+    /// A volume name or, when it starts with `/`, a host path (bind mount).
+    pub source: String,
+    pub target: String,
+    pub read_only: bool,
+}
+
+impl From<&Volume> for VolumeDto {
+    fn from(v: &Volume) -> Self {
+        Self {
+            source: v.source.to_string(),
+            target: v.target.to_string(),
+            read_only: v.read_only,
+        }
+    }
 }
 
 /// One node's view of a service.
@@ -136,6 +157,7 @@ impl ServiceDto {
             shed: s.shed,
             domains: domains.iter().map(|d| d.hostname.to_string()).collect(),
             placement: s.placement.as_ref().map(ToString::to_string),
+            volumes: s.volumes.iter().map(VolumeDto::from).collect(),
             created_at: s.created_at.as_millis(),
             updated_at: s.updated_at.as_millis(),
             instances: None,

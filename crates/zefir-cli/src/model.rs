@@ -94,6 +94,9 @@ pub struct Service {
     /// default node.
     #[serde(default)]
     pub placement: Option<String>,
+    /// Mounted storage, in order.
+    #[serde(default)]
+    pub volumes: Vec<Volume>,
     /// Each placed node's view of it (one-service responses only).
     #[serde(default)]
     pub instances: Vec<Instance>,
@@ -101,6 +104,29 @@ pub struct Service {
     pub created_at: i64,
     /// Last update (ms).
     pub updated_at: i64,
+}
+
+/// A service volume.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Volume {
+    /// A volume name or, when it starts with `/`, a host path (bind mount).
+    pub source: String,
+    /// Path inside the container.
+    pub target: String,
+    /// Mounted read-only.
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+impl std::fmt::Display for Volume {
+    /// Compose's short syntax: `source:target`, with `:ro` when read-only.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.source, self.target)?;
+        if self.read_only {
+            f.write_str(":ro")?;
+        }
+        Ok(())
+    }
 }
 
 /// One node's view of a service (`instances` of a service).

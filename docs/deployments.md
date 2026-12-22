@@ -171,6 +171,38 @@ keys it needs in `secrets`; a deployment is refused (`400`) while a referenced k
 has no value. Changing a secret takes effect at the next deployment. See
 [security](security.md).
 
+## Volumes
+
+A service's `volumes` (see [API](api.md#services)) are mounted into
+its candidate **and** migration containers, so a migration reaches the data it
+migrates:
+
+- A **named volume** (`"source": "pgdata"`) is looked up by its literal Docker
+  name on the node. When it does not exist, the agent creates it, labeled
+  `dev.zefir.managed=true`; when it exists (created by Zefir, by Compose or by
+  hand) it is used as-is, with its data. Two services naming the same volume on
+  one node share it.
+- A **bind mount** (`"source": "/srv/acme/uploads"`) mounts an existing host path.
+  Docker does not create a missing one: the deployment fails at
+  `starting_candidate`. The [bind-mount policy](security.md#volumes-and-bind-mounts)
+  is checked by the Control Plane when the service is saved and again by the
+  agent, on the resolved path, before the container is created.
+- `read_only: true` mounts the source read-only.
+
+Containers are only created by deployments, so adding, removing or changing a
+volume takes effect at the **next deployment**: the running container keeps its
+mounts until then. Zefir **never deletes a volume**, not when a volume is removed
+from a service, a service is deleted, or an image is pruned; remove an unused
+volume with `docker volume rm` yourself. Volumes are per node: a service placed
+on several nodes gets a separate volume (or host path) on each, and its data is
+not replicated or moved between nodes.
+
+During a blue-green deployment the live and the candidate containers mount the
+same volumes at the same time, until the old container is drained. A workload
+that keeps exclusive state in a read-write volume (a database data directory, an
+SQLite file written by both) must tolerate that overlap; a deploy strategy that
+stops the old container first is not available yet.
+
 ## Migrations
 
 With `migrate_cmd` set (for example `["./api", "migrate"]`), every deployment runs

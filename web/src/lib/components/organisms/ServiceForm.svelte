@@ -199,6 +199,22 @@
 		<textarea id="migrate-{uid}" class="mono" rows="3" spellcheck="false" bind:value={draft.migrateCmd}></textarea>
 	</Field>
 
+	<Field
+		label="Volumes"
+		for="volumes-{uid}"
+		hint="One per line: volume-name:/path or /host/path:/path, :ro for read-only. Takes effect at the next deployment; volumes are never deleted."
+		error={errors.volumes}
+	>
+		<textarea
+			id="volumes-{uid}"
+			class="mono"
+			rows="3"
+			spellcheck="false"
+			placeholder="pgdata:/var/lib/postgresql/data"
+			bind:value={draft.volumes}
+		></textarea>
+	</Field>
+
 	{#if Object.keys(errors).length}<Notice tone="danger">Fix the highlighted fields.</Notice>{/if}
 	{#if error}<Notice tone="danger">{error}</Notice>{/if}
 	<div class="row">

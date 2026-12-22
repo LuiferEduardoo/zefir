@@ -4,7 +4,7 @@
 // returned by the API, so existing variables are sent as `null` ("keep the
 // current value") unless the user typed a new value.
 
-import type { Service, ServiceBody, Tier } from './api/types.ts';
+import type { Service, ServiceBody, Tier, Volume } from './api/types.ts';
 import { parseSlugList } from './nodes.ts';
 import { validateEnvKey, validateSlug } from './validation.ts';
 
@@ -79,6 +79,8 @@ export interface ServiceDraft {
 	stopGraceSecs: string;
 	/** One argument per line; empty for none. */
 	migrateCmd: string;
+	/** One `source:target` per line, `:ro` appended when read-only. */
+	volumes: string;
 	placement: PlacementDraft;
 }
 
@@ -105,6 +107,7 @@ export function emptyDraft(): ServiceDraft {
 		},
 		stopGraceSecs: '20',
 		migrateCmd: '',
+		volumes: '',
 		placement: { kind: 'default', node: '', tags: '' }
 	};
 }
@@ -137,8 +140,31 @@ export function draftFromService(service: Service): ServiceDraft {
 			: draft.probe,
 		stopGraceSecs: str(service.stop_grace_secs),
 		migrateCmd: (service.migrate_cmd ?? []).join('\n'),
+		volumes: (service.volumes ?? []).map(formatVolume).join('\n'),
 		placement: parsePlacement(service.placement)
 	};
+}
+
+/** A volume in Compose's short syntax: `source:target`, `:ro` when read-only. */
+export function formatVolume(volume: Volume): string {
+	return `${volume.source}:${volume.target}${volume.read_only ? ':ro' : ''}`;
+}
+
+/**
+ * Parses one `source:target[:ro|:rw]` line. The server checks the names, paths
+ * and bind-mount policy; this only splits the line.
+ */
+export function parseVolume(line: string): Volume | null {
+	const parts = line.split(':');
+	let readOnly = false;
+	if (parts.length === 3 && (parts[2] === 'ro' || parts[2] === 'rw')) {
+		readOnly = parts[2] === 'ro';
+		parts.pop();
+	}
+	if (parts.length !== 2) return null;
+	const [source, target] = parts;
+	if (!source || !target.startsWith('/')) return null;
+	return { source, target, read_only: readOnly };
 }
 
 function int(value: string, min: number, max: number): number | null {
@@ -234,6 +260,19 @@ export function draftToBody(
 		.map((line) => line.trim())
 		.filter(Boolean);
 	if (cmd.length) body.migrate_cmd = cmd;
+
+	// Always sent, so clearing the field removes the volumes.
+	const volumes: Volume[] = [];
+	draft.volumes
+		.split('\n')
+		.map((line) => line.trim())
+		.filter(Boolean)
+		.forEach((line) => {
+			const volume = parseVolume(line);
+			if (volume) volumes.push(volume);
+			else errors.volumes = `Use source:/target or source:/target:ro, one per line (\`${line}\`).`;
+		});
+	if (volumes.length || mode === 'update') body.volumes = volumes;
 
 	// A new service without a placement runs on the default node; an update
 	// always sends it (`null` removes it), since absent would keep the old one.

@@ -67,6 +67,18 @@ fn full_service(project: &Project) -> Service {
         ..ProbeSpec::http("/healthz").unwrap()
     });
     svc.migrate_cmd = Some(vec!["./migrate".into(), "up".into()]);
+    svc.volumes = vec![
+        zefir_domain::Volume {
+            source: "pgdata".parse().unwrap(),
+            target: "/var/lib/data".parse().unwrap(),
+            read_only: false,
+        },
+        zefir_domain::Volume {
+            source: "/srv/acme/uploads".parse().unwrap(),
+            target: "/app/uploads".parse().unwrap(),
+            read_only: true,
+        },
+    ];
     svc.stop_grace = Duration::from_millis(12_500);
     svc.desired_state = DesiredState::Stopped;
     svc.shed = true;
@@ -225,6 +237,63 @@ async fn a_malformed_stored_placement_is_corrupt() {
         services.get(api.id).await.unwrap_err(),
         RepositoryError::Corrupt(_)
     ));
+}
+
+#[tokio::test]
+async fn service_updates_replace_the_volumes() {
+    let r = repos().await;
+    let shop = project("shop");
+    r.projects.insert(&shop).await.unwrap();
+    let mut api = full_service(&shop);
+    r.services.insert(&api).await.unwrap();
+
+    api.volumes.truncate(1);
+    api.volumes[0].read_only = true;
+    r.services.update(&api).await.unwrap();
+    assert_eq!(r.services.get(api.id).await.unwrap(), Some(api.clone()));
+
+    api.volumes.clear();
+    r.services.update(&api).await.unwrap();
+    assert_eq!(r.services.get(api.id).await.unwrap(), Some(api));
+}
+
+#[tokio::test]
+async fn existing_services_have_no_volumes_and_malformed_ones_are_corrupt() {
+    let pool = sqlite::open_in_memory(Schema::Control).await.unwrap();
+    // A row written without the column (as before migration 0011) has none.
+    sqlx::query(
+        "INSERT INTO projects (id, name, created_at) \
+         VALUES ('0190a3a1-0000-7000-8000-000000000001', 'shop', 0); \
+         INSERT INTO services (id, project_id, name, image, tier, stop_grace_ms, \
+         desired_state, created_at, updated_at) \
+         VALUES ('0190a3a1-0000-7000-8000-000000000002', '0190a3a1-0000-7000-8000-000000000001', \
+         'api', 'acme/api:1', 'normal', 0, 'running', 0, 0);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let services = SqliteServiceRepository::new(pool.clone());
+    let id: ServiceId = "0190a3a1-0000-7000-8000-000000000002".parse().unwrap();
+    assert_eq!(services.get(id).await.unwrap().unwrap().volumes, Vec::new());
+
+    for bad in [
+        "not json",
+        r#"[{"source": "./data", "target": "/data"}]"#,
+        r#"[{"source": "data", "target": "data"}]"#,
+    ] {
+        sqlx::query("UPDATE services SET volumes = ?")
+            .bind(bad)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                services.get(id).await.unwrap_err(),
+                RepositoryError::Corrupt(_)
+            ),
+            "{bad}"
+        );
+    }
 }
 
 #[tokio::test]

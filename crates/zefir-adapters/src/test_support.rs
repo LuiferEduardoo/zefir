@@ -21,7 +21,8 @@ use std::time::Duration;
 use bollard::Docker;
 use bollard::query_parameters::{
     InspectContainerOptions, ListContainersOptions, ListImagesOptions, ListNetworksOptions,
-    RemoveContainerOptions, RemoveImageOptions, TagImageOptions,
+    ListVolumesOptions, RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
+    TagImageOptions,
 };
 use futures_util::FutureExt;
 
@@ -99,7 +100,8 @@ impl TestScope {
         }
     }
 
-    /// Removes containers, networks and images carrying this run's label.
+    /// Removes containers, networks, volumes and images carrying this run's label
+    /// (volumes only when also named after this run).
     pub async fn cleanup(&self) {
         let filters = HashMap::from([(
             "label".to_owned(),
@@ -142,6 +144,26 @@ impl TestScope {
                 "refusing to remove network {name}"
             );
             let _ = self.docker.remove_network(&name).await;
+        }
+        let volumes = self
+            .docker
+            .list_volumes(Some(ListVolumesOptions {
+                filters: Some(filters.clone()),
+            }))
+            .await
+            .ok()
+            .and_then(|list| list.volumes)
+            .unwrap_or_default();
+        for volume in volumes {
+            assert!(
+                volume.name.starts_with(&self.prefix),
+                "refusing to remove volume {}",
+                volume.name
+            );
+            let _ = self
+                .docker
+                .remove_volume(&volume.name, None::<RemoveVolumeOptions>)
+                .await;
         }
         // Local tags created by `tag_image` live under `<prefix>/`: untag them.
         let all_images = self
@@ -274,6 +296,7 @@ impl TestScope {
             }],
             published_ports: vec![published(443), published(2019)],
             mounts: vec![],
+            volumes: vec![],
             restart_policy: RestartPolicy::No,
             stop_grace: Duration::from_secs(1),
             memory_limit_bytes: None,

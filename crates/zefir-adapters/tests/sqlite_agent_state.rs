@@ -77,6 +77,18 @@ fn desired(project: &Project, name: &str, secret: &str) -> DesiredService {
     });
     service.probe = Some(ProbeSpec::http("/healthz").unwrap());
     service.migrate_cmd = Some(vec!["migrate".into(), "up".into()]);
+    service.volumes = vec![
+        zefir_domain::Volume {
+            source: "pgdata".parse().unwrap(),
+            target: "/var/lib/data".parse().unwrap(),
+            read_only: false,
+        },
+        zefir_domain::Volume {
+            source: "/srv/acme/uploads".parse().unwrap(),
+            target: "/app/uploads".parse().unwrap(),
+            read_only: true,
+        },
+    ];
     service.stop_grace = Duration::from_secs(30);
     service.updated_at = Timestamp::from_millis(42);
     let domains = vec![ServiceDomain {
@@ -166,6 +178,34 @@ async fn desired_services_round_trip_with_sealed_secrets() {
         .await
         .unwrap();
     assert!(!spec.contains("hunter2"), "secrets never go into the spec");
+}
+
+#[tokio::test]
+async fn a_spec_stored_before_volumes_existed_loads_without_volumes() {
+    let pool = agent_db().await;
+    let repo = desired_repo(pool.clone(), cipher());
+    let api = desired(&project("shop"), "api", "s3cr3t");
+    repo.apply(&snapshot(vec![api.clone()], true))
+        .await
+        .unwrap();
+    let spec: String = sqlx::query_scalar("SELECT spec FROM desired_services")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&spec).unwrap();
+    assert!(json["service"]["volumes"].is_array());
+    json["service"].as_object_mut().unwrap().remove("volumes");
+    sqlx::query("UPDATE desired_services SET spec = ?")
+        .bind(json.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let cached = repo.get(api.id()).await.unwrap().unwrap();
+    assert_eq!(cached.spec.service.volumes, Vec::new());
+    let mut expected = api.spec.service;
+    expected.volumes.clear();
+    assert_eq!(cached.spec.service, expected);
 }
 
 #[tokio::test]

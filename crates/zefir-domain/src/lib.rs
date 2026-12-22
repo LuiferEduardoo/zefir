@@ -35,6 +35,7 @@ mod rollout;
 mod secret;
 mod service;
 mod time;
+mod volume;
 
 pub mod monitor;
 pub mod ports;
@@ -74,3 +75,4 @@ pub use rollout::RolloutStatus;
 pub use secret::{EnvKey, SealedSecret, Secret, SecretRef, SecretScope, SecretValue};
 pub use service::{DesiredState, EnvVars, Exposure, Service, ServiceDomain, Tier};
 pub use time::Timestamp;
+pub use volume::{BindPolicy, ContainerPath, HostPath, Volume, VolumeName, VolumeSource};

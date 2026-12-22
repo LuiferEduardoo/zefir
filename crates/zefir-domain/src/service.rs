@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::{
     DomainId, EnvKey, Hostname, ImageRef, Placement, ProbeSpec, ProjectId, SecretRef, ServiceId,
-    ServiceName, Timestamp, ValidationError,
+    ServiceName, Timestamp, ValidationError, Volume,
 };
 
 /// Priority of a service when the node runs out of resources (Priority Shedding, M4).
@@ -197,6 +197,10 @@ pub struct Service {
     pub env: EnvVars,
     /// Secrets injected as environment variables at container start.
     pub secrets: Vec<SecretRef>,
+    /// Storage mounted into the service's containers (see [`Volume`]), in order.
+    /// Volumes are reused in place and never deleted by Zefir; a change takes
+    /// effect at the next deployment.
+    pub volumes: Vec<Volume>,
     /// Optional readiness / health probe.
     pub probe: Option<ProbeSpec>,
     /// Optional migration command, run to completion in an ephemeral container of
@@ -244,6 +248,7 @@ impl Service {
             exposure: Exposure::Internal,
             env: EnvVars::new(),
             secrets: Vec::new(),
+            volumes: Vec::new(),
             probe: None,
             migrate_cmd: None,
             stop_grace: Self::DEFAULT_STOP_GRACE,
@@ -263,7 +268,9 @@ impl Service {
     /// - the stop grace period exceeds [`Self::MAX_STOP_GRACE`];
     /// - the probe is invalid, or has no port while the service is internal;
     /// - a secret key is referenced twice, or collides with a plain variable;
-    /// - the migration command is empty or has an empty program name.
+    /// - the migration command is empty or has an empty program name;
+    /// - a volume is a bind mount the standard [`crate::BindPolicy`] refuses, or
+    ///   two volumes share a target path.
     pub fn validate(&self) -> Result<(), ValidationError> {
         let err = |reason: String| Err(ValidationError::new("service", self.name.as_str(), reason));
         if let Some(cmd) = &self.migrate_cmd
@@ -293,6 +300,13 @@ impl Service {
                     "`{}` is both a plain variable and a secret",
                     secret.key
                 ));
+            }
+        }
+        let mut targets = std::collections::BTreeSet::new();
+        for volume in &self.volumes {
+            volume.validate()?;
+            if !targets.insert(&volume.target) {
+                return err(format!("two volumes are mounted at `{}`", volume.target));
             }
         }
         Ok(())
@@ -442,6 +456,35 @@ mod tests {
             ..domain
         };
         assert!(svc.validate_domains(&[foreign]).is_err());
+    }
+
+    #[test]
+    fn volumes_are_validated_and_need_distinct_targets() {
+        use crate::{ContainerPath, Volume, VolumeSource};
+        let volume = |source: &str, target: &str, read_only: bool| Volume {
+            source: source.parse::<VolumeSource>().unwrap(),
+            target: ContainerPath::new(target).unwrap(),
+            read_only,
+        };
+        let mut svc = service();
+        svc.volumes = vec![
+            volume("pgdata", "/var/lib/postgresql/data", false),
+            volume("/srv/acme/uploads", "/app/uploads", false),
+            volume("/etc/localtime", "/etc/localtime", true),
+        ];
+        assert!(svc.validate().is_ok());
+
+        svc.volumes.push(volume("other", "/app/uploads", false));
+        assert!(svc.validate().is_err(), "duplicate target");
+
+        svc.volumes.pop();
+        svc.volumes
+            .push(volume("/var/run/docker.sock", "/var/run/docker.sock", true));
+        assert!(svc.validate().is_err(), "docker socket");
+
+        svc.volumes.pop();
+        svc.volumes.push(volume("/etc/ssl", "/etc/ssl", false));
+        assert!(svc.validate().is_err(), "read-write system directory");
     }
 
     #[test]

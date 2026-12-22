@@ -43,7 +43,7 @@ use crate::webhook::WebhookError;
 pub use accounts::{ClientInfo, SessionGrant};
 pub use audit::{AuditEvent, anonymous};
 pub use auth::{Credentials, NewToken, Principal};
-pub use catalog::{PlacementInput, ProbeInput, ProjectInput, ServiceInput};
+pub use catalog::{PlacementInput, ProbeInput, ProjectInput, ServiceInput, VolumeInput};
 pub use deploys::{DeployTargets, NODE_OFFLINE, NodeDeployment, Rollout};
 pub use enroll::{CreatedEnrollToken, EnrollmentPorts, NewEnrollToken};
 pub use fleet::LocalAgent;

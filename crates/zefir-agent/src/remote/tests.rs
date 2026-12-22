@@ -554,6 +554,7 @@ async fn a_complete_snapshot_removes_the_services_it_no_longer_lists() {
             }],
             published_ports: vec![],
             mounts: vec![],
+            volumes: vec![],
             restart_policy: RestartPolicy::UnlessStopped,
             stop_grace: Duration::from_secs(10),
             memory_limit_bytes: None,

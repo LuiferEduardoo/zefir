@@ -10,6 +10,14 @@
 //!   network and get no proxy route.
 //! - No service container ever publishes a host port.
 //!
+//! # Volumes
+//!
+//! Service and migration containers mount the service's volumes (named volumes
+//! and bind mounts, see [`zefir_domain::Volume`]). Containers are only created by
+//! deployments, so a change to the volumes takes effect at the next deployment;
+//! during a blue-green deployment the live and candidate containers mount them
+//! at the same time.
+//!
 //! [`Exposure::Public`]: zefir_domain::Exposure::Public
 //! [`Exposure::Internal`]: zefir_domain::Exposure::Internal
 
@@ -114,6 +122,9 @@ pub(crate) fn container_spec(
         networks: attachments(naming, def),
         published_ports: Vec::new(),
         mounts: Vec::new(),
+        // Migration containers get the volumes too: a migration often has to
+        // reach the data it migrates.
+        volumes: def.service.volumes.clone(),
         restart_policy,
         stop_grace: def.service.stop_grace,
         memory_limit_bytes: None,

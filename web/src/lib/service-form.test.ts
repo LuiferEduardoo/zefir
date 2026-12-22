@@ -5,6 +5,8 @@ import {
 	draftFromService,
 	draftToBody,
 	emptyDraft,
+	formatVolume,
+	parseVolume,
 	parsePlacement,
 	placementValue
 } from './service-form.ts';
@@ -31,6 +33,10 @@ const service: Service = {
 	migrate_cmd: ['./api', 'migrate'],
 	domains: ['api.example.com'],
 	placement: 'tags:arm64,prod',
+	volumes: [
+		{ source: 'pgdata', target: '/var/lib/data', read_only: false },
+		{ source: '/etc/localtime', target: '/etc/localtime', read_only: true }
+	],
 	desired_state: 'running',
 	shed: false,
 	created_at: 0,
@@ -59,8 +65,33 @@ describe('service form', () => {
 			},
 			stop_grace_secs: 20,
 			migrate_cmd: ['./api', 'migrate'],
-			placement: 'tags:arm64,prod'
+			placement: 'tags:arm64,prod',
+			volumes: [
+				{ source: 'pgdata', target: '/var/lib/data', read_only: false },
+				{ source: '/etc/localtime', target: '/etc/localtime', read_only: true }
+			]
 		});
+	});
+
+	it('parses and formats volumes in the short syntax', () => {
+		expect(parseVolume('pgdata:/data')).toEqual({ source: 'pgdata', target: '/data', read_only: false });
+		expect(parseVolume('/srv/a:/a:ro')).toEqual({ source: '/srv/a', target: '/a', read_only: true });
+		expect(parseVolume('/srv/a:/a:rw')).toEqual({ source: '/srv/a', target: '/a', read_only: false });
+		for (const bad of ['pgdata', ':/data', 'pgdata:data', 'a:/b:c', 'a:/b:ro:x']) expect(parseVolume(bad)).toBeNull();
+		expect(formatVolume({ source: '/srv/a', target: '/a', read_only: true })).toBe('/srv/a:/a:ro');
+		expect(formatVolume({ source: 'v', target: '/a' })).toBe('v:/a');
+	});
+
+	it('sends volumes, and an empty list on update so they can be removed', () => {
+		const draft = { ...emptyDraft(), name: 'db', image: 'postgres:17', volumes: 'pgdata:/data\n\n /srv/x:/x:ro ' };
+		expect(draftToBody(draft, 'create').body?.volumes).toEqual([
+			{ source: 'pgdata', target: '/data', read_only: false },
+			{ source: '/srv/x', target: '/x', read_only: true }
+		]);
+		const cleared = { ...draftFromService(service), volumes: '' };
+		expect(draftToBody(cleared, 'update').body?.volumes).toEqual([]);
+		const bad = { ...draft, volumes: 'nonsense' };
+		expect(draftToBody(bad, 'create').errors.volumes).toContain('nonsense');
 	});
 
 	it('sends typed values, drops removed variables and adds new ones', () => {

@@ -323,9 +323,44 @@ must only be reachable by the agent:
   adapter refuses to stop, remove or reconfigure anything without that label.
 - Service containers never publish host ports. Internal services (databases) only
   join their project network.
+- Service bind mounts follow the [bind-mount policy](#volumes-and-bind-mounts):
+  the Docker socket and the Caddy Admin API socket are never mounted into a
+  workload. Named volumes Zefir creates are labeled `dev.zefir.managed=true`;
+  no volume is ever removed.
 - Image pruning only removes references Zefir recorded in its own releases (never
   the last `K` releases of any service, never images in use, never forced) and
   dangling images labeled `dev.zefir.managed=true`.
+
+## Volumes and bind mounts
+
+A bind mount gives a container the host's files, so a service that could mount
+`/var/run/docker.sock` or `/` would own the node. Only `admin` tokens and users
+create or change services (and so their volumes), and every bind mount must pass
+the policy in `zefir_domain::BindPolicy`:
+
+| Host path | Policy |
+|---|---|
+| `/` and any directory that contains a protected path (`/var`, `/var/lib`, `/etc`, …) | refused |
+| `/run`, `/var/run` (the Docker socket, `/run/zefir` with the Caddy Admin API socket), `/var/lib/docker`, `/var/lib/containerd`, `/etc/docker`, `/var/lib/zefir`, `/etc/zefir`, `/proc`, `/sys`, `/dev`, `/boot`, and anything inside them | refused |
+| Inside `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32` | read-only only (for example `/etc/localtime`) |
+| Anything else (`/srv/…`, `/opt/…`, `/home/…`, `/mnt/…`) | allowed |
+
+- Paths are compared by component (`/etcetera` is not inside `/etc`) and must be
+  absolute and normalized, so `..` cannot climb out of an allowed directory.
+- The Control Plane checks the policy when a service is saved; the agent checks it
+  again before creating a container, also denying the directory of its configured
+  Caddy Admin API socket, and repeats the check on the path with symlinks
+  resolved, so a symlink to a protected path is refused. A path the agent itself
+  cannot see (for example under `/home` with the unit's `ProtectHome=yes`) is only
+  checked as written.
+- Bind sources must exist (Docker is told not to create them), so a typo never
+  makes Docker create root-owned directories.
+- A non-default Zefir data directory is not on the list: keep it outside the
+  paths operators mount.
+- Named volumes are global on a node and referenced by name: an admin can mount a
+  volume that belongs to another project or to an unmanaged workload (this is how
+  a migrated workload keeps its data). Mounting does not modify or relabel an
+  existing volume, and Zefir never removes volumes.
 
 ## Threats not covered yet
 

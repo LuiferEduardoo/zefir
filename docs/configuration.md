@@ -76,7 +76,7 @@ sustain_secs = 300
 | `master_key_file` | `ZEFIR_MASTER_KEY_FILE` | `/etc/zefir/master.key` | Base64 32-byte key, mode `0600` (refused otherwise). |
 | — | `ZEFIR_MASTER_KEY` | — | The key itself (base64); takes precedence over the file. |
 | `naming_prefix` | `ZEFIR_NAMING_PREFIX` | `zefir` | Prefix of Docker resources and Caddy route ids. |
-| `caddy.admin_socket` | `ZEFIR_CADDY_ADMIN_SOCKET` | `/run/zefir/caddy/caddy-admin.sock` | Caddy Admin API Unix socket (recommended). |
+| `caddy.admin_socket` | `ZEFIR_CADDY_ADMIN_SOCKET` | `/run/zefir/caddy/caddy-admin.sock` | Caddy Admin API Unix socket (recommended). Its directory is never bind-mounted into a service (see [security](security.md#volumes-and-bind-mounts)). |
 | `caddy.admin_url` | `ZEFIR_CADDY_ADMIN_URL` | — | TCP Admin API; **loopback `http://` only**, exclusive with the socket. |
 | `caddy.acme_email` | `ZEFIR_ACME_EMAIL` | — | Let's Encrypt account email. |
 | `caddy.acme_ca` | `ZEFIR_ACME_CA` | Let's Encrypt | ACME directory URL. |

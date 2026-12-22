@@ -189,6 +189,7 @@ async fn an_unhealthy_service_notifies_slack() {
                     }],
                     published_ports: vec![],
                     mounts: vec![],
+                    volumes: vec![],
                     restart_policy: RestartPolicy::No,
                     stop_grace: Duration::from_secs(1),
                     memory_limit_bytes: None,

@@ -119,7 +119,9 @@ impl NodeRuntime {
         links: NodeLinks,
     ) -> Result<Self, NodeError> {
         let naming = config.naming()?;
-        let runtime = DockerRuntime::connect_local().map_err(NodeError::Runtime)?;
+        let runtime = DockerRuntime::connect_local()
+            .map_err(NodeError::Runtime)?
+            .with_bind_policy(config.bind_policy());
         runtime.ping().await.map_err(NodeError::DockerUnreachable)?;
 
         let mut caddy = CaddyConfig::new(config.admin_endpoint(), naming.route_prefix());

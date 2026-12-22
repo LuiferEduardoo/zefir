@@ -29,6 +29,7 @@ fn spec(name: &str, image: &ImageRef, network: &str, cmd: Option<&[&str]>) -> Co
         }],
         published_ports: vec![],
         mounts: vec![],
+        volumes: vec![],
         restart_policy: RestartPolicy::No,
         stop_grace: Duration::from_secs(1),
         memory_limit_bytes: None,

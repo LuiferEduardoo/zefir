@@ -488,6 +488,77 @@ async fn migration_specs_share_image_environment_and_networks() {
 }
 
 #[tokio::test]
+async fn candidates_and_migrations_mount_the_service_volumes() {
+    let volumes = vec![
+        zefir_domain::Volume {
+            source: "pgdata".parse().unwrap(),
+            target: "/var/lib/data".parse().unwrap(),
+            read_only: false,
+        },
+        zefir_domain::Volume {
+            source: "/srv/acme/config".parse().unwrap(),
+            target: "/config".parse().unwrap(),
+            read_only: true,
+        },
+    ];
+    let expected = volumes.clone();
+    let h = harness_with(move |def| {
+        def.service.migrate_cmd = Some(vec!["./migrate".into()]);
+        def.service.volumes = volumes;
+    })
+    .await;
+    let done = h.deploy("acme/api:1").await;
+    assert_eq!(done.status, DeploymentStatus::Succeeded, "{:?}", done.error);
+    let candidate = h.runtime.container(&h.live().await.container).unwrap();
+    assert_eq!(candidate.spec.volumes, expected);
+    assert_eq!(
+        candidate.spec.mounts,
+        Vec::new(),
+        "no infrastructure mounts"
+    );
+
+    let request = h.queue("acme/api:2").await;
+    let migration = crate::spec::container_spec(
+        &ResourceNaming::default(),
+        h.deployer.cipher.as_ref(),
+        &request.definition,
+        &crate::spec::ContainerPlan {
+            name: "zefir-shop--api-mx",
+            image: &request.release.image,
+            role: crate::ContainerRole::Migration,
+            deployment: request.deployment.id,
+            release: request.release.id,
+        },
+    )
+    .unwrap();
+    assert_eq!(migration.volumes, expected);
+}
+
+#[tokio::test]
+async fn a_refused_bind_mount_fails_the_deployment_before_any_container() {
+    let h = harness_with(|def| {
+        def.service.volumes = vec![zefir_domain::Volume {
+            source: "/var/run/docker.sock".parse().unwrap(),
+            target: "/var/run/docker.sock".parse().unwrap(),
+            read_only: true,
+        }];
+    })
+    .await;
+    let failed = h.deploy("acme/api:1").await;
+    assert_eq!(failed.status, DeploymentStatus::Failed);
+    assert!(
+        failed
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("never mounted"),
+        "{:?}",
+        failed.error
+    );
+    assert_eq!(h.runtime.names(), Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn failed_migration_aborts_before_any_candidate() {
     let h = harness_with(|def| {
         def.service.migrate_cmd = Some(vec!["./migrate".into()]);

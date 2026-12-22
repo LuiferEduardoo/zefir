@@ -30,10 +30,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zefir_adapters::caddy::{AdminEndpoint, TlsIssuer};
-use zefir_domain::NodeName;
 use zefir_domain::monitor::CrashLoopPolicy;
 use zefir_domain::naming::ResourceNaming;
 use zefir_domain::shedding::{RecoveryRule, ShedPolicy, ShedTrigger};
+use zefir_domain::{BindPolicy, HostPath, NodeName};
 
 use crate::deploy::{DeployOptions, PullPolicy};
 use crate::monitor::MonitorOptions;
@@ -554,6 +554,21 @@ impl NodeConfig {
         }
     }
 
+    /// Which host paths service bind mounts may use: the standard
+    /// [`BindPolicy`], plus the directory of the Caddy Admin API socket (a
+    /// non-default socket path would otherwise be mountable).
+    #[must_use]
+    pub fn bind_policy(&self) -> BindPolicy {
+        let socket_dir = match self.admin_endpoint() {
+            AdminEndpoint::Unix(socket) => socket
+                .parent()
+                .and_then(|dir| dir.to_str())
+                .and_then(|dir| HostPath::new(dir).ok()),
+            AdminEndpoint::Http(_) => None,
+        };
+        socket_dir.map_or_else(BindPolicy::standard, |dir| BindPolicy::standard().deny(dir))
+    }
+
     /// The certificate issuer for routed hostnames.
     #[must_use]
     pub fn tls_issuer(&self) -> TlsIssuer {
@@ -618,6 +633,20 @@ mod tests {
         );
         assert_eq!(config.deploy_options(), DeployOptions::default());
         assert_eq!(config.shed_policy(), ShedPolicy::default());
+    }
+
+    #[test]
+    fn bind_mounts_never_reach_the_caddy_admin_socket() {
+        let mut config = NodeConfig::default();
+        assert_eq!(
+            config.bind_policy(),
+            BindPolicy::standard().deny(HostPath::new("/run/zefir/caddy").unwrap())
+        );
+        config.caddy.admin_socket = Some("/srv/zefir/caddy/admin.sock".into());
+        let dir = HostPath::new("/srv/zefir/caddy").unwrap();
+        assert!(config.bind_policy().check(&dir, true).is_err());
+        let sibling = HostPath::new("/srv/zefir/data").unwrap();
+        assert!(config.bind_policy().check(&sibling, false).is_ok());
     }
 
     #[test]
