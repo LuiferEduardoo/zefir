@@ -97,6 +97,9 @@ pub struct Service {
     /// Mounted storage, in order.
     #[serde(default)]
     pub volumes: Vec<Volume>,
+    /// `blue-green` or `stop-first` (absent from older servers).
+    #[serde(default)]
+    pub deploy_strategy: Option<String>,
     /// Each placed node's view of it (one-service responses only).
     #[serde(default)]
     pub instances: Vec<Instance>,

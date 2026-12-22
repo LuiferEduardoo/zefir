@@ -242,6 +242,9 @@ message Service {
   // Storage mounted into its containers, in order (`zefir_domain::Volume`).
   // Empty from a Control Plane that predates volumes.
   repeated Volume volumes = 16;
+  // How deployments hand over from the live container. Unspecified from a
+  // Control Plane that predates deploy strategies (blue-green).
+  DeployStrategy deploy_strategy = 17;
 
   // An argument vector (distinguishes "no command" from an empty one).
   message Argv {
@@ -266,6 +269,17 @@ message Volume {
 }
 
 // Shedding tier of a service.
+// How a deployment hands over from the live container
+// (`zefir_domain::DeployStrategy`).
+enum DeployStrategy {
+  // Not sent (an older Control Plane): blue-green.
+  DEPLOY_STRATEGY_UNSPECIFIED = 0;
+  // Start the new container next to the live one, then stop the old one.
+  DEPLOY_STRATEGY_BLUE_GREEN = 1;
+  // Stop the live container before starting the new one.
+  DEPLOY_STRATEGY_STOP_FIRST = 2;
+}
+
 enum Tier {
   // Invalid.
   TIER_UNSPECIFIED = 0;

@@ -4,9 +4,9 @@ use std::num::{NonZeroU16, NonZeroU32};
 use std::time::Duration;
 
 use zefir_domain::{
-    DesiredSecret, DesiredService, DesiredSnapshot, DesiredSpec, DesiredState, EnvKey, EnvVars,
-    Exposure, ProbeKind, ProbeSpec, Project, SecretRef, SecretScope, SecretValue, Service,
-    ServiceDomain, Tier, Volume, VolumeSource,
+    DeployStrategy, DesiredSecret, DesiredService, DesiredSnapshot, DesiredSpec, DesiredState,
+    EnvKey, EnvVars, Exposure, ProbeKind, ProbeSpec, Project, SecretRef, SecretScope, SecretValue,
+    Service, ServiceDomain, Tier, Volume, VolumeSource,
 };
 use zefir_proto::v1 as pb;
 
@@ -27,6 +27,29 @@ enum_mapping! {
     decode_desired_state, encode_desired_state, pb::DesiredState => DesiredState {
         Running <=> DesiredState::Running,
         Stopped <=> DesiredState::Stopped,
+    }
+}
+
+/// Decodes a [`DeployStrategy`]; unspecified (an older Control Plane) is
+/// blue-green.
+fn decode_deploy_strategy(value: i32) -> Result<DeployStrategy, WireError> {
+    match pb::DeployStrategy::try_from(value) {
+        Ok(pb::DeployStrategy::Unspecified | pb::DeployStrategy::BlueGreen) => {
+            Ok(DeployStrategy::BlueGreen)
+        }
+        Ok(pb::DeployStrategy::StopFirst) => Ok(DeployStrategy::StopFirst),
+        Err(_) => Err(WireError::UnknownEnum {
+            field: "service.deploy_strategy",
+            value,
+        }),
+    }
+}
+
+/// Encodes a [`DeployStrategy`].
+fn encode_deploy_strategy(strategy: DeployStrategy) -> i32 {
+    match strategy {
+        DeployStrategy::BlueGreen => pb::DeployStrategy::BlueGreen as i32,
+        DeployStrategy::StopFirst => pb::DeployStrategy::StopFirst as i32,
     }
 }
 
@@ -148,6 +171,7 @@ impl FromProto<pb::Service> for Service {
             env,
             secrets,
             volumes: decode_all(proto.volumes)?,
+            deploy_strategy: decode_deploy_strategy(proto.deploy_strategy)?,
             probe: proto.probe.map(ProbeSpec::from_proto).transpose()?,
             migrate_cmd: proto.migrate_cmd.map(|argv| argv.args),
             stop_grace: Duration::from_millis(proto.stop_grace_ms),
@@ -184,6 +208,7 @@ impl IntoProto<pb::Service> for Service {
             created_at: self.created_at.as_millis(),
             updated_at: self.updated_at.as_millis(),
             volumes: encode_all(self.volumes),
+            deploy_strategy: encode_deploy_strategy(self.deploy_strategy),
         }
     }
 }

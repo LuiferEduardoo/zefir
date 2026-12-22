@@ -11,11 +11,11 @@ use prost::Message as _;
 use uuid::Uuid;
 use zefir_domain::monitor::{HealthState, HealthTransition, MonitorEvent, ServiceRef};
 use zefir_domain::{
-    DeployTrigger, Deployment, DeploymentEvent, DeploymentId, DeploymentSnapshot, DeploymentStatus,
-    DesiredSecret, DesiredSnapshot, DesiredState, DomainId, EnvKey, Exposure, Hostname, ImageRef,
-    ProbeKind, ProbeSpec, Project, ProjectId, ProjectName, Release, ReleaseId, SecretRef,
-    SecretScope, SecretValue, Service, ServiceDomain, ServiceId, ServiceName, Tier, Timestamp,
-    Volume, VolumeSource,
+    DeployStrategy, DeployTrigger, Deployment, DeploymentEvent, DeploymentId, DeploymentSnapshot,
+    DeploymentStatus, DesiredSecret, DesiredSnapshot, DesiredState, DomainId, EnvKey, Exposure,
+    Hostname, ImageRef, ProbeKind, ProbeSpec, Project, ProjectId, ProjectName, Release, ReleaseId,
+    SecretRef, SecretScope, SecretValue, Service, ServiceDomain, ServiceId, ServiceName, Tier,
+    Timestamp, Volume, VolumeSource,
 };
 
 use super::proto as pb;
@@ -138,12 +138,16 @@ fn service() -> impl Strategy<Value = Service> {
         duration(),
     );
     let state = (desired, any::<bool>(), timestamp(), timestamp());
-    (identity, config, state, vec(volume(), 0..4)).prop_map(
+    let strategy = prop_oneof![
+        Just(DeployStrategy::BlueGreen),
+        Just(DeployStrategy::StopFirst)
+    ];
+    (identity, config, state, (vec(volume(), 0..4), strategy)).prop_map(
         |(
             (id, project_id, name, image, tier, exposure),
             (env, secrets, probe, migrate_cmd, stop_grace),
             (desired_state, shed, created_at, updated_at),
-            volumes,
+            (volumes, deploy_strategy),
         )| Service {
             id: ServiceId::from_uuid(id),
             project_id: ProjectId::from_uuid(project_id),
@@ -154,6 +158,7 @@ fn service() -> impl Strategy<Value = Service> {
             env: env.into_iter().collect(),
             secrets: secrets.into_iter().map(|key| SecretRef { key }).collect(),
             volumes,
+            deploy_strategy,
             probe,
             migrate_cmd,
             stop_grace,

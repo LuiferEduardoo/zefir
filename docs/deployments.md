@@ -200,8 +200,33 @@ not replicated or moved between nodes.
 During a blue-green deployment the live and the candidate containers mount the
 same volumes at the same time, until the old container is drained. A workload
 that keeps exclusive state in a read-write volume (a database data directory, an
-SQLite file written by both) must tolerate that overlap; a deploy strategy that
-stops the old container first is not available yet.
+SQLite file written by both) must not run twice: give it the `stop-first`
+[deploy strategy](#deploy-strategies).
+
+## Deploy strategies
+
+A service's `deploy_strategy` decides how a deployment hands over from the live
+container:
+
+| Strategy | Order | Downtime |
+|---|---|---|
+| `blue-green` (default) | start and probe the candidate next to the live container, switch the route, then drain and remove the old container | none |
+| `stop-first` | stop the live container (its stop grace period applies), start and probe the candidate, switch the route, then remove the old container | from the stop until the candidate passes its probes (Caddy answers `502` meanwhile) |
+
+`stop-first` is for exclusive state: a database's data directory must never be
+mounted read-write by two containers at once. The migration from Docker + nginx
+gives it to imported databases. The pull and the
+`migrate_cmd` still run before the live container stops, so the gap only covers
+the container start and its readiness probes.
+
+When a `stop-first` deployment fails before the cutover, the candidate is
+removed and the stopped container is **started again**; the deployment ends
+`failed` as usual. If the agent restarts in the middle, [crash
+recovery](#crash-recovery) starts the live container again (unless the service
+is meant to be stopped or is shed).
+
+Set it with the service body's `deploy_strategy` (`zefir services show` prints
+it as `Deploys`); absent in a `PUT`, the current strategy stays.
 
 ## Migrations
 

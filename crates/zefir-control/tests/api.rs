@@ -1134,6 +1134,45 @@ async fn volumes_are_part_of_the_service_api() {
 }
 
 #[tokio::test]
+async fn deploy_strategies_are_part_of_the_service_api() {
+    let h = harness().await;
+    h.shop().await;
+    let (_, body) = h.api("GET", "/projects/shop/services/api", None).await;
+    assert_eq!(body["deploy_strategy"], "blue-green");
+    let service = |strategy: Option<Value>| {
+        let mut body = json!({ "image": "ghcr.io/acme/api:1", "port": 8080 });
+        if let Some(strategy) = strategy {
+            body["deploy_strategy"] = strategy;
+        }
+        body
+    };
+    let put = |body: Value| h.api("PUT", "/projects/shop/services/api", Some(body));
+
+    let (status, body) = put(service(Some(json!("stop-first")))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["deploy_strategy"], "stop-first");
+    // Absent (or `null`) keeps the strategy.
+    let (_, body) = put(service(None)).await;
+    assert_eq!(body["deploy_strategy"], "stop-first");
+    let (_, body) = put(service(Some(Value::Null))).await;
+    assert_eq!(body["deploy_strategy"], "stop-first");
+    let (status, body) = put(service(Some(json!("recreate")))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (_, body) = put(service(Some(json!("blue-green")))).await;
+    assert_eq!(body["deploy_strategy"], "blue-green");
+
+    let (status, body) = h
+        .api(
+            "POST",
+            "/projects/shop/services",
+            Some(json!({ "name": "db", "image": "postgres:17", "deploy_strategy": "stop-first" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["deploy_strategy"], "stop-first");
+}
+
+#[tokio::test]
 async fn placements_are_part_of_the_service_api() {
     let h = harness().await;
     h.shop().await;

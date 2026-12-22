@@ -12,9 +12,9 @@ use zefir_domain::ports::{
     DomainRepository, ProjectRepository, RepositoryError, ServiceRepository,
 };
 use zefir_domain::{
-    DesiredState, DomainId, EnvKey, Exposure, Hostname, ImageRef, ProbeKind, ProbeSpec, Project,
-    ProjectId, ProjectName, SecretRef, Service, ServiceDomain, ServiceId, ServiceName, Tier,
-    Timestamp,
+    DeployStrategy, DesiredState, DomainId, EnvKey, Exposure, Hostname, ImageRef, ProbeKind,
+    ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service, ServiceDomain, ServiceId,
+    ServiceName, Tier, Timestamp,
 };
 
 struct Repos {
@@ -258,6 +258,27 @@ async fn service_updates_replace_the_volumes() {
 }
 
 #[tokio::test]
+async fn deploy_strategies_are_stored_and_default_to_blue_green() {
+    let r = repos().await;
+    let shop = project("shop");
+    r.projects.insert(&shop).await.unwrap();
+    let mut api = full_service(&shop);
+    r.services.insert(&api).await.unwrap();
+    assert_eq!(
+        r.services
+            .get(api.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .deploy_strategy,
+        DeployStrategy::BlueGreen
+    );
+    api.deploy_strategy = DeployStrategy::StopFirst;
+    r.services.update(&api).await.unwrap();
+    assert_eq!(r.services.get(api.id).await.unwrap(), Some(api));
+}
+
+#[tokio::test]
 async fn existing_services_have_no_volumes_and_malformed_ones_are_corrupt() {
     let pool = sqlite::open_in_memory(Schema::Control).await.unwrap();
     // A row written without the column (as before migration 0011) has none.
@@ -274,7 +295,9 @@ async fn existing_services_have_no_volumes_and_malformed_ones_are_corrupt() {
     .unwrap();
     let services = SqliteServiceRepository::new(pool.clone());
     let id: ServiceId = "0190a3a1-0000-7000-8000-000000000002".parse().unwrap();
-    assert_eq!(services.get(id).await.unwrap().unwrap().volumes, Vec::new());
+    let existing = services.get(id).await.unwrap().unwrap();
+    assert_eq!(existing.volumes, Vec::new());
+    assert_eq!(existing.deploy_strategy, DeployStrategy::BlueGreen);
 
     for bad in [
         "not json",

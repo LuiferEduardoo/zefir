@@ -17,10 +17,10 @@ use zefir_domain::ports::{
     ReleaseRepository, RouteTarget, SecretCipher, ServiceRepository, Upstream,
 };
 use zefir_domain::{
-    DeployTrigger, Deployment, DeploymentId, DeploymentStatus, DomainId, EnvKey, Exposure,
-    Hostname, ImageRef, Project, ProjectId, ProjectName, Release, ReleaseId, Secret, SecretId,
-    SecretRef, SecretScope, SecretValue, Service, ServiceDomain, ServiceId, ServiceInstance,
-    ServiceName, Timestamp,
+    DeployStrategy, DeployTrigger, Deployment, DeploymentId, DeploymentStatus, DomainId, EnvKey,
+    Exposure, Hostname, ImageRef, Project, ProjectId, ProjectName, Release, ReleaseId, Secret,
+    SecretId, SecretRef, SecretScope, SecretValue, Service, ServiceDomain, ServiceId,
+    ServiceInstance, ServiceName, Timestamp,
 };
 
 use super::{DeployOptions, DeployPorts, DeployRequest, Deployer, PullPolicy};
@@ -813,5 +813,134 @@ async fn recovery_completes_deployments_that_already_cut_over() {
         h.runtime.names(),
         std::slice::from_ref(&new.container),
         "old drained"
+    );
+}
+
+async fn stop_first() -> Harness {
+    harness_with(|def| def.service.deploy_strategy = DeployStrategy::StopFirst).await
+}
+
+#[tokio::test]
+async fn stop_first_stops_the_old_container_before_starting_the_new_one() {
+    let h = stop_first().await;
+    h.deploy("acme/api:1").await;
+    let old = h.live().await.container;
+    h.take_ops();
+
+    let v2 = h.deploy("acme/api:2").await;
+    assert_eq!(v2.status, DeploymentStatus::Succeeded, "{:?}", v2.error);
+    let new = h.live().await.container;
+    let ops = h.take_ops();
+    let stop_old = position(&ops, &format!("stop {old} grace=20s"));
+    let create_new = position(&ops, &format!("create {new}"));
+    let switch = position(&ops, &format!("switch {new}:8080"));
+    let remove_old = position(&ops, &format!("remove {old}"));
+    assert!(
+        stop_old < create_new && create_new < switch && switch < remove_old,
+        "{ops:#?}"
+    );
+    assert_eq!(h.runtime.names(), std::slice::from_ref(&new));
+    assert_eq!(h.upstream(), upstream_to(&new));
+    let events: Vec<String> = h
+        .deployments
+        .events(v2.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.message)
+        .collect();
+    assert!(
+        events.iter().any(|m| m.starts_with("stop-first: stopping")),
+        "{events:#?}"
+    );
+}
+
+#[tokio::test]
+async fn stop_first_without_a_live_container_just_starts() {
+    let h = stop_first().await;
+    let done = h.deploy("acme/api:1").await;
+    assert_eq!(done.status, DeploymentStatus::Succeeded, "{:?}", done.error);
+    assert!(!h.take_ops().iter().any(|op| op.starts_with("stop ")));
+}
+
+#[tokio::test]
+async fn a_failed_stop_first_deployment_starts_the_old_container_again() {
+    let h = stop_first().await;
+    h.deploy("acme/api:1").await;
+    let old = h.live().await;
+    h.prober
+        .unhealthy_images
+        .lock()
+        .unwrap()
+        .insert("acme/api:2".into());
+    h.take_ops();
+
+    let failed = h.deploy("acme/api:2").await;
+
+    assert_eq!(failed.status, DeploymentStatus::Failed);
+    let ops = h.take_ops();
+    let stop_old = position(&ops, &format!("stop {}", old.container));
+    let start_old = ops
+        .iter()
+        .rposition(|op| *op == format!("start {}", old.container))
+        .unwrap_or_else(|| panic!("old container not started again: {ops:#?}"));
+    assert!(stop_old < start_old, "{ops:#?}");
+    assert_eq!(h.runtime.names(), std::slice::from_ref(&old.container));
+    assert_eq!(
+        h.runtime.container(&old.container).unwrap().state,
+        ContainerState::Running
+    );
+    assert_eq!(h.live().await, old);
+    assert_eq!(h.upstream(), upstream_to(&old.container));
+}
+
+#[tokio::test]
+async fn recovery_starts_a_live_container_a_stop_first_deployment_stopped() {
+    let h = stop_first().await;
+    h.deploy("acme/api:1").await;
+    let live = h.live().await;
+    // Crash after stopping the live container, while probing the candidate.
+    let mut request = h.queue("acme/api:2").await;
+    for status in [
+        DeploymentStatus::Pulling,
+        DeploymentStatus::StartingCandidate,
+        DeploymentStatus::Probing,
+    ] {
+        request
+            .deployment
+            .transition(status, Timestamp::from_millis(2_000), None)
+            .unwrap();
+    }
+    h.deployments.update(&request.deployment).await.unwrap();
+    {
+        let mut state = h.runtime.state.lock().unwrap();
+        let container = state.containers.get_mut(&live.container).unwrap();
+        container.state = ContainerState::Exited;
+    }
+
+    let recovered = h
+        .deployer
+        .recover(request.deployment, &h.def)
+        .await
+        .unwrap();
+
+    assert_eq!(recovered.status, DeploymentStatus::Failed);
+    assert_eq!(
+        h.runtime.container(&live.container).unwrap().state,
+        ContainerState::Running
+    );
+    let events: Vec<String> = h
+        .deployments
+        .events(recovered.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.message)
+        .collect();
+    assert!(
+        events
+            .iter()
+            .any(|m| m.contains("started") && m.contains("stop-first")),
+        "{events:#?}"
     );
 }

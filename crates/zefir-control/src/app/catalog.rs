@@ -8,9 +8,9 @@ use serde::{Deserialize, Deserializer};
 use tracing::{info, warn};
 use zefir_agent::ServiceDefinition;
 use zefir_domain::{
-    DesiredState, DomainId, EnvKey, Exposure, Hostname, ImageRef, NodeId, Placement, ProbeKind,
-    ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service, ServiceDomain, ServiceId,
-    ServiceName, Tier, ValidationError, Volume,
+    DeployStrategy, DesiredState, DomainId, EnvKey, Exposure, Hostname, ImageRef, NodeId,
+    Placement, ProbeKind, ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service,
+    ServiceDomain, ServiceId, ServiceName, Tier, ValidationError, Volume,
 };
 
 use super::placement::placed_or_none;
@@ -86,6 +86,10 @@ pub struct ServiceInput {
     /// about volumes never drops them; `[]` removes them all.
     #[serde(default)]
     pub volumes: Option<Vec<VolumeInput>>,
+    /// `blue-green` (the default on creation) or `stop-first`. Absent (or
+    /// `null`) keeps the current strategy, like `volumes`.
+    #[serde(default)]
+    pub deploy_strategy: Option<String>,
 }
 
 /// One entry of a service body's `volumes`.
@@ -242,6 +246,9 @@ impl ServiceInput {
                 .iter()
                 .map(VolumeInput::to_volume)
                 .collect::<Result<_, _>>()?;
+        }
+        if let Some(strategy) = &self.deploy_strategy {
+            service.deploy_strategy = strategy.parse::<DeployStrategy>()?;
         }
         match &self.placement {
             PlacementInput::Keep => {}

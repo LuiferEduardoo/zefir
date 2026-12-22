@@ -20,11 +20,12 @@ use zefir_domain::ports::{
     OutboxRepository, ReleaseRepository, RepositoryError, SecretCipher,
 };
 use zefir_domain::{
-    AppliedCommand, CommandId, DeployTrigger, Deployment, DeploymentEvent, DeploymentId,
-    DeploymentSnapshot, DeploymentStatus, DesiredSecret, DesiredService, DesiredSnapshot,
-    DesiredSpec, DomainId, EnvKey, Exposure, Hostname, ImageRef, NodeId, OutboxBound, OutboxKind,
-    OutboxPayload, OutboxSeq, ProbeSpec, Project, ProjectId, ProjectName, Release, ReleaseId,
-    SecretRef, SecretScope, SecretValue, Service, ServiceDomain, ServiceId, ServiceName, Timestamp,
+    AppliedCommand, CommandId, DeployStrategy, DeployTrigger, Deployment, DeploymentEvent,
+    DeploymentId, DeploymentSnapshot, DeploymentStatus, DesiredSecret, DesiredService,
+    DesiredSnapshot, DesiredSpec, DomainId, EnvKey, Exposure, Hostname, ImageRef, NodeId,
+    OutboxBound, OutboxKind, OutboxPayload, OutboxSeq, ProbeSpec, Project, ProjectId, ProjectName,
+    Release, ReleaseId, SecretRef, SecretScope, SecretValue, Service, ServiceDomain, ServiceId,
+    ServiceName, Timestamp,
 };
 
 async fn agent_db() -> sqlx::SqlitePool {
@@ -194,7 +195,12 @@ async fn a_spec_stored_before_volumes_existed_loads_without_volumes() {
         .unwrap();
     let mut json: serde_json::Value = serde_json::from_str(&spec).unwrap();
     assert!(json["service"]["volumes"].is_array());
+    assert_eq!(json["service"]["deploy_strategy"], "blue-green");
     json["service"].as_object_mut().unwrap().remove("volumes");
+    json["service"]
+        .as_object_mut()
+        .unwrap()
+        .remove("deploy_strategy");
     sqlx::query("UPDATE desired_services SET spec = ?")
         .bind(json.to_string())
         .execute(&pool)
@@ -203,6 +209,10 @@ async fn a_spec_stored_before_volumes_existed_loads_without_volumes() {
 
     let cached = repo.get(api.id()).await.unwrap().unwrap();
     assert_eq!(cached.spec.service.volumes, Vec::new());
+    assert_eq!(
+        cached.spec.service.deploy_strategy,
+        DeployStrategy::BlueGreen
+    );
     let mut expected = api.spec.service;
     expected.volumes.clear();
     assert_eq!(cached.spec.service, expected);

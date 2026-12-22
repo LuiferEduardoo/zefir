@@ -74,6 +74,6 @@ pub use project::Project;
 pub use release::{DeployTrigger, Deployment, DeploymentEvent, DeploymentStatus, Release};
 pub use rollout::RolloutStatus;
 pub use secret::{EnvKey, SealedSecret, Secret, SecretRef, SecretScope, SecretValue};
-pub use service::{DesiredState, EnvVars, Exposure, Service, ServiceDomain, Tier};
+pub use service::{DeployStrategy, DesiredState, EnvVars, Exposure, Service, ServiceDomain, Tier};
 pub use time::Timestamp;
 pub use volume::{BindPolicy, ContainerPath, HostPath, Volume, VolumeName, VolumeSource};

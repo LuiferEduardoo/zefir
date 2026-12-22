@@ -23,6 +23,12 @@
 //! Any failure before the cutover completes goes to **`RollingBack`**: the candidate
 //! (and migration container) is removed, the route is pointed back at the previous
 //! container, which was never touched, and the deployment ends **Failed**.
+//!
+//! A service with the [`DeployStrategy::StopFirst`] strategy (exclusive state,
+//! such as a database's data directory) stops the live container gracefully
+//! before step 3, so two containers never mount its volumes at once; the
+//! service is down until the candidate passes its probes. A failure starts
+//! the stopped container again, and draining only removes it.
 
 #[cfg(test)]
 mod tests;
@@ -40,8 +46,8 @@ use zefir_domain::ports::{
     Upstream,
 };
 use zefir_domain::{
-    DeployMachine, Deployment, DeploymentEvent, DeploymentStatus, ImageRef, ProbeSpec, Release,
-    ServiceInstance, ValidationError,
+    DeployMachine, DeployStrategy, Deployment, DeploymentEvent, DeploymentStatus, DesiredState,
+    ImageRef, ProbeSpec, Release, ServiceInstance, ValidationError,
 };
 
 use crate::spec::{ContainerPlan, ContainerRole, container_spec};
@@ -191,6 +197,7 @@ impl Deployer {
             migration: None,
             route_touched: false,
             instance_updated: false,
+            previous_stopped: false,
         };
         if let Some(invalid) = invalid {
             // Release the deploy lock: the queued deployment can never run.
@@ -264,6 +271,8 @@ impl Deployer {
             )
             .await?;
         } else {
+            self.restart_stopped_live(&deployment, def, live.as_ref())
+                .await?;
             self.manager.sync_route(def).await?;
             let reason = "interrupted by an agent restart".to_owned();
             self.transition(
@@ -283,6 +292,40 @@ impl Deployer {
         }
         info!(deployment = %deployment.id, status = %deployment.status, "recovered interrupted deployment");
         Ok(deployment)
+    }
+
+    /// A [`DeployStrategy::StopFirst`] deployment interrupted before its
+    /// cutover may have stopped the live container: start it again unless the
+    /// service is meant to be stopped (or is shed).
+    async fn restart_stopped_live(
+        &self,
+        deployment: &Deployment,
+        def: &ServiceDefinition,
+        live: Option<&ServiceInstance>,
+    ) -> Result<(), AgentError> {
+        let Some(live) = live else {
+            return Ok(());
+        };
+        if def.service.deploy_strategy != DeployStrategy::StopFirst
+            || def.service.desired_state != DesiredState::Running
+            || def.service.shed
+        {
+            return Ok(());
+        }
+        let runtime = self.manager.runtime();
+        let stopped = runtime
+            .inspect_container(&live.container)
+            .await?
+            .is_some_and(|info| info.state != ContainerState::Running);
+        if stopped {
+            runtime.start_container(&live.container).await?;
+            self.event(
+                deployment,
+                format!("recovery started {} again (stop-first)", live.container),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     async fn event(&self, deployment: &Deployment, message: String) -> Result<(), AgentError> {
@@ -406,6 +449,9 @@ struct Run<'a> {
     route_touched: bool,
     /// The live-instance record points at the candidate.
     instance_updated: bool,
+    /// The previous container was stopped before the candidate started
+    /// ([`DeployStrategy::StopFirst`]).
+    previous_stopped: bool,
 }
 
 impl Run<'_> {
@@ -457,6 +503,9 @@ impl Run<'_> {
             &self.def.service.name,
             Some(&self.instance_suffix()),
         )?;
+        if self.def.service.deploy_strategy == DeployStrategy::StopFirst {
+            self.stop_previous().await?;
+        }
         self.step(
             DeploymentStatus::StartingCandidate,
             format!("starting candidate container {name}"),
@@ -554,6 +603,32 @@ impl Run<'_> {
             )));
         }
         self.note("migrations completed".to_owned()).await
+    }
+
+    /// Stops the live container before the candidate starts
+    /// ([`DeployStrategy::StopFirst`]); a failure later starts it again.
+    async fn stop_previous(&mut self) -> Result<(), AgentError> {
+        let Some(old) = self.previous.clone() else {
+            return Ok(());
+        };
+        let runtime = Arc::clone(self.manager().runtime());
+        let running = runtime
+            .inspect_container(&old.container)
+            .await?
+            .is_some_and(|info| info.state == ContainerState::Running);
+        if !running {
+            return Ok(());
+        }
+        self.note(format!(
+            "stop-first: stopping {} before starting the new release",
+            old.container
+        ))
+        .await?;
+        self.previous_stopped = true;
+        runtime
+            .stop_container(&old.container, self.def.service.stop_grace)
+            .await?;
+        Ok(())
     }
 
     async fn start_candidate(&mut self, name: &str, image: &ImageRef) -> Result<(), AgentError> {
@@ -723,7 +798,9 @@ impl Run<'_> {
         if old.container == candidate {
             return Ok(());
         }
-        tokio::time::sleep(self.deployer.options.drain_delay).await;
+        if !self.previous_stopped {
+            tokio::time::sleep(self.deployer.options.drain_delay).await;
+        }
         let runtime = Arc::clone(self.manager().runtime());
         if let Err(err) = runtime
             .stop_container(&old.container, self.def.service.stop_grace)
@@ -763,6 +840,21 @@ impl Run<'_> {
         {
             if let Err(err) = runtime.remove_container(&name, true).await {
                 self.note(format!("could not remove {name}: {err}")).await?;
+            }
+        }
+        if self.previous_stopped
+            && let Some(previous) = &self.previous
+        {
+            match runtime.start_container(&previous.container).await {
+                Ok(()) => {
+                    self.previous_stopped = false;
+                    self.note(format!("started {} again", previous.container))
+                        .await?;
+                }
+                Err(err) => {
+                    self.note(format!("could not start {}: {err}", previous.container))
+                        .await?;
+                }
             }
         }
         if self.instance_updated {

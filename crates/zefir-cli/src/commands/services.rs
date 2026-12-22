@@ -213,16 +213,11 @@ pub async fn show(ctx: &mut Ctx<'_>, target: &ServiceRef) -> Result<(), CliError
                     .map_or_else(|| "internal".to_owned(), |p| p.to_string()),
             ),
             ("Domains", or_dash(&service.domains.join(", "))),
-            (
-                "Placement",
-                service
-                    .placement
-                    .clone()
-                    .unwrap_or_else(|| "default node".to_owned()),
-            ),
+            ("Placement", placement_label(&service)),
             ("Env", or_dash(&service.env.join(", "))),
             ("Secrets", or_dash(&service.secrets.join(", "))),
             ("Volumes", volumes_label(&service)),
+            ("Deploys", strategy_label(&service)),
             ("Probe", probe),
             (
                 "Migrate",
@@ -249,6 +244,22 @@ pub async fn show(ctx: &mut Ctx<'_>, target: &ServiceRef) -> Result<(), CliError
         table.write(ctx.out)?;
     }
     Ok(())
+}
+
+/// A service's placement (`default node` without one).
+fn placement_label(service: &Service) -> String {
+    service
+        .placement
+        .clone()
+        .unwrap_or_else(|| "default node".to_owned())
+}
+
+/// A service's deploy strategy (`blue-green` from servers that predate them).
+fn strategy_label(service: &Service) -> String {
+    service
+        .deploy_strategy
+        .clone()
+        .unwrap_or_else(|| "blue-green".to_owned())
 }
 
 /// A service's volumes in Compose's short syntax, comma-separated.

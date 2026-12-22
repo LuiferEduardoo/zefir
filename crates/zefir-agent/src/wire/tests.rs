@@ -15,12 +15,12 @@ use zefir_domain::shedding::{
     ShedAction, ShedActionKind, ShedEntry, ShedPhase, ShedPolicy, ShedSnapshot,
 };
 use zefir_domain::{
-    CommandId, DeployTrigger, Deployment, DeploymentEvent, DeploymentId, DeploymentSnapshot,
-    DeploymentStatus, DesiredSecret, DesiredService, DesiredSnapshot, DesiredState, DomainId,
-    EnvKey, EnvVars, Exposure, Hostname, ImageRef, NodeId, NodeName, OutboxEntry, OutboxPayload,
-    OutboxSeq, ProbeSpec, Project, ProjectId, ProjectName, Release, ReleaseId, SecretRef,
-    SecretScope, SecretValue, Service, ServiceDomain, ServiceId, ServiceName, Tier, Timestamp,
-    ValidationError, Volume,
+    CommandId, DeployStrategy, DeployTrigger, Deployment, DeploymentEvent, DeploymentId,
+    DeploymentSnapshot, DeploymentStatus, DesiredSecret, DesiredService, DesiredSnapshot,
+    DesiredState, DomainId, EnvKey, EnvVars, Exposure, Hostname, ImageRef, NodeId, NodeName,
+    OutboxEntry, OutboxPayload, OutboxSeq, ProbeSpec, Project, ProjectId, ProjectName, Release,
+    ReleaseId, SecretRef, SecretScope, SecretValue, Service, ServiceDomain, ServiceId, ServiceName,
+    Tier, Timestamp, ValidationError, Volume,
 };
 
 use super::proto as pb;
@@ -76,6 +76,7 @@ fn service(project: &Project) -> Service {
                 read_only: true,
             },
         ],
+        deploy_strategy: DeployStrategy::StopFirst,
         probe: Some(probe),
         migrate_cmd: Some(vec!["./migrate".to_owned(), "up".to_owned()]),
         stop_grace: Duration::from_millis(15_500),
@@ -810,6 +811,26 @@ fn a_service_without_volumes_decodes_with_none() {
     assert_eq!(
         decode_definition(proto).unwrap().service.volumes,
         Vec::new()
+    );
+}
+
+#[test]
+fn an_unspecified_deploy_strategy_is_blue_green() {
+    // A Control Plane that predates deploy strategies never sets field 17.
+    let mut proto = proto_definition();
+    proto.service.as_mut().unwrap().deploy_strategy = 0;
+    assert_eq!(
+        decode_definition(proto).unwrap().service.deploy_strategy,
+        DeployStrategy::BlueGreen
+    );
+    let mut proto = proto_definition();
+    proto.service.as_mut().unwrap().deploy_strategy = 99;
+    assert_eq!(
+        decode_definition(proto).unwrap_err(),
+        WireError::UnknownEnum {
+            field: "service.deploy_strategy",
+            value: 99
+        }
     );
 }
 

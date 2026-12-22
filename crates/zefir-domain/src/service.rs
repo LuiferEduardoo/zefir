@@ -131,6 +131,54 @@ impl FromStr for DesiredState {
     }
 }
 
+/// How a deployment hands over from the live container to the new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DeployStrategy {
+    /// Start and probe the new container next to the live one, switch the
+    /// route, then stop the old one: no downtime, but both run (and mount the
+    /// same volumes) for a moment.
+    #[default]
+    BlueGreen,
+    /// Stop the live container before starting the new one: exclusive state
+    /// (a database's data directory) is never mounted read-write by two
+    /// containers at once. The service is down until the new container is
+    /// ready; a failed deployment starts the old container again.
+    StopFirst,
+}
+
+impl DeployStrategy {
+    /// Every strategy.
+    pub const ALL: [Self; 2] = [Self::BlueGreen, Self::StopFirst];
+
+    /// Stable string form, used for persistence and the API.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BlueGreen => "blue-green",
+            Self::StopFirst => "stop-first",
+        }
+    }
+}
+
+impl fmt::Display for DeployStrategy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for DeployStrategy {
+    type Err = ValidationError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|strategy| strategy.as_str() == s)
+            .ok_or_else(|| {
+                ValidationError::new("deploy strategy", s, "expected blue-green or stop-first")
+            })
+    }
+}
+
 /// Plain (non-secret) environment variables. `Debug` prints keys only, because
 /// operators sometimes put sensitive values in plain variables anyway.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -201,6 +249,8 @@ pub struct Service {
     /// Volumes are reused in place and never deleted by Zefir; a change takes
     /// effect at the next deployment.
     pub volumes: Vec<Volume>,
+    /// How deployments hand over from the live container.
+    pub deploy_strategy: DeployStrategy,
     /// Optional readiness / health probe.
     pub probe: Option<ProbeSpec>,
     /// Optional migration command, run to completion in an ephemeral container of
@@ -249,6 +299,7 @@ impl Service {
             env: EnvVars::new(),
             secrets: Vec::new(),
             volumes: Vec::new(),
+            deploy_strategy: DeployStrategy::default(),
             probe: None,
             migrate_cmd: None,
             stop_grace: Self::DEFAULT_STOP_GRACE,
@@ -485,6 +536,16 @@ mod tests {
         svc.volumes.pop();
         svc.volumes.push(volume("/etc/ssl", "/etc/ssl", false));
         assert!(svc.validate().is_err(), "read-write system directory");
+    }
+
+    #[test]
+    fn deploy_strategies_round_trip() {
+        assert_eq!(service().deploy_strategy, DeployStrategy::BlueGreen);
+        for strategy in DeployStrategy::ALL {
+            assert_eq!(strategy.as_str().parse::<DeployStrategy>(), Ok(strategy));
+            assert_eq!(strategy.to_string(), strategy.as_str());
+        }
+        assert!("recreate".parse::<DeployStrategy>().is_err());
     }
 
     #[test]

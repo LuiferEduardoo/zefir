@@ -73,6 +73,8 @@ pub struct ServiceDto {
     pub placement: Option<String>,
     /// Mounted storage, in order.
     pub volumes: Vec<VolumeDto>,
+    /// `blue-green` or `stop-first`.
+    pub deploy_strategy: &'static str,
     pub created_at: i64,
     pub updated_at: i64,
     /// Each placed node's view of the service (`GET` of one service only).
@@ -158,6 +160,7 @@ impl ServiceDto {
             domains: domains.iter().map(|d| d.hostname.to_string()).collect(),
             placement: s.placement.as_ref().map(ToString::to_string),
             volumes: s.volumes.iter().map(VolumeDto::from).collect(),
+            deploy_strategy: s.deploy_strategy.as_str(),
             created_at: s.created_at.as_millis(),
             updated_at: s.updated_at.as_millis(),
             instances: None,

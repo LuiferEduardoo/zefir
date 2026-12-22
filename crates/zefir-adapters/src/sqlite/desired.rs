@@ -78,6 +78,9 @@ struct ServiceDto {
     /// Absent in specs stored before volumes existed.
     #[serde(default)]
     volumes: Vec<VolumeDto>,
+    /// Absent in specs stored before deploy strategies existed.
+    #[serde(default)]
+    deploy_strategy: Option<String>,
     migrate_cmd: Option<Vec<String>>,
     stop_grace_ms: i64,
     desired_state: String,
@@ -162,6 +165,7 @@ fn spec_json(spec: &DesiredSpec) -> Result<String, RepositoryError> {
                 .collect(),
             probe: s.probe.as_ref().map(probe_dto).transpose()?,
             volumes: s.volumes.iter().map(VolumeDto::from).collect(),
+            deploy_strategy: Some(s.deploy_strategy.as_str().to_owned()),
             migrate_cmd: s.migrate_cmd.clone(),
             stop_grace_ms: millis(s.stop_grace)?,
             desired_state: s.desired_state.as_str().to_owned(),
@@ -220,6 +224,12 @@ fn spec_from(json: &str, revision: i64) -> Result<DesiredSpec, RepositoryError> 
             .into_iter()
             .map(|v| v.into_volume(SPEC))
             .collect::<Result<_, _>>()?,
+        deploy_strategy: s
+            .deploy_strategy
+            .as_deref()
+            .map(field)
+            .transpose()?
+            .unwrap_or_default(),
         probe: s.probe.map(probe_from).transpose()?,
         migrate_cmd: s.migrate_cmd,
         stop_grace: duration(s.stop_grace_ms)?,

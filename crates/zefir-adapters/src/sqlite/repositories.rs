@@ -10,9 +10,9 @@ use zefir_domain::ports::{
     DomainRepository, ProjectRepository, RepositoryError, ServiceRepository,
 };
 use zefir_domain::{
-    DesiredState, DomainId, EnvKey, EnvVars, Exposure, Hostname, ImageRef, ProbeKind, ProbeSpec,
-    Project, ProjectId, ProjectName, SecretRef, Service, ServiceDomain, ServiceId, ServiceName,
-    Tier,
+    DeployStrategy, DesiredState, DomainId, EnvKey, EnvVars, Exposure, Hostname, ImageRef,
+    ProbeKind, ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service, ServiceDomain,
+    ServiceId, ServiceName, Tier,
 };
 
 use super::rows::{
@@ -154,7 +154,7 @@ macro_rules! select_services {
         concat!(
             "SELECT s.id, s.project_id, s.name, s.image, s.tier, s.public_port, s.env, ",
             "s.secret_keys, s.stop_grace_ms, s.desired_state, s.shed, s.created_at, ",
-            "s.updated_at, s.migrate_cmd, s.placement, s.volumes, p.kind AS probe_kind, p.http_path AS probe_path, ",
+            "s.updated_at, s.migrate_cmd, s.placement, s.volumes, s.deploy_strategy, p.kind AS probe_kind, p.http_path AS probe_path, ",
             "p.port AS probe_port, p.interval_ms AS probe_interval_ms, ",
             "p.timeout_ms AS probe_timeout_ms, p.healthy_threshold AS probe_healthy, ",
             "p.unhealthy_threshold AS probe_unhealthy ",
@@ -239,6 +239,7 @@ fn service_from_row(row: &SqliteRow) -> Result<Service, RepositoryError> {
         env: decode_env(&get::<String>(row, "env")?)?,
         secrets: decode_secret_keys(&get::<String>(row, "secret_keys")?)?,
         volumes: volumes::decode(&get::<String>(row, "volumes")?)?,
+        deploy_strategy: parse::<DeployStrategy>(row, "deploy_strategy")?,
         probe: probe_from_row(row)?,
         migrate_cmd: decode_migrate_cmd(get(row, "migrate_cmd")?)?,
         stop_grace: duration(row, "stop_grace_ms")?,
@@ -293,8 +294,8 @@ impl ServiceRepository for SqliteServiceRepository {
         sqlx::query(
             "INSERT INTO services (id, project_id, name, image, tier, public_port, env, \
              secret_keys, stop_grace_ms, desired_state, shed, created_at, updated_at, \
-             migrate_cmd, placement, volumes) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             migrate_cmd, placement, volumes, deploy_strategy) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(service.id.to_string())
         .bind(service.project_id.to_string())
@@ -312,6 +313,7 @@ impl ServiceRepository for SqliteServiceRepository {
         .bind(encode_migrate_cmd(service.migrate_cmd.as_ref())?)
         .bind(service.placement.as_ref().map(ToString::to_string))
         .bind(volumes::encode(&service.volumes)?)
+        .bind(service.deploy_strategy.as_str())
         .execute(&mut *tx)
         .await
         .map_err(map_err)?;
@@ -324,7 +326,7 @@ impl ServiceRepository for SqliteServiceRepository {
         let result = sqlx::query(
             "UPDATE services SET name = ?, image = ?, tier = ?, public_port = ?, env = ?, \
              secret_keys = ?, stop_grace_ms = ?, desired_state = ?, shed = ?, updated_at = ?, \
-             migrate_cmd = ?, placement = ?, volumes = ? WHERE id = ? AND project_id = ?",
+             migrate_cmd = ?, placement = ?, volumes = ?, deploy_strategy = ? WHERE id = ? AND project_id = ?",
         )
         .bind(service.name.as_str())
         .bind(service.image.as_str())
@@ -339,6 +341,7 @@ impl ServiceRepository for SqliteServiceRepository {
         .bind(encode_migrate_cmd(service.migrate_cmd.as_ref())?)
         .bind(service.placement.as_ref().map(ToString::to_string))
         .bind(volumes::encode(&service.volumes)?)
+        .bind(service.deploy_strategy.as_str())
         .bind(service.id.to_string())
         .bind(service.project_id.to_string())
         .execute(&mut *tx)
