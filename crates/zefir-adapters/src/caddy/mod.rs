@@ -11,7 +11,7 @@
 //! | upsert | `GET /id/<id>`; then `PATCH /id/<id>` (replace) or insert into `…/routes` |
 //! | remove | `DELETE /id/<id>` |
 //! | switch upstreams | `GET /id/<id>/handle/0`, then `PATCH /id/<id>/handle/0/upstreams` |
-//! | list | `GET /config/apps/http/servers/<server>/routes` |
+//! | list (ids or routes) | `GET /config/apps/http/servers/<server>/routes` |
 //!
 //! A `PATCH` on the `upstreams` array is a single atomic config change: Caddy builds
 //! the new config, swaps it in, and lets in-flight requests finish on the old
@@ -25,7 +25,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::Value;
-use zefir_domain::ports::{ProxyError, ProxyGateway, ProxyRoute, RouteId, Upstream};
+use zefir_domain::ports::{ObservedRoute, ProxyError, ProxyGateway, ProxyRoute, RouteId, Upstream};
 
 pub use self::config::{HostRoute, ServerSettings, TlsIssuer};
 
@@ -395,6 +395,30 @@ impl ProxyGateway for CaddyGateway {
             .collect();
         ids.sort();
         Ok(ids)
+    }
+
+    async fn list_routes(&self) -> Result<Vec<ObservedRoute>, ProxyError> {
+        let routes = self
+            .get_optional(&format!("{}/routes", self.server_path()))
+            .await?
+            .unwrap_or(Value::Null);
+        let mut observed: Vec<ObservedRoute> = routes
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| {
+                let id = value.get("@id").and_then(Value::as_str)?;
+                if !id.starts_with(&self.config.route_prefix) {
+                    return None;
+                }
+                Some(ObservedRoute {
+                    id: RouteId::new(id).ok()?,
+                    route: config::parse_route(value),
+                })
+            })
+            .collect();
+        observed.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(observed)
     }
 }
 

@@ -40,6 +40,7 @@ mod volume;
 pub mod migration;
 pub mod monitor;
 pub mod ports;
+pub mod routing;
 pub mod shedding;
 
 pub use alert::{

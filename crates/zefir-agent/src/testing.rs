@@ -24,8 +24,8 @@ use zefir_domain::monitor::MonitorEvent;
 use zefir_domain::ports::{
     BoxStream, ContainerEvent, ContainerId, ContainerInfo, ContainerRuntime, ContainerSpec,
     ContainerState, ContainerStats, ImagePruneFilter, Labels, LogLine, LogOptions, NetworkSpec,
-    ProbeOutcome, ProbeTarget, Prober, ProxyError, ProxyGateway, ProxyRoute, PruneReport, RouteId,
-    RouteTarget, RuntimeError, Upstream,
+    ObservedRoute, ProbeOutcome, ProbeTarget, Prober, ProxyError, ProxyGateway, ProxyRoute,
+    PruneReport, RouteId, RouteTarget, RuntimeError, Upstream,
 };
 use zefir_domain::{NodeName, ProbeSpec, ValidationError};
 
@@ -333,6 +333,8 @@ pub struct FakeProxy {
     pub routes: Mutex<BTreeMap<RouteId, ProxyRoute>>,
     /// Makes `switch_upstreams` fail as if Caddy were down.
     pub fail_switch: Mutex<bool>,
+    /// Makes `list_routes` fail as if Caddy were down.
+    pub fail_list: Mutex<bool>,
     /// The shared side-effect log.
     pub ops: OpLog,
 }
@@ -424,6 +426,22 @@ impl ProxyGateway for FakeProxy {
 
     async fn list_route_ids(&self) -> Result<Vec<RouteId>, ProxyError> {
         Ok(self.routes.lock().unwrap().keys().cloned().collect())
+    }
+
+    async fn list_routes(&self) -> Result<Vec<ObservedRoute>, ProxyError> {
+        if *self.fail_list.lock().unwrap() {
+            return Err(ProxyError::Unavailable("caddy is down".into()));
+        }
+        Ok(self
+            .routes
+            .lock()
+            .unwrap()
+            .values()
+            .map(|route| ObservedRoute {
+                id: route.id.clone(),
+                route: Some(route.clone()),
+            })
+            .collect())
     }
 }
 

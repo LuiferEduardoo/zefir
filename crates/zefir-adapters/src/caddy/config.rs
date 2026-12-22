@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use zefir_domain::Hostname;
-use zefir_domain::ports::{ProxyRoute, RouteTarget, Upstream};
+use zefir_domain::ports::{ProxyRoute, RouteId, RouteTarget, Upstream};
 
 /// Which certificate issuer Caddy uses for routed hostnames.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +140,37 @@ pub fn route(route: &ProxyRoute) -> Value {
     })
 }
 
+/// Reads back a route written by [`route`]: `None` when `value` is anything
+/// else (a missing or invalid `@id`, other handlers or fields, a hand edit), so
+/// that `route(&parse_route(v)?) == v` always holds.
+pub fn parse_route(value: &Value) -> Option<ProxyRoute> {
+    let id = RouteId::new(value.get("@id")?.as_str()?).ok()?;
+    let hosts = value
+        .pointer("/match/0/host")?
+        .as_array()?
+        .iter()
+        .map(|h| h.as_str().and_then(|h| Hostname::new(h).ok()))
+        .collect::<Option<Vec<_>>>()?;
+    let handler = value.pointer("/handle/0")?;
+    let target = match handler.get("handler")?.as_str()? {
+        "reverse_proxy" => RouteTarget::Upstreams(
+            handler
+                .get("upstreams")?
+                .as_array()?
+                .iter()
+                .map(|u| {
+                    let (host, port) = u.get("dial")?.as_str()?.rsplit_once(':')?;
+                    Some(Upstream::new(host, port.parse().ok()?))
+                })
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        "static_response" => RouteTarget::Maintenance,
+        _ => return None,
+    };
+    let parsed = ProxyRoute { id, hosts, target };
+    (route(&parsed) == *value).then_some(parsed)
+}
+
 /// A route of Zefir's own that forwards `hosts` to one upstream, outside the
 /// service routes the agent reconciles: nginx during a migration from
 /// Docker + nginx, or the Control Plane's dashboard.
@@ -213,8 +244,6 @@ pub fn proxies_host(routes: &Value, prefix: &str, host: &Hostname) -> bool {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU16;
-
-    use zefir_domain::ports::RouteId;
 
     use super::*;
 
@@ -382,5 +411,43 @@ mod tests {
             config["apps"]["tls"]["automation"]["policies"][0]["issuers"][0]["module"],
             "internal"
         );
+    }
+
+    #[test]
+    fn written_routes_read_back() {
+        let up = Upstream::new("zefir-shop--api-blue", NonZeroU16::new(8080).unwrap());
+        for target in [RouteTarget::Upstreams(vec![up]), RouteTarget::Maintenance] {
+            let written = proxy_route(target);
+            assert_eq!(parse_route(&route(&written)), Some(written));
+        }
+    }
+
+    #[test]
+    fn foreign_or_edited_routes_do_not_read_back() {
+        let written = route(&proxy_route(RouteTarget::Maintenance));
+        let edits: [fn(&mut Value); 6] = [
+            |v| v["@id"] = json!("Not A Valid Id"),
+            |v| v["match"][0]["host"] = json!(["not a host"]),
+            |v| v["handle"][0]["handler"] = json!("file_server"),
+            |v| v["handle"][0]["body"] = json!("edited"),
+            |v| v["terminal"] = json!(false),
+            |v| {
+                v["handle"] =
+                    json!([{ "handler": "reverse_proxy", "upstreams": [{ "dial": "nohost" }] }]);
+            },
+        ];
+        for edit in edits {
+            let mut value = written.clone();
+            edit(&mut value);
+            assert_eq!(parse_route(&value), None, "{value}");
+        }
+        let host = host_route(&HostRoute {
+            id: "zefir-svc-shop--api".into(),
+            hosts: vec![Hostname::new("shop.example").unwrap()],
+            dial: "127.0.0.1:1".into(),
+            response_headers: vec![("X-Extra".into(), "1".into())],
+        });
+        assert_eq!(parse_route(&host), None, "a headers handler first");
+        assert_eq!(parse_route(&Value::Null), None);
     }
 }

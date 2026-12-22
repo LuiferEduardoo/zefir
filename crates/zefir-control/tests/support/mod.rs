@@ -62,9 +62,9 @@ use zefir_control::fleet::{
 use zefir_control::monitoring::{HubOptions, HubPorts, MonitoringHub};
 use zefir_domain::naming::ResourceNaming;
 use zefir_domain::ports::{
-    ManualClock, NodeRepository as _, Notifier, NotifyError, ProbeOutcome, ProbeTarget, Prober,
-    ProjectRepository as _, ProxyError, ProxyGateway, ProxyRoute, ReleaseRepository as _, RouteId,
-    SecretCipher as _, ServiceRepository as _, Upstream,
+    ManualClock, NodeRepository as _, Notifier, NotifyError, ObservedRoute, ProbeOutcome,
+    ProbeTarget, Prober, ProjectRepository as _, ProxyError, ProxyGateway, ProxyRoute,
+    ReleaseRepository as _, RouteId, SecretCipher as _, ServiceRepository as _, Upstream,
 };
 use zefir_domain::{
     ChannelConfig, DeployTrigger, Deployment, DeploymentId, DeploymentStatus, DomainId, EnvKey,
@@ -577,6 +577,10 @@ impl ProxyGateway for GatedProxy {
 
     async fn list_route_ids(&self) -> Result<Vec<RouteId>, ProxyError> {
         self.inner.list_route_ids().await
+    }
+
+    async fn list_routes(&self) -> Result<Vec<ObservedRoute>, ProxyError> {
+        self.inner.list_routes().await
     }
 }
 

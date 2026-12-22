@@ -124,6 +124,17 @@ impl ProxyRoute {
     }
 }
 
+/// A managed route as found in the proxy (its id starts with the route prefix).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedRoute {
+    /// The route's id.
+    pub id: RouteId,
+    /// The route, when its contents are exactly what [`ProxyGateway::upsert_route`]
+    /// writes; `None` when they are anything else (edited by hand, or written in
+    /// another form).
+    pub route: Option<ProxyRoute>,
+}
+
 /// Outcome of [`ProxyGateway::reconcile`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReconcileReport {
@@ -185,6 +196,11 @@ pub trait ProxyGateway: Send + Sync {
 
     /// Lists the ids of the routes managed by this gateway.
     async fn list_route_ids(&self) -> Result<Vec<RouteId>, ProxyError>;
+
+    /// Lists the routes managed by this gateway with their contents, sorted by
+    /// id. A proxy without the managed server (an empty configuration) has no
+    /// routes.
+    async fn list_routes(&self) -> Result<Vec<ObservedRoute>, ProxyError>;
 
     /// Makes the proxy match `desired` exactly: upserts every desired route and
     /// removes managed routes that are not desired.

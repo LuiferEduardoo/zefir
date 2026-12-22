@@ -43,7 +43,8 @@ pub use notify::{HeartbeatPinger, Notifier, NotifyError};
 pub use pki::{CertificateIssuer, IssueError, IssuedCertificate};
 pub use probe::{ProbeOutcome, ProbeTarget, Prober};
 pub use proxy::{
-    ProxyError, ProxyGateway, ProxyRoute, ReconcileReport, RouteId, RouteTarget, Upstream,
+    ObservedRoute, ProxyError, ProxyGateway, ProxyRoute, ReconcileReport, RouteId, RouteTarget,
+    Upstream,
 };
 pub use repository::{
     AlertChannelRepository, AlertQuery, AlertRepository, ApiTokenRepository, AuditRepository,
