@@ -7,8 +7,8 @@ Zefir gives you the parts of a PaaS that actually matter on a $5–$40 VPS — *
 > **Status:** early development. A single server can run Zefir in all-in-one mode
 > today: Control Plane API, signed deploy webhook, zero-downtime blue-green deploys
 > with rollback, encrypted secrets, image pruning, monitoring with alerts and
-> Priority Shedding and the web dashboard work. The CLI and multi-server are not done
-> yet.
+> Priority Shedding, the web dashboard and the `zefir` CLI work. Multi-server is not
+> done yet.
 > See [Roadmap](#roadmap).
 
 ## Why Zefir?
@@ -68,7 +68,7 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | `zefir-proto` | Agent ↔ Control Plane protocol (placeholder until M6) |
 | `zefir-agent` | Per-server agent: blue-green deployer, service lifecycle, crash recovery, monitoring loops (metrics, health, crash loops, heartbeats), Priority Shedding |
 | `zefir-control` | Control Plane: HTTP API, signed webhooks, tokens, deploy queue, alert routing, live events and shedding controls (`--with-agent` all-in-one mode) |
-| `zefir-cli` | `zefir` command-line client (placeholder) |
+| `zefir-cli` | `zefir` command-line client: profiles, services, deploys (with follow), rollbacks, logs, secrets, health, metrics, alerts, shedding |
 | `web/` | SvelteKit dashboard, embedded in `zefir-control` |
 
 ## Roadmap
@@ -80,7 +80,7 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | M2 | Deploy webhook, blue-green deploys, rollback, encrypted secrets, image pruning | Done |
 | M3 | Metrics, health checks, crash-loop detection, notifiers, heartbeats | Done |
 | M4 | Priority Shedding | Done |
-| M5 | Dashboard and CLI | In progress |
+| M5 | Dashboard and CLI | Done |
 | M6 | Multi-server: remote agents over gRPC/mTLS, onboarding, placement | Planned |
 
 The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](docs/plans/0001-zefir-architecture-and-roadmap.md).
@@ -113,6 +113,16 @@ The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](doc
    curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
      -d '{"image":"traefik/whoami:v1.10"}' \
      http://127.0.0.1:8443/api/v1/projects/shop/services/api/deployments
+   ```
+
+   Or do it from a terminal with the [CLI](docs/cli.md):
+
+   ```bash
+   cargo build --release -p zefir-cli
+   ./target/release/zefir login --url http://127.0.0.1:8443   # paste the token
+   ./target/release/zefir deploy shop/api --follow
+   ./target/release/zefir ps
+   ./target/release/zefir logs -f shop/api
    ```
 
 4. Deploy from CI with the signed webhook: see
@@ -156,6 +166,7 @@ See [`docs/development.md`](docs/development.md) for details.
 - [Priority Shedding](docs/shedding.md) — tiers, hysteresis, defaults, interactions with deploys and health checks, tuning
 - [Dashboard](docs/dashboard.md) — pages, sign-in, write-only values, building and serving
 - [HTTP API](docs/api.md) — endpoints, authentication, webhook, live events
+- [CLI](docs/cli.md) — profiles, deploys with follow, logs, secrets, health, alerts and shedding from a terminal
 - [Configuration](docs/configuration.md) — file, environment variables, commands
 - [Security](docs/security.md) — secrets, webhook signatures, tokens, notification credentials, Admin API exposure
 - [Networking, domains & TLS](docs/networking.md) — isolation model and Caddy integration

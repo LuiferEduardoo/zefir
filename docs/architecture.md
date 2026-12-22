@@ -26,7 +26,7 @@ flowchart TD
 | `zefir-agent` | Application | Per-node use cases: `Deployer` (blue-green deployments, rollback, crash recovery, image pruning; see [`deployments.md`](deployments.md)), `ServiceManager` (start/stop/restart/remove, route sync), `monitor::Monitor` (metrics, health, crash loops, heartbeats; see [`monitoring.md`](monitoring.md)) and `Shedder` (Priority Shedding; see [`shedding.md`](shedding.md)). Library + binary. |
 | `zefir-control` | Application | Control Plane: HTTP API (axum), signed deploy webhooks, API tokens, deploy queue, crash recovery at startup, alert routing, and the embedded [dashboard](dashboard.md) (built from `web/`, served as the router fallback). Talks to agents through the `NodeAgent` seam (`InProcessAgent` in all-in-one mode). Library + binary. |
 | `zefir-proto` | Protocol | gRPC `AgentService` for remote agents. Placeholder until M6. |
-| `zefir-cli` | Application | The `zefir` command-line client. Placeholder until M5. |
+| `zefir-cli` | Application | The `zefir` command-line client: a token client of the HTTP API (see [CLI](cli.md)). |
 
 ## The dependency rule
 

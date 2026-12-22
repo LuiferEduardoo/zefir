@@ -1,0 +1,143 @@
+//! The `zefir` binary itself: help, exit codes, error hints, and reading secret
+//! values from standard input.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use assert_cmd::Command;
+use predicates::prelude::*;
+use serde_json::json;
+use support::{Mock, Reply};
+
+/// The binary with a clean environment: no inherited `ZEFIR_*` variables and a
+/// private `HOME`.
+fn zefir(home: &std::path::Path) -> Command {
+    let mut cmd = assert_cmd::cargo::cargo_bin_cmd!("zefir");
+    for var in [
+        "ZEFIR_URL",
+        "ZEFIR_TOKEN",
+        "ZEFIR_PROFILE",
+        "ZEFIR_CLI_CONFIG",
+        "XDG_CONFIG_HOME",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.env("HOME", home);
+    cmd
+}
+
+#[test]
+fn help_lists_the_commands() {
+    let home = tempfile::tempdir().unwrap();
+    zefir(home.path()).arg("--help").assert().success().stdout(
+        predicate::str::contains("deploy")
+            .and(predicate::str::contains("rollback"))
+            .and(predicate::str::contains("logs"))
+            .and(predicate::str::contains("secrets"))
+            .and(predicate::str::contains("shedding")),
+    );
+    zefir(home.path())
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("zefir "));
+}
+
+#[test]
+fn bad_arguments_exit_with_a_usage_error() {
+    let home = tempfile::tempdir().unwrap();
+    zefir(home.path())
+        .args(["deploy", "not-a-target"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("expected <project>/<service>"));
+}
+
+#[test]
+fn a_missing_configuration_explains_how_to_log_in() {
+    let home = tempfile::tempdir().unwrap();
+    zefir(home.path()).arg("ps").assert().code(1).stderr(
+        predicate::str::contains("error: no server URL for profile \"default\"")
+            .and(predicate::str::contains("hint: run `zefir login --url")),
+    );
+    // `config path` works without a configuration and points into HOME.
+    zefir(home.path())
+        .args(["config", "path"])
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with(".config/zefir/config.toml\n"));
+}
+
+#[test]
+fn an_unreachable_server_is_reported() {
+    let home = tempfile::tempdir().unwrap();
+    // Port 9 (discard) on localhost: nothing listens there.
+    zefir(home.path())
+        .args(["--url", "http://127.0.0.1:9", "--token", "zft_x", "ps"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "error: cannot reach http://127.0.0.1:9/api/v1/projects",
+        ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn secrets_set_reads_the_value_from_stdin_and_never_prints_it() {
+    let mock = Mock::new();
+    mock.on(
+        "PUT",
+        "/projects/shop/services/api/secrets/DATABASE_URL",
+        vec![Reply::json(
+            200,
+            &json!({ "key": "DATABASE_URL", "scope": "service", "value": "********",
+                     "created_at": 0, "updated_at": 0 }),
+        )],
+    );
+    let url = mock.start().await;
+    let home = tempfile::tempdir().unwrap();
+
+    let assert = tokio::task::spawn_blocking({
+        let home = home.path().to_owned();
+        let url = url.clone();
+        move || {
+            zefir(&home)
+                .env("ZEFIR_URL", &url)
+                .env("ZEFIR_TOKEN", "zft_from_env")
+                .args(["secrets", "set", "shop/api", "DATABASE_URL"])
+                .write_stdin("postgres://user:s3cret@db/shop\n")
+                .assert()
+        }
+    })
+    .await
+    .unwrap();
+    assert
+        .success()
+        .stdout(predicate::str::contains("Set DATABASE_URL in shop/api"))
+        .stdout(predicate::str::contains("s3cret").not())
+        .stderr(predicate::str::contains("s3cret").not());
+
+    let put = &mock.requests_to("PUT", "/projects/shop/services/api/secrets/DATABASE_URL")[0];
+    assert_eq!(
+        put.json(),
+        json!({ "value": "postgres://user:s3cret@db/shop" })
+    );
+    assert_eq!(put.authorization.as_deref(), Some("Bearer zft_from_env"));
+
+    // An empty value is refused before any request.
+    let assert = tokio::task::spawn_blocking({
+        let home = home.path().to_owned();
+        move || {
+            zefir(&home)
+                .env("ZEFIR_URL", &url)
+                .args(["secrets", "set", "shop", "EMPTY", "--stdin"])
+                .write_stdin("\n")
+                .assert()
+        }
+    })
+    .await
+    .unwrap();
+    assert
+        .code(1)
+        .stderr(predicate::str::contains("the value of EMPTY is empty"));
+    assert_eq!(mock.requests().len(), 1);
+}

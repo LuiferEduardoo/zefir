@@ -11,9 +11,23 @@ authors.workspace = true
 [lints]
 workspace = true
 
-
 [dependencies]
-anyhow.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+reqwest = { workspace = true, features = ["rustls", "stream", "query"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util", "signal"] }
+toml.workspace = true
+rpassword.workspace = true
+
+[dev-dependencies]
+assert_cmd.workspace = true
+predicates.workspace = true
+axum.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net", "sync"] }
 
 [[bin]]
 name = "zefir"

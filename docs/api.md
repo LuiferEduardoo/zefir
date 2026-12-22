@@ -41,6 +41,8 @@ either:
   Authorization: Bearer zft_…
   ```
 
+  The [`zefir` CLI](cli.md) is such a client.
+
   When an `Authorization` header is present the cookie is ignored.
 
 ### Scopes
@@ -476,7 +478,7 @@ A status:
 has an `event:` name and a JSON `data:` line; a comment is sent every 15 s to keep
 the connection open, and the stream ends when the server shuts down. The dashboard
 consumes it with `EventSource` and its session cookie; token clients send the
-`Authorization` header (`curl -N`).
+`Authorization` header (`curl -N`, `zefir` CLI).
 
 | `event` | `data` |
 |---|---|
