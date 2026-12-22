@@ -1563,6 +1563,43 @@ async fn rotating_the_webhook_secret_invalidates_the_old_one() {
 }
 
 #[tokio::test]
+async fn manual_deploy_and_rollback_targets_only_narrow() {
+    let h = harness().await;
+    h.shop().await;
+    let deploy = |body: Value| {
+        h.api(
+            "POST",
+            "/projects/shop/services/api/deployments",
+            Some(body),
+        )
+    };
+
+    // A node the service is not placed on selects nothing.
+    let (status, body) =
+        deploy(json!({ "image": "ghcr.io/acme/api:2", "targets": { "nodes": ["edge-9"] } })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) =
+        deploy(json!({ "image": "ghcr.io/acme/api:2", "targets": { "tags": ["Not A Tag"] } }))
+            .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) =
+        deploy(json!({ "image": "ghcr.io/acme/api:2", "targets": { "zones": ["eu"] } })).await;
+    assert!(status.is_client_error(), "{status} {body}");
+
+    let (status, body) =
+        deploy(json!({ "image": "ghcr.io/acme/api:2", "targets": { "nodes": ["local"] } })).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["rollout"]["deployments"][0]["node"], "local");
+
+    let rollback = |body: Value| h.api("POST", "/projects/shop/services/api/rollback", Some(body));
+    let (status, body) = rollback(json!({ "targets": { "tags": ["Not A Tag"] } })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = rollback(json!({ "targets": { "zones": ["eu"] } })).await;
+    assert!(status.is_client_error(), "{status} {body}");
+    h.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn webhook_targets_are_signed_and_only_narrow() {
     let h = harness().await;
     h.shop().await;

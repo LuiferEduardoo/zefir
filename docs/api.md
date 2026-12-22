@@ -341,14 +341,14 @@ key. New values take effect at the next deployment.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| `POST` | `/projects/{project}/services/{service}/deployments` | `{"image": "…"}` | `202` the rollout (below) |
+| `POST` | `/projects/{project}/services/{service}/deployments` | `{"image": "…", "targets"?: {"nodes"?: […], "tags"?: […]}}` | `202` the rollout (below) |
 | `GET` | `/projects/{project}/services/{service}/deployments?limit=20` | | `200` list, newest first |
 | `GET` | `/deployments?limit=20` | | `200` recent deployments of every service, newest first; each item also has `"service": {"id", "project", "name"}` |
 | `GET` | `/deployments/{id}` | | `200` deployment |
 | `GET` | `/deployments/{id}/events` | | `200` progress events |
 | `GET` | `/rollouts/{id}` | | `200` rollout status and its deployments; `404` unknown |
 | `GET` | `/projects/{project}/services/{service}/releases` | | `200` rollback targets, newest (live) first |
-| `POST` | `/projects/{project}/services/{service}/rollback` | optional `{"release_id": "…"}` | `202` the rollout; default target: the previous release |
+| `POST` | `/projects/{project}/services/{service}/rollback` | optional `{"release_id"?: "…", "targets"?: {…}}` | `202` the rollout; default target: the previous release |
 
 A deployment:
 
@@ -365,6 +365,13 @@ A deployment:
 
 `node_id` is `null` only for deployments recorded before the fleet existed and
 never adopted by a local node.
+
+`targets` narrows the rollout to some of the service's nodes, exactly like a
+[webhook's](#deploy-webhook): `nodes` keeps the placed nodes with one of these
+names, `tags` the placed nodes carrying all of these tags; it never adds a
+node the placement does not select. Targets that select none of them answer
+`409`; an invalid name or tag `400`; an unknown key is refused like any unknown
+field. Without `targets`, every placed node.
 
 A deploy, rollback or webhook is a **rollout**: one deployment per node the
 service is placed on, sharing one release and a `rollout_id`. The `202` answer

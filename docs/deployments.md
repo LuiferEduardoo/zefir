@@ -25,9 +25,10 @@ at once (`node offline`); the other nodes proceed, and the rollout ends
 `partial` if any of them succeeds. A node that drops before its deploy command
 could be sent fails the same way. The node catches up at its next deploy.
 
-The webhook body may narrow the rollout to some of the placed nodes with
-`"targets": {"nodes": [...], "tags": [...]}` (see [API](api.md#deploy-webhook));
-targets never add a node the placement does not select.
+The API and webhook bodies may narrow the rollout to some of the placed nodes
+with `"targets": {"nodes": [...], "tags": [...]}` (see
+[API](api.md#deployments-and-releases)); targets never add a node the placement
+does not select. A rollback accepts the same `targets`.
 
 ### CI: GitHub Actions
 

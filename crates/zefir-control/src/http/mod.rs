@@ -55,8 +55,8 @@ use self::dto::{
 };
 pub use self::error::ApiError;
 use crate::app::{
-    AppError, AuditEvent, ControlPlane, Credentials, Principal, ProjectInput, Rollout,
-    SecretTarget, ServiceInput,
+    AppError, AuditEvent, ControlPlane, Credentials, DeployTargets, Principal, ProjectInput,
+    Rollout, SecretTarget, ServiceInput,
 };
 use crate::webhook::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
@@ -550,12 +550,18 @@ async fn delete_service_secret(
 #[serde(deny_unknown_fields)]
 struct DeployBody {
     image: String,
+    /// Narrows the nodes of the rollout, like a webhook's `targets`.
+    #[serde(default)]
+    targets: Option<DeployTargets>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RollbackBody {
     release_id: Option<String>,
+    /// Narrows the nodes of the rollout, like a webhook's `targets`.
+    #[serde(default)]
+    targets: Option<DeployTargets>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -568,8 +574,15 @@ async fn trigger_deploy(
     Path((project, service)): Path<(String, String)>,
     Json(body): Json<DeployBody>,
 ) -> ApiResult<impl IntoResponse> {
+    let targets = DeployTargets::parse_optional(body.targets.as_ref()).map_err(AppError::from)?;
     let rollout = app
-        .deploy(&project, &service, &body.image, DeployTrigger::Manual)
+        .deploy_to(
+            &project,
+            &service,
+            &body.image,
+            DeployTrigger::Manual,
+            &targets,
+        )
         .await?;
     accepted(&rollout)
 }
@@ -579,12 +592,16 @@ async fn rollback(
     Path((project, service)): Path<(String, String)>,
     body: Option<Json<RollbackBody>>,
 ) -> ApiResult<impl IntoResponse> {
+    let body = body.map(|Json(b)| b).unwrap_or_default();
     let release = body
-        .and_then(|Json(b)| b.release_id)
+        .release_id
         .map(|id| id.parse::<ReleaseId>())
         .transpose()
         .map_err(AppError::from)?;
-    let rollout = app.rollback(&project, &service, release).await?;
+    let targets = DeployTargets::parse_optional(body.targets.as_ref()).map_err(AppError::from)?;
+    let rollout = app
+        .rollback_to(&project, &service, release, &targets)
+        .await?;
     accepted(&rollout)
 }
 

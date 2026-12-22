@@ -34,8 +34,8 @@ use zefir_control::fleet::DirectoryEntry;
 use zefir_control::webhook::sign;
 use zefir_domain::ports::{DesiredStateRepository as _, ManualClock, NodeRepository as _};
 use zefir_domain::{
-    DeployTrigger, Deployment, DeploymentStatus, Node, NodeId, NodeName, NodeTag, RolloutStatus,
-    SecretValue, ServiceId, Timestamp,
+    DeployTrigger, Deployment, DeploymentStatus, Node, NodeId, NodeName, NodeTag, PlacementTargets,
+    RolloutStatus, SecretValue, ServiceId, Timestamp,
 };
 
 use support::{Cp, CpDb, Network, RemoteNode, eventually, fleet_config};
@@ -712,6 +712,73 @@ async fn webhook_targets_narrow_the_placement_and_never_widen_it() {
         [("edge-1".to_owned(), DeploymentStatus::Queued)]
     );
     finished(&h, &rollout).await;
+    h.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn manual_targets_narrow_deploys_and_rollbacks() {
+    let h = harness(false).await;
+    let _edge1 = h.connect(&h.edge1).await;
+    let _edge2 = h.connect(&h.edge2).await;
+    h.service("api", json!("tags:prod")).await;
+    let only = |node: &str| PlacementTargets {
+        nodes: BTreeSet::from([NodeName::new(node).unwrap()]),
+        tags: BTreeSet::new(),
+    };
+
+    // Every placed node, then only edge-1.
+    let first = h
+        .app
+        .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap();
+    finished(&h, &first).await;
+    let second = h
+        .app
+        .deploy_to(
+            "shop",
+            "api",
+            "acme/api:3",
+            DeployTrigger::Manual,
+            &only("edge-1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        nodes_of(&second),
+        [("edge-1".to_owned(), DeploymentStatus::Queued)]
+    );
+    finished(&h, &second).await;
+
+    // The rollback narrows the same way, and never widens.
+    let rollback = h
+        .app
+        .rollback_to("shop", "api", None, &only("edge-1"))
+        .await
+        .unwrap();
+    assert_eq!(
+        nodes_of(&rollback),
+        [("edge-1".to_owned(), DeploymentStatus::Queued)]
+    );
+    finished(&h, &rollback).await;
+    let err = h
+        .app
+        .rollback_to("shop", "api", None, &only("edge-9"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Conflict(_)), "{err}");
+    let err = h
+        .app
+        .deploy_to(
+            "shop",
+            "api",
+            "acme/api:4",
+            DeployTrigger::Manual,
+            &only("edge-9"),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Conflict(_)), "{err}");
     h.app.shutdown().await;
 }
 

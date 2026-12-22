@@ -242,9 +242,9 @@ node the placement selects, all of the same release, running in parallel.
 - A remote node reports each deployment's progress through its outbox, so a
   deployment that finishes while the Control Plane is down is recorded when the
   node reconnects.
-- A webhook's `targets` (`{"nodes": [...], "tags": [...]}`) narrows a rollout
-  to some of the placed nodes; it never widens it, so a leaked webhook secret
-  cannot place the service elsewhere.
+- `targets` (`{"nodes": [...], "tags": [...]}`) in a webhook, deploy or
+  rollback body narrows a rollout to some of the placed nodes; it never widens
+  it, so a leaked webhook secret cannot place the service elsewhere.
 - Each failed deployment raises its own deploy alert, naming its node
   ([monitoring](monitoring.md#alerts)).
 

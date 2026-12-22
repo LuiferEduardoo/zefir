@@ -5,14 +5,15 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
+use serde::Deserialize;
 use tracing::{error, info, warn};
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
 use zefir_domain::monitor::ServiceRef;
 use zefir_domain::ports::{Clock, DeploymentRepository, RepositoryError};
 use zefir_domain::{
     DeployTrigger, Deployment, DeploymentEvent, DeploymentId, DeploymentStatus, DesiredState,
-    ImageRef, NodeId, NodeName, PlacementTargets, Project, Release, ReleaseId, RolloutId,
-    RolloutStatus, Service, ServiceId, resolve,
+    ImageRef, NodeId, NodeName, NodeTag, PlacementTargets, Project, Release, ReleaseId, RolloutId,
+    RolloutStatus, Service, ServiceId, ValidationError, resolve,
 };
 
 use super::{AppError, ControlPlane};
@@ -21,6 +22,55 @@ use crate::fleet::DirectoryEntry;
 /// The error of a deployment whose node had no session when it was queued
 /// (decision 3 of plan 0002): it fails at once, the other nodes proceed.
 pub const NODE_OFFLINE: &str = "node offline";
+
+/// The `targets` of a deploy, rollback or deploy webhook body: they keep
+/// only some of the nodes the service is placed on and never add one, so a
+/// leaked webhook secret (or a mistyped deploy) cannot push the workload onto
+/// other nodes.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeployTargets {
+    /// When not empty, only the nodes with one of these names.
+    #[serde(default)]
+    pub nodes: Vec<String>,
+    /// When not empty, only the nodes that carry all of these tags.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl DeployTargets {
+    /// The validated [`PlacementTargets`].
+    ///
+    /// # Errors
+    ///
+    /// An invalid node name or tag.
+    pub fn parse(&self) -> Result<PlacementTargets, ValidationError> {
+        Ok(PlacementTargets {
+            nodes: self
+                .nodes
+                .iter()
+                .map(|name| NodeName::new(name.as_str()))
+                .collect::<Result<_, _>>()?,
+            tags: self
+                .tags
+                .iter()
+                .map(|tag| NodeTag::new(tag.as_str()))
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    /// [`Self::parse`] of optional targets; `None` selects every placed node.
+    ///
+    /// # Errors
+    ///
+    /// An invalid node name or tag.
+    pub fn parse_optional(targets: Option<&Self>) -> Result<PlacementTargets, ValidationError> {
+        targets
+            .map(Self::parse)
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+}
 
 /// One deploy or rollback of a release to the nodes of a service: one
 /// [`Deployment`] per node, all sharing [`Deployment::rollout_id`].
@@ -120,9 +170,28 @@ impl ControlPlane {
         image: &str,
         trigger: DeployTrigger,
     ) -> Result<Rollout, AppError> {
+        self.deploy_to(project, service, image, trigger, &PlacementTargets::all())
+            .await
+    }
+
+    /// [`Self::deploy`] on the placed nodes `targets` keeps (a deploy body's
+    /// or webhook's `targets`): they narrow the placement and never widen it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::deploy`]; `Conflict` when the targets select
+    /// none of the placed nodes.
+    pub async fn deploy_to(
+        &self,
+        project: &str,
+        service: &str,
+        image: &str,
+        trigger: DeployTrigger,
+        targets: &PlacementTargets,
+    ) -> Result<Rollout, AppError> {
         let image = ImageRef::new(image)?;
         let (project, service) = self.find_service(project, service).await?;
-        self.queue_image(project, service, image, trigger, &PlacementTargets::all())
+        self.queue_image(project, service, image, trigger, targets)
             .await
     }
 
@@ -139,6 +208,24 @@ impl ControlPlane {
         project: &str,
         service: &str,
         release: Option<ReleaseId>,
+    ) -> Result<Rollout, AppError> {
+        self.rollback_to(project, service, release, &PlacementTargets::all())
+            .await
+    }
+
+    /// [`Self::rollback`] on the placed nodes `targets` keeps (narrowing only,
+    /// like [`Self::deploy_to`]).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::rollback`]; `Conflict` when the targets select
+    /// none of the placed nodes.
+    pub async fn rollback_to(
+        &self,
+        project: &str,
+        service: &str,
+        release: Option<ReleaseId>,
+        targets: &PlacementTargets,
     ) -> Result<Rollout, AppError> {
         let (project, service) = self.find_service(project, service).await?;
         let deployed = self
@@ -166,13 +253,13 @@ impl ControlPlane {
             target,
             false,
             DeployTrigger::Rollback,
-            &PlacementTargets::all(),
+            targets,
         )
         .await
     }
 
     /// Queues a new release of `image` on the nodes the placement selects,
-    /// narrowed by `targets` (a webhook's `targets`; never widened).
+    /// narrowed by `targets` (never widened).
     pub(super) async fn queue_image(
         &self,
         project: Project,

@@ -7,12 +7,12 @@ use std::time::Duration;
 use serde::Deserialize;
 use tracing::{info, warn};
 use zefir_domain::{
-    ApiToken, ApiTokenId, DeployTrigger, ImageRef, NodeName, NodeTag, PlacementTargets, Scope,
-    SecretValue, ServiceId, Session, User, UserId, ValidationError,
+    ApiToken, ApiTokenId, DeployTrigger, ImageRef, Scope, SecretValue, ServiceId, Session, User,
+    UserId,
 };
 use zeroize::Zeroizing;
 
-use super::{AppError, ControlPlane, Rollout};
+use super::{AppError, ControlPlane, DeployTargets, Rollout};
 use crate::tokens::{generate_token, generate_webhook_secret, hash_token};
 use crate::webhook::{self, MAX_SKEW, WebhookError};
 
@@ -24,43 +24,7 @@ pub struct WebhookPayload {
     /// Narrows the nodes the service's placement selects (absent: all of
     /// them).
     #[serde(default)]
-    pub targets: Option<WebhookTargets>,
-}
-
-/// The `targets` of a deploy webhook: they keep only some of the nodes the
-/// service is placed on and never add one, so a leaked webhook secret cannot
-/// push the workload onto other nodes.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WebhookTargets {
-    /// When not empty, only the nodes with one of these names.
-    #[serde(default)]
-    pub nodes: Vec<String>,
-    /// When not empty, only the nodes that carry all of these tags.
-    #[serde(default)]
-    pub tags: Vec<String>,
-}
-
-impl WebhookTargets {
-    /// The validated [`PlacementTargets`].
-    ///
-    /// # Errors
-    ///
-    /// An invalid node name or tag.
-    pub fn parse(&self) -> Result<PlacementTargets, ValidationError> {
-        Ok(PlacementTargets {
-            nodes: self
-                .nodes
-                .iter()
-                .map(|name| NodeName::new(name.as_str()))
-                .collect::<Result<_, _>>()?,
-            tags: self
-                .tags
-                .iter()
-                .map(|tag| NodeTag::new(tag.as_str()))
-                .collect::<Result<_, _>>()?,
-        })
-    }
+    pub targets: Option<DeployTargets>,
 }
 
 /// What a new API token is created with.
@@ -352,12 +316,7 @@ impl ControlPlane {
             zefir_domain::ValidationError::new("webhook payload", "", e.to_string())
         })?;
         let image = ImageRef::new(payload.image)?;
-        let targets = payload
-            .targets
-            .as_ref()
-            .map(WebhookTargets::parse)
-            .transpose()?
-            .unwrap_or_default();
+        let targets = DeployTargets::parse_optional(payload.targets.as_ref())?;
         info!(project = %project.name, service = %service.name, image = %image, "deploy webhook accepted");
         self.queue_image(project, service, image, DeployTrigger::Webhook, &targets)
             .await
