@@ -27,7 +27,18 @@ use reqwest::{Client, Method, StatusCode};
 use serde_json::Value;
 use zefir_domain::ports::{ProxyError, ProxyGateway, ProxyRoute, RouteId, Upstream};
 
-pub use self::config::{ServerSettings, TlsIssuer};
+pub use self::config::{HostRoute, ServerSettings, TlsIssuer};
+
+/// What [`CaddyGateway::upsert_host_route`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteChange {
+    /// The route was already as wanted: nothing was sent.
+    Unchanged,
+    /// The route existed with other contents and was replaced.
+    Updated,
+    /// The route was missing and was added.
+    Created,
+}
 
 /// Where the Caddy Admin API listens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,15 +187,57 @@ impl CaddyGateway {
         if hosts.is_empty() {
             return self.remove_fallback(id).await;
         }
-        let body = config::fallback_route(id, hosts, dial);
-        let id_path = format!("/id/{id}");
-        if self.get_optional(&id_path).await?.is_some() {
-            self.request(Method::PATCH, &id_path, Some(&body)).await?;
-        } else {
-            let routes = format!("{}/routes", self.server_path());
-            self.request(Method::POST, &routes, Some(&body)).await?;
+        self.upsert_host_route(&HostRoute {
+            id: id.to_owned(),
+            hosts: hosts.to_vec(),
+            dial: dial.to_owned(),
+            response_headers: Vec::new(),
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// Makes the Caddy route `route.id` match `route`: nothing is sent
+    /// when it already does, it is replaced in place when it differs, and
+    /// appended after every other route when missing. The managed server must
+    /// exist (see [`Self::ensure_host_route`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the Admin API's [`ProxyError`].
+    pub async fn upsert_host_route(&self, route: &HostRoute) -> Result<RouteChange, ProxyError> {
+        let body = config::host_route(route);
+        let id_path = format!("/id/{}", route.id);
+        match self.get_optional(&id_path).await? {
+            Some(current) if current == body => Ok(RouteChange::Unchanged),
+            Some(_) => {
+                self.request(Method::PATCH, &id_path, Some(&body)).await?;
+                Ok(RouteChange::Updated)
+            }
+            None => {
+                let routes = format!("{}/routes", self.server_path());
+                self.request(Method::POST, &routes, Some(&body)).await?;
+                Ok(RouteChange::Created)
+            }
         }
-        Ok(())
+    }
+
+    /// Like [`Self::upsert_host_route`], first bootstrapping the managed server
+    /// when the route is missing (a restarted Caddy starts from an empty
+    /// configuration). Cheap when nothing changed: one `GET`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the Admin API's [`ProxyError`].
+    pub async fn ensure_host_route(&self, route: &HostRoute) -> Result<RouteChange, ProxyError> {
+        if self
+            .get_optional(&format!("/id/{}", route.id))
+            .await?
+            .is_none()
+        {
+            self.bootstrap().await?;
+        }
+        self.upsert_host_route(route).await
     }
 
     /// Removes the route `id`; a missing route is not an error.

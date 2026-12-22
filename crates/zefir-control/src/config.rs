@@ -43,6 +43,10 @@
 //! [proxy]                         # proxy-only listener for Caddy (optional)
 //! socket = "/run/zefir/caddy/control/http.sock"
 //!
+//! [dashboard]                     # publish on auth.public_url's host
+//! publish = true                  # needs [proxy] and an https public_url
+//! # upstream = "unix//run/zefir/control/http.sock"  # the socket, as Caddy sees it
+//!
 //! [grpc]                          # remote agents over mutual TLS (optional)
 //! listen = "0.0.0.0:8444"
 //! server_names = ["cp.example.com"] # names agents dial; the internal CA
@@ -75,7 +79,7 @@ use serde::Deserialize;
 use thiserror::Error;
 use zefir_adapters::notify::PingMethod;
 use zefir_agent::node::{NodeConfigError, is_loopback_http};
-use zefir_domain::AlertPolicy;
+use zefir_domain::{AlertPolicy, Hostname};
 
 use crate::app::AuthOptions;
 use crate::monitoring::HubOptions;
@@ -156,6 +160,8 @@ pub struct Config {
     pub tls: TlsSection,
     /// The proxy-only listener (a Unix socket for Caddy).
     pub proxy: ProxySection,
+    /// Publishing the dashboard and API through this node's Caddy.
+    pub dashboard: DashboardSection,
     /// The mutual-TLS gRPC listener of remote agents; `None` (no `[grpc]`
     /// section) serves none.
     pub grpc: Option<GrpcSection>,
@@ -180,6 +186,7 @@ struct ConfigFile {
     auth: AuthSection,
     tls: TlsSection,
     proxy: ProxySection,
+    dashboard: DashboardSection,
     grpc: Option<GrpcSection>,
 }
 
@@ -203,6 +210,7 @@ impl Default for ConfigFile {
             auth,
             tls,
             proxy,
+            dashboard,
             grpc,
         } = Config::default();
         Self {
@@ -220,6 +228,7 @@ impl Default for ConfigFile {
             auth,
             tls,
             proxy,
+            dashboard,
             grpc,
         }
     }
@@ -244,6 +253,7 @@ impl From<ConfigFile> for Config {
             auth: file.auth,
             tls: file.tls,
             proxy: file.proxy,
+            dashboard: file.dashboard,
             grpc: file.grpc,
         }
     }
@@ -280,6 +290,36 @@ pub struct ProxySection {
     /// example `/run/zefir/caddy/control/http.sock`. A stale socket file is
     /// replaced at start; any other file there is an error.
     pub socket: Option<PathBuf>,
+}
+
+/// Where Caddy dials the proxy socket by default: the in-container path of
+/// `/run/zefir/caddy/control/http.sock` (the Caddy container mounts
+/// `/run/zefir/caddy` at `/run/zefir`).
+pub const DEFAULT_DASHBOARD_UPSTREAM: &str = "unix//run/zefir/control/http.sock";
+
+/// `[dashboard]`: publishing the dashboard and the API on the host of
+/// `auth.public_url` through this node's Caddy, with automatic HTTPS (see
+/// `docs/dashboard.md#access-on-a-domain`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DashboardSection {
+    /// Keep a Caddy route for the dashboard's host (`ZEFIR_DASHBOARD_PUBLISH`).
+    /// Needs an `https://` `auth.public_url` without a path or port and a
+    /// `[proxy] socket`. Default `false`.
+    pub publish: bool,
+    /// The upstream of the route, as Caddy dials it
+    /// (`ZEFIR_DASHBOARD_UPSTREAM`): the proxy socket seen from inside the
+    /// Caddy container. Default [`DEFAULT_DASHBOARD_UPSTREAM`].
+    pub upstream: String,
+}
+
+impl Default for DashboardSection {
+    fn default() -> Self {
+        Self {
+            publish: false,
+            upstream: DEFAULT_DASHBOARD_UPSTREAM.to_owned(),
+        }
+    }
 }
 
 /// `[grpc]`: the listener remote agents connect to, over mutual TLS (see
@@ -469,6 +509,7 @@ impl Default for Config {
             auth: AuthSection::default(),
             tls: TlsSection::default(),
             proxy: ProxySection::default(),
+            dashboard: DashboardSection::default(),
             grpc: None,
         }
     }
@@ -539,6 +580,14 @@ impl Config {
         }
         if let Some(v) = env("ZEFIR_PROXY_SOCKET") {
             self.proxy.socket = Some(PathBuf::from(v)).filter(|p| !p.as_os_str().is_empty());
+        }
+        if let Some(v) = env("ZEFIR_DASHBOARD_PUBLISH") {
+            self.dashboard.publish = v
+                .parse()
+                .map_err(|e| invalid("ZEFIR_DASHBOARD_PUBLISH", format!("{e}")))?;
+        }
+        if let Some(v) = env("ZEFIR_DASHBOARD_UPSTREAM") {
+            self.dashboard.upstream = v;
         }
         self.apply_auth_env(&env)?;
         self.apply_tls_env(&env)?;
@@ -637,7 +686,10 @@ impl Config {
     ///   `http(s)://host[:port]` URL;
     /// - `[grpc]` has only one of `cert_file` and `key_file`, or neither and
     ///   no `server_names`, or an empty server name;
-    /// - `proxy.socket` is not an absolute path.
+    /// - `proxy.socket` is not an absolute path;
+    /// - `dashboard.publish` is set without an `https://host` `auth.public_url`
+    ///   (no port, a valid hostname), without `proxy.socket`, or with an empty
+    ///   `dashboard.upstream`.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.node.validate()?;
         if self
@@ -648,6 +700,7 @@ impl Config {
         {
             return Err(invalid("proxy.socket", "must be an absolute path"));
         }
+        self.dashboard_host()?;
         self.validate_alerts()?;
         self.validate_heartbeat()?;
         self.validate_tls()?;
@@ -717,6 +770,48 @@ impl Config {
             ));
         }
         Ok(())
+    }
+
+    /// The host the dashboard is published on: the host of `auth.public_url`
+    /// when `dashboard.publish` is set, `None` otherwise.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Invalid`] when publishing is enabled but the
+    /// configuration cannot support it (see [`Self::validate`]).
+    pub fn dashboard_host(&self) -> Result<Option<Hostname>, ConfigError> {
+        if !self.dashboard.publish {
+            return Ok(None);
+        }
+        let need_https = || {
+            invalid(
+                "dashboard.publish",
+                "needs auth.public_url = \"https://<domain>\" (no port: Caddy serves it on 443)",
+            )
+        };
+        let origin = self
+            .auth
+            .public_url
+            .as_deref()
+            .map(origin_of)
+            .transpose()?
+            .ok_or_else(need_https)?;
+        let host = origin.strip_prefix("https://").ok_or_else(need_https)?;
+        let host = host.strip_suffix(":443").unwrap_or(host);
+        if host.parse::<std::net::IpAddr>().is_ok() {
+            return Err(need_https());
+        }
+        let host = Hostname::new(host).map_err(|_| need_https())?;
+        if self.proxy.socket.is_none() {
+            return Err(invalid(
+                "dashboard.publish",
+                "needs [proxy] socket: Caddy reaches the Control Plane through it",
+            ));
+        }
+        if self.dashboard.upstream.trim().is_empty() {
+            return Err(invalid("dashboard.upstream", "must not be empty"));
+        }
+        Ok(Some(host))
     }
 
     /// The certificate and key files when `[tls]` is configured: `listen` then
@@ -914,6 +1009,69 @@ mod tests {
         config.proxy.socket = Some("relative/http.sock".into());
         let err = config.validate().unwrap_err().to_string();
         assert!(err.contains("proxy.socket"), "{err}");
+    }
+
+    #[test]
+    fn dashboard_publishing_needs_an_https_domain_and_the_proxy() {
+        let config = Config::default();
+        assert_eq!(config.dashboard, DashboardSection::default());
+        assert_eq!(config.dashboard_host().unwrap(), None);
+
+        let config = Config::from_toml(
+            r#"
+            [auth]
+            public_url = "https://Zefir.Example.com/"
+            [proxy]
+            socket = "/run/zefir/caddy/control/http.sock"
+            [dashboard]
+            publish = true
+            "#,
+        )
+        .unwrap();
+        config.validate().unwrap();
+        assert_eq!(
+            config.dashboard_host().unwrap(),
+            Some(Hostname::new("zefir.example.com").unwrap())
+        );
+        assert_eq!(config.dashboard.upstream, DEFAULT_DASHBOARD_UPSTREAM);
+
+        let error = |change: &dyn Fn(&mut Config)| {
+            let mut bad = config.clone();
+            change(&mut bad);
+            bad.validate().unwrap_err().to_string()
+        };
+        for url in [
+            None,
+            Some("http://zefir.example.com"),
+            Some("https://zefir.example.com:8443"),
+            Some("https://10.0.0.5"),
+        ] {
+            let message = error(&|c| c.auth.public_url = url.map(str::to_owned));
+            assert!(
+                message.contains("needs auth.public_url"),
+                "{url:?}: {message}"
+            );
+        }
+        assert!(error(&|c| c.proxy.socket = None).contains("needs [proxy] socket"));
+        assert!(error(&|c| c.dashboard.upstream = " ".into()).contains("dashboard.upstream"));
+        let mut port_443 = config.clone();
+        port_443.auth.public_url = Some("https://zefir.example.com:443".into());
+        assert!(port_443.dashboard_host().unwrap().is_some());
+
+        let mut env = Config::default();
+        env.apply_env(|k| match k {
+            "ZEFIR_DASHBOARD_PUBLISH" => Some("true".into()),
+            "ZEFIR_DASHBOARD_UPSTREAM" => Some("127.0.0.1:9".into()),
+            _ => None,
+        })
+        .unwrap();
+        assert!(env.dashboard.publish);
+        assert_eq!(env.dashboard.upstream, "127.0.0.1:9");
+        assert!(
+            Config::default()
+                .apply_env(|k| (k == "ZEFIR_DASHBOARD_PUBLISH").then(|| "yes".into()))
+                .is_err()
+        );
     }
 
     #[test]

@@ -31,8 +31,8 @@ use zefir_domain::ports::{
     UserRepository, WebhookRepository,
 };
 use zefir_domain::{
-    LoginThrottle, NodeView, Project, ProjectName, Release, SecretScope, Service, ServiceName,
-    ValidationError,
+    Hostname, LoginThrottle, NodeView, Project, ProjectName, Release, SecretScope, Service,
+    ServiceName, ValidationError,
 };
 use zeroize::Zeroizing;
 
@@ -167,6 +167,9 @@ pub struct ControlOptions {
     pub retained_releases: usize,
     /// Dashboard sessions.
     pub auth: AuthOptions,
+    /// The host the dashboard is published on (`[dashboard] publish`): no
+    /// service may use it as a domain.
+    pub dashboard_host: Option<Hostname>,
 }
 
 impl Default for ControlOptions {
@@ -174,6 +177,7 @@ impl Default for ControlOptions {
         Self {
             retained_releases: Release::DEFAULT_RETAINED,
             auth: AuthOptions::default(),
+            dashboard_host: None,
         }
     }
 }

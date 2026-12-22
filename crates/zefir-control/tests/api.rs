@@ -33,7 +33,7 @@ use zefir_domain::ports::{
     DeploymentRepository, LogLine, LogOptions, LogStream, ManualClock, ReleaseRepository,
     RuntimeError,
 };
-use zefir_domain::{Deployment, DeploymentStatus, NodeName, Scope, Timestamp};
+use zefir_domain::{Deployment, DeploymentStatus, Hostname, NodeName, Scope, Timestamp};
 
 const NOW: i64 = 1_800_000_000;
 
@@ -195,6 +195,7 @@ impl NodeAgent for FakeAgent {
 
 struct Harness {
     app: Arc<ControlPlane>,
+    repos: Repositories,
     router: Router,
     clock: Arc<ManualClock>,
     agent: Arc<FakeAgent>,
@@ -203,6 +204,10 @@ struct Harness {
 }
 
 async fn harness_with(with_agent: bool) -> Harness {
+    harness_with_options(with_agent, ControlOptions::default()).await
+}
+
+async fn harness_with_options(with_agent: bool, options: ControlOptions) -> Harness {
     let pool = sqlite::open_in_memory(Schema::Control).await.unwrap();
     let deployments = Arc::new(SqliteDeploymentRepository::new(pool.clone()));
     let releases = Arc::new(SqliteReleaseRepository::new(pool.clone()));
@@ -220,6 +225,7 @@ async fn harness_with(with_agent: bool) -> Harness {
         audit: Arc::new(SqliteAuditRepository::new(pool.clone())),
         nodes: Arc::new(SqliteNodeRepository::new(pool.clone())),
     };
+    let shared = repos.clone();
     let agent = Arc::new(FakeAgent {
         deployments,
         releases,
@@ -238,7 +244,7 @@ async fn harness_with(with_agent: bool) -> Harness {
             Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap())),
             Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
             clock.clone(),
-            ControlOptions::default(),
+            options,
         )
         .with_shutdown(shutdown.clone()),
     );
@@ -254,6 +260,7 @@ async fn harness_with(with_agent: bool) -> Harness {
     Harness {
         router: router(app.clone()),
         app,
+        repos: shared,
         clock,
         agent,
         token: token.to_string(),
@@ -689,6 +696,60 @@ async fn projects_and_services_crud() {
     );
     let (status, _) = h.api("GET", "/projects/shop", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_dashboard_domain_is_never_a_service_domain() {
+    let dashboard = Hostname::new("zefir.shop.test").unwrap();
+    let h = harness_with_options(
+        true,
+        ControlOptions {
+            dashboard_host: Some(dashboard.clone()),
+            ..ControlOptions::default()
+        },
+    )
+    .await;
+    h.shop().await;
+    let web =
+        json!({ "name": "web", "image": "web:1", "port": 80, "domains": ["zefir.shop.test"] });
+    let (status, body) = h.api("POST", "/projects/shop/services", Some(web)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("Zefir dashboard"),
+        "{body}"
+    );
+    let api = json!({ "image": "ghcr.io/acme/api:1", "port": 8080, "domains": ["api.shop.test", "zefir.shop.test"] });
+    let (status, body) = h.api("PUT", "/projects/shop/services/api", Some(api)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        h.app.services_on_dashboard_host().await.unwrap(),
+        Vec::<String>::new()
+    );
+
+    // A service that already had the domain (published later) is reported,
+    // so the Control Plane refuses to start.
+    let before = harness().await;
+    before.shop().await;
+    let api =
+        json!({ "image": "ghcr.io/acme/api:1", "port": 8080, "domains": ["zefir.shop.test"] });
+    let (status, body) = before
+        .api("PUT", "/projects/shop/services/api", Some(api))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let published = ControlPlane::new(
+        before.repos.clone(),
+        Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap())),
+        Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
+        before.clock.clone(),
+        ControlOptions {
+            dashboard_host: Some(dashboard),
+            ..ControlOptions::default()
+        },
+    );
+    assert_eq!(
+        published.services_on_dashboard_host().await.unwrap(),
+        ["shop/api"]
+    );
 }
 
 #[tokio::test]

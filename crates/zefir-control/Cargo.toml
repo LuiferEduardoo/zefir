@@ -50,7 +50,7 @@ zefir-agent = { workspace = true, features = ["test-support"] }
 # Remote agents over `tokio::io::duplex` in the fleet tests.
 tonic = { workspace = true, features = ["server", "channel", "router"] }
 hyper-util = { workspace = true, features = ["tokio"] }
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "test-util"] }
 http-body-util.workspace = true
 sqlx.workspace = true
 tower.workspace = true

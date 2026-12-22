@@ -140,18 +140,50 @@ pub fn route(route: &ProxyRoute) -> Value {
     })
 }
 
-/// The route that forwards `hosts` to `dial` (nginx, during a migration from
-/// Docker + nginx): a plain `reverse_proxy`, which keeps the `Host` header and
-/// sets `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`. Caddy
-/// obtains certificates for `hosts` like for any other route.
-pub fn fallback_route(id: &str, hosts: &[Hostname], dial: &str) -> Value {
+/// A route of Zefir's own that forwards `hosts` to one upstream, outside the
+/// service routes the agent reconciles: nginx during a migration from
+/// Docker + nginx, or the Control Plane's dashboard.
+///
+/// Its `id` must not start with the route prefix, so the agent never removes
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostRoute {
+    /// The route's `@id`.
+    pub id: String,
+    /// The hostnames it matches (Caddy obtains their certificates).
+    pub hosts: Vec<Hostname>,
+    /// The upstream: `host:port`, or `unix//path/to.sock` (a path inside the
+    /// Caddy container).
+    pub dial: String,
+    /// Response headers set on every response (for example
+    /// `Strict-Transport-Security`).
+    pub response_headers: Vec<(String, String)>,
+}
+
+/// The Caddy route object of a [`HostRoute`]: an optional `headers` handler,
+/// then a plain `reverse_proxy`, which keeps the `Host` header and sets
+/// `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` (ignoring the
+/// client's own values, since no proxy is trusted). Caddy obtains certificates
+/// for the hosts like for any other route and flushes `text/event-stream`
+/// responses immediately.
+pub fn host_route(route: &HostRoute) -> Value {
+    let mut handle = Vec::new();
+    if !route.response_headers.is_empty() {
+        let set: serde_json::Map<String, Value> = route
+            .response_headers
+            .iter()
+            .map(|(name, value)| (name.clone(), json!([value])))
+            .collect();
+        handle.push(json!({ "handler": "headers", "response": { "set": set } }));
+    }
+    handle.push(json!({
+        "handler": "reverse_proxy",
+        "upstreams": [{ "dial": route.dial }],
+    }));
     json!({
-        "@id": id,
-        "match": [{ "host": hosts.iter().map(Hostname::as_str).collect::<Vec<_>>() }],
-        "handle": [{
-            "handler": "reverse_proxy",
-            "upstreams": [{ "dial": dial }],
-        }],
+        "@id": route.id,
+        "match": [{ "host": route.hosts.iter().map(Hostname::as_str).collect::<Vec<_>>() }],
+        "handle": handle,
         "terminal": true,
     })
 }
@@ -185,6 +217,16 @@ mod tests {
     use zefir_domain::ports::RouteId;
 
     use super::*;
+
+    /// The migration's nginx fallback: a host route without extra headers.
+    fn fallback_route(id: &str, hosts: &[Hostname], dial: &str) -> Value {
+        host_route(&HostRoute {
+            id: id.to_owned(),
+            hosts: hosts.to_vec(),
+            dial: dial.to_owned(),
+            response_headers: Vec::new(),
+        })
+    }
 
     fn proxy_route(target: RouteTarget) -> ProxyRoute {
         ProxyRoute {
@@ -227,6 +269,39 @@ mod tests {
                     "handler": "reverse_proxy",
                     "upstreams": [{ "dial": "172.18.0.1:8080" }],
                 }],
+                "terminal": true,
+            })
+        );
+    }
+
+    #[test]
+    fn host_route_json_with_response_headers() {
+        let route = HostRoute {
+            id: "zefir-dashboard".into(),
+            hosts: vec![Hostname::new("zefir.example.com").unwrap()],
+            dial: "unix//run/zefir/control/http.sock".into(),
+            response_headers: vec![(
+                "Strict-Transport-Security".into(),
+                "max-age=31536000".into(),
+            )],
+        };
+        assert_eq!(
+            host_route(&route),
+            json!({
+                "@id": "zefir-dashboard",
+                "match": [{ "host": ["zefir.example.com"] }],
+                "handle": [
+                    {
+                        "handler": "headers",
+                        "response": { "set": {
+                            "Strict-Transport-Security": ["max-age=31536000"],
+                        }},
+                    },
+                    {
+                        "handler": "reverse_proxy",
+                        "upstreams": [{ "dial": "unix//run/zefir/control/http.sock" }],
+                    },
+                ],
                 "terminal": true,
             })
         );

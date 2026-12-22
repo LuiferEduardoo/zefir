@@ -47,6 +47,9 @@ key_file = "/etc/zefir/tls/key.pem"
 [proxy]                 # proxy-only listener for Caddy (optional)
 socket = "/run/zefir/caddy/control/http.sock"
 
+[dashboard]             # publish on auth.public_url's host (optional)
+publish = true
+
 [grpc]                  # remote agents (optional)
 listen = "0.0.0.0:8444"
 server_names = ["cp.example.com"]
@@ -186,6 +189,16 @@ publishes them on a domain with automatic HTTPS (see
 On this listener only, the client address (login throttling, sessions, audit
 log) is the last `X-Forwarded-For` entry, which Caddy sets from the TCP peer;
 on `listen` the header is never trusted. Same routes as `listen`.
+
+### Dashboard
+
+Publishing the dashboard and the API on a domain through this node's Caddy (see
+[dashboard](dashboard.md#access-on-a-domain)).
+
+| Option | Environment | Default | Description |
+|---|---|---|---|
+| `dashboard.publish` | `ZEFIR_DASHBOARD_PUBLISH` | `false` | Keep the Caddy route `zefir-dashboard` for the host of `auth.public_url`. Needs `auth.public_url = "https://<domain>"` (no path, no port other than 443, not an IP address) and `proxy.socket`; refused at startup otherwise, and while a service uses that host as a domain. |
+| `dashboard.upstream` | `ZEFIR_DASHBOARD_UPSTREAM` | `unix//run/zefir/control/http.sock` | Where Caddy dials the Control Plane: `proxy.socket` as seen inside the Caddy container (which mounts `/run/zefir/caddy` at `/run/zefir`). |
 
 ### gRPC
 

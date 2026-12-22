@@ -575,11 +575,40 @@ impl ControlPlane {
         Ok((self.definition(project, service).await?, nodes))
     }
 
+    /// The services (`project/service`) with a domain equal to the published
+    /// dashboard's host (`[dashboard] publish`): checked at start, because the
+    /// dashboard route and a service route cannot share a host.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` storage failure.
+    pub async fn services_on_dashboard_host(&self) -> Result<Vec<String>, AppError> {
+        let Some(host) = &self.options.dashboard_host else {
+            return Ok(Vec::new());
+        };
+        let Some(domain) = self.repos.domains.find_by_hostname(host).await? else {
+            return Ok(Vec::new());
+        };
+        let Some(service) = self.repos.services.get(domain.service_id).await? else {
+            return Ok(Vec::new());
+        };
+        let project = self.repos.projects.get(service.project_id).await?;
+        let project = project.map_or_else(|| "?".to_owned(), |p| p.name.to_string());
+        Ok(vec![format!("{project}/{}", service.name)])
+    }
+
     async fn check_hostnames_free(
         &self,
         service: ServiceId,
         hostnames: &[Hostname],
     ) -> Result<(), AppError> {
+        if let Some(host) = &self.options.dashboard_host
+            && hostnames.contains(host)
+        {
+            return Err(AppError::Conflict(format!(
+                "hostname `{host}` serves the Zefir dashboard (auth.public_url)"
+            )));
+        }
         for hostname in hostnames {
             if let Some(owner) = self.repos.domains.find_by_hostname(hostname).await?
                 && owner.service_id != service

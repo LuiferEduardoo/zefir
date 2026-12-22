@@ -131,6 +131,27 @@ Specific hostnames are inserted at the head of the route list and wildcard hostn
 at the tail, so `api.example.com` wins over `*.example.com`. Routes whose `@id` does
 not start with the managed prefix are never listed, modified or removed.
 
+Two routes of Zefir's own live outside that prefix (`CaddyGateway::upsert_host_route`:
+`GET /id/<id>`, nothing sent when it is already as wanted, otherwise `PATCH` or
+appended with `POST …/routes`):
+
+- `zefir-dashboard`: the Control Plane's dashboard and API on the host of
+  `auth.public_url` (`[dashboard] publish`, see
+  [dashboard](dashboard.md#access-on-a-domain)). A `headers` handler sets
+  `Strict-Transport-Security`, then `reverse_proxy` dials the Control Plane's
+  proxy socket (`unix//run/zefir/control/http.sock`, inside the Caddy
+  container). The Control Plane re-asserts it every 15 seconds and bootstraps
+  the server first when it is missing, so it survives a Caddy restart. No
+  service may use that host.
+- `zefir-nginx-fallback`: during a [migration](migration.md) from Docker +
+  nginx, the hosts nginx still serves.
+
+`reverse_proxy` sets `X-Forwarded-For` from the TCP peer and ignores the
+client's own `X-Forwarded-*` headers (no `trusted_proxies`); the integration
+test `crates/zefir-control/tests/dashboard_route.rs` checks it, together with
+HSTS, unbuffered Server-Sent Events and the restart healing, against the Caddy
+image of the tests (`zefir_adapters::test_support::CADDY`).
+
 ### Atomic upstream switching
 
 `PATCH /id/<id>/handle/0/upstreams` replaces the upstream list in a single config

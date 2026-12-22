@@ -15,13 +15,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
+use zefir_adapters::caddy::CaddyGateway;
 use zefir_adapters::clock::SystemClock;
 use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::notify::{HttpHeartbeatPinger, HttpNotifier};
@@ -46,6 +47,7 @@ use zefir_control::app::{
     NewToken, Repositories, RepositoryWorkloads,
 };
 use zefir_control::config::{Config, GrpcCertificate, GrpcSettings};
+use zefir_control::edge::{DASHBOARD_ROUTE_INTERVAL, DashboardRoute, dashboard_route};
 use zefir_control::fleet::{FleetConfig, FleetPorts, FleetServer, ProgressPorts, ProgressSink};
 use zefir_control::grpc::{
     CertificateAuthenticator, GrpcTls, SERVER_CERTIFICATE_CHECK, SelfIssuedCertificate, serve_grpc,
@@ -500,6 +502,7 @@ fn control_plane(config: &Config, pool: &SqlitePool, key: MasterKey) -> Result<C
         ControlOptions {
             retained_releases: config.node.deploy.retained_releases,
             auth: config.auth_options()?,
+            dashboard_host: config.dashboard_host()?,
         },
     ))
 }
@@ -821,6 +824,7 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         warn!("or create a user with `zefir-control user create --username <name>`");
     }
     tasks.spawn(purge_expired(Arc::clone(&app), shutdown.clone()));
+    publish_dashboard(config, &app, &mut tasks, &shutdown).await?;
 
     listen(config, tls, Arc::clone(&app), with_agent, shutdown.clone()).await?;
     info!("stopping background loops");
@@ -831,6 +835,36 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     }
     info!("waiting for running deployments to finish");
     app.shutdown().await;
+    Ok(())
+}
+
+/// With `[dashboard] publish`, refuses to start while a service uses the
+/// dashboard's host, then keeps the dashboard route in this node's Caddy
+/// (asserted now and every [`DASHBOARD_ROUTE_INTERVAL`] on `tasks`).
+async fn publish_dashboard(
+    config: &Config,
+    app: &ControlPlane,
+    tasks: &mut JoinSet<()>,
+    shutdown: &CancellationToken,
+) -> Result<()> {
+    let Some(host) = config.dashboard_host()? else {
+        return Ok(());
+    };
+    let taken = app.services_on_dashboard_host().await?;
+    if !taken.is_empty() {
+        bail!(
+            "the dashboard domain {host} (auth.public_url) is also a domain of {}: remove it from \
+             the service or publish the dashboard on another domain",
+            taken.join(", ")
+        );
+    }
+    let gateway = CaddyGateway::new(config.node.caddy_config()?)?;
+    let keeper = Arc::new(DashboardRoute::new(
+        Arc::new(gateway),
+        dashboard_route(host.clone(), &config.dashboard.upstream),
+    ));
+    info!(%host, upstream = %config.dashboard.upstream, "publishing the dashboard through Caddy");
+    tasks.spawn(keeper.run(DASHBOARD_ROUTE_INTERVAL, shutdown.clone()));
     Ok(())
 }
 

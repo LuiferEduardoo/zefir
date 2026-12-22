@@ -25,6 +25,41 @@ does can be scripted with an [API token](api.md#api-tokens).
 A light and a dark theme follow the system preference; the button at the bottom of
 the sidebar switches between system, light and dark (remembered in the browser).
 
+## Access on a domain
+
+With `[dashboard] publish = true` the Control Plane publishes the dashboard and
+the API on the host of `auth.public_url` through the node's Caddy, with a
+Let's Encrypt certificate (see [configuration](configuration.md#dashboard)):
+
+```toml
+[auth]
+public_url = "https://zefir.example.com"
+
+[proxy]
+socket = "/run/zefir/caddy/control/http.sock"
+
+[dashboard]
+publish = true
+```
+
+- The route `zefir-dashboard` matches the host and proxies to the
+  [proxy listener](security.md#transport), a Unix socket Caddy reaches through
+  its `/run/zefir` mount (`unix//run/zefir/control/http.sock` by default,
+  `dashboard.upstream`). It adds `Strict-Transport-Security: max-age=31536000`;
+  plain HTTP redirects to HTTPS.
+- The Control Plane asserts the route at start and every 15 seconds, so it comes
+  back after a Caddy restart (which starts from an empty configuration) within
+  one interval. Caddy unreachable is logged once and retried.
+- No service may use the dashboard's host as a domain: the API refuses it with
+  `409`, and the Control Plane refuses to start while an existing service has it.
+- Live events and logs (Server-Sent Events) stream through Caddy unbuffered.
+- Everything else (sessions, CSRF, `Origin` check against `auth.public_url`) is
+  unchanged. The public paths on the domain are those of the listener:
+  `/healthz`, `/install.sh`, the deploy webhooks, `auth/status`, `auth/setup`,
+  `auth/login` and the dashboard's static files.
+
+The loopback listener (`127.0.0.1:8443`) stays for the CLI and SSH tunnels.
+
 ## Signing in
 
 1. **First run.** While no user exists the dashboard opens the setup page. Paste the

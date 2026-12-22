@@ -8,7 +8,7 @@ use thiserror::Error;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
-use zefir_adapters::caddy::{CaddyConfig, CaddyGateway};
+use zefir_adapters::caddy::CaddyGateway;
 use zefir_adapters::clock::SystemClock;
 use zefir_adapters::docker::DockerRuntime;
 use zefir_adapters::host::ProcHostMetrics;
@@ -124,9 +124,7 @@ impl NodeRuntime {
             .with_bind_policy(config.bind_policy());
         runtime.ping().await.map_err(NodeError::DockerUnreachable)?;
 
-        let mut caddy = CaddyConfig::new(config.admin_endpoint(), naming.route_prefix());
-        caddy.server.tls = config.tls_issuer();
-        let gateway = CaddyGateway::new(caddy).map_err(NodeError::Proxy)?;
+        let gateway = CaddyGateway::new(config.caddy_config()?).map_err(NodeError::Proxy)?;
         gateway
             .bootstrap()
             .await

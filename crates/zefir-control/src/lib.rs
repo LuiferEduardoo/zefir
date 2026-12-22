@@ -19,11 +19,14 @@
 //!   TLS, and the client-certificate [`fleet::Authenticate`].
 //! - [`config`]: configuration from a TOML file and `ZEFIR_*` environment
 //!   variables.
-//! - [`server`]: the listener, plain HTTP or HTTPS (rustls).
+//! - [`server`]: the listeners: plain HTTP or HTTPS (rustls), and the
+//!   proxy-only Unix socket for Caddy.
+//! - [`edge`]: the dashboard route in Caddy (`[dashboard] publish`).
 
 pub mod agent;
 pub mod app;
 pub mod config;
+pub mod edge;
 pub mod fleet;
 pub mod grpc;
 pub mod http;

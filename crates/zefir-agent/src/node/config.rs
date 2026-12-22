@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use zefir_adapters::caddy::{AdminEndpoint, TlsIssuer};
+use zefir_adapters::caddy::{AdminEndpoint, CaddyConfig, TlsIssuer};
 use zefir_domain::monitor::CrashLoopPolicy;
 use zefir_domain::naming::ResourceNaming;
 use zefir_domain::shedding::{RecoveryRule, ShedPolicy, ShedTrigger};
@@ -542,6 +542,19 @@ impl NodeConfig {
                 format!("`{other}`: expected always, if-missing or never"),
             )),
         }
+    }
+
+    /// The settings of this node's Caddy gateway: its Admin API, the route
+    /// prefix of the naming scheme and the certificate issuer. Every client of
+    /// the node's Caddy builds its gateway from them, so their bootstraps agree.
+    ///
+    /// # Errors
+    ///
+    /// [`NodeConfigError::Invalid`] if `naming_prefix` is invalid.
+    pub fn caddy_config(&self) -> Result<CaddyConfig, NodeConfigError> {
+        let mut caddy = CaddyConfig::new(self.admin_endpoint(), self.naming()?.route_prefix());
+        caddy.server.tls = self.tls_issuer();
+        Ok(caddy)
     }
 
     /// Where the Caddy Admin API listens.
