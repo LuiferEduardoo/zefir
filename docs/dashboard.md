@@ -29,7 +29,10 @@ the sidebar switches between system, light and dark (remembered in the browser).
 
 With `[dashboard] publish = true` the Control Plane publishes the dashboard and
 the API on the host of `auth.public_url` through the node's Caddy, with a
-Let's Encrypt certificate (see [configuration](configuration.md#dashboard)):
+Let's Encrypt certificate (see [configuration](configuration.md#dashboard)).
+The one-line install and `zefir install --domain` write these settings
+([installation](installation.md#from-a-release-installsh)); the domain's A
+record must point to the server and ports 80 and 443 must be open:
 
 ```toml
 [auth]
@@ -48,8 +51,9 @@ publish = true
   `dashboard.upstream`). It adds `Strict-Transport-Security: max-age=31536000`;
   plain HTTP redirects to HTTPS.
 - The Control Plane asserts the route at start and every 15 seconds, so it comes
-  back after a Caddy restart (which starts from an empty configuration) within
-  one interval. Caddy unreachable is logged once and retried.
+  back within one interval when Caddy lost its configuration (a container
+  started without `--resume`, or a deleted `zefir-caddy-config` volume).
+  Caddy unreachable is logged once and retried.
 - No service may use the dashboard's host as a domain: the API refuses it with
   `409`, and the Control Plane refuses to start while an existing service has it.
 - Live events and logs (Server-Sent Events) stream through Caddy unbuffered.
@@ -63,7 +67,8 @@ The loopback listener (`127.0.0.1:8443`) stays for the CLI and SSH tunnels.
 ## Signing in
 
 1. **First run.** While no user exists the dashboard opens the setup page. Paste the
-   one-time setup token from `<data_dir>/setup-token` (`sudo cat
+   one-time setup token the installer printed at the end, or read it from
+   `<data_dir>/setup-token` (`sudo cat
    /var/lib/zefir/setup-token`: mode `0600`, readable by root and the `zefir`
    user; the server log only says where it is; a restart writes a new one; the
    file is removed once a user exists) and choose the first administrator's username and

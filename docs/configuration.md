@@ -184,7 +184,7 @@ publishes them on a domain with automatic HTTPS (see
 
 | Option | Environment | Default | Description |
 |---|---|---|---|
-| `proxy.socket` | `ZEFIR_PROXY_SOCKET` | — | Absolute path of a Unix socket, created mode `0600` at start (a stale socket file is replaced; any other file there is an error). Use `/run/zefir/caddy/control/http.sock`: the systemd unit creates `/run/zefir/caddy/control` for it, and the Caddy container sees it as `/run/zefir/control/http.sock`. An empty variable disables it. |
+| `proxy.socket` | `ZEFIR_PROXY_SOCKET` | — | Absolute path of a Unix socket, created mode `0600` at start (a stale socket file is replaced; any other file there is an error). Use `/run/zefir/caddy/control/http.sock` (what `zefir install --domain` writes): the systemd unit creates `/run/zefir/caddy/control` for it, and the Caddy container sees it as `/run/zefir/control/http.sock`. An empty variable disables it. |
 
 On this listener only, the client address (login throttling, sessions, audit
 log) is the last `X-Forwarded-For` entry, which Caddy sets from the TCP peer;
@@ -193,7 +193,9 @@ on `listen` the header is never trusted. Same routes as `listen`.
 ### Dashboard
 
 Publishing the dashboard and the API on a domain through this node's Caddy (see
-[dashboard](dashboard.md#access-on-a-domain)).
+[dashboard](dashboard.md#access-on-a-domain)). `zefir install --domain <domain>`
+writes `auth.public_url = "https://<domain>"`, `proxy.socket` and
+`dashboard.publish = true` ([installation](installation.md#what-it-changes)).
 
 | Option | Environment | Default | Description |
 |---|---|---|---|

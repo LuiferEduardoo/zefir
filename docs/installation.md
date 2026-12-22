@@ -13,26 +13,35 @@ Run it as root. With a terminal it is a full-screen installer; with flags
 summary is confirmed** (or `--yes` is given); `--dry-run` prints every change
 instead of making it.
 
-> No release workflow publishes binaries yet (see
-> [known limitations](#known-limitations)): today, build them from source.
+> The release workflow exists but has not published a release yet (see
+> [known limitations](#known-limitations)): until then, build the binaries
+> [from source](#from-source) and run `zefir install`.
 
 ## Quick path
 
-**A single server** (all-in-one):
+**A single server** (all-in-one). Before you start: a server with systemd
+(Ubuntu 22.04/24.04 or Debian 12/13 are tested), an A record of the domain
+pointing to it, and ports 80 and 443 open to the Internet (also in the cloud
+provider's firewall or security group):
 
 ```bash
-# 1. Binaries (from source until releases are published)
-cargo build --release -p zefir-cli -p zefir-control -p zefir-agent
-sudo install -m 755 target/release/zefir target/release/zefir-control \
-  target/release/zefir-agent /usr/local/bin/
+# Unattended:
+curl -fsSL https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh \
+  | sudo sh -s -- --domain cp.example.com --acme-email ops@example.com
 
-# 2. Install (interactive), or unattended with flags
-sudo zefir install
+# Or interactive (it asks for the domain and the email):
+curl -fsSL https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh | sudo sh
+
+# Then open the https://cp.example.com/ link it prints and paste the setup
+# token it prints to create the first administrator.
+```
+
+From binaries built from source, the same installation is:
+
+```bash
+sudo zefir install                       # interactive
 sudo zefir install --mode all-in-one --domain cp.example.com \
   --acme-email ops@example.com --yes
-
-# 3. Open the https://cp.example.com/ link it prints and paste the setup
-#    token it prints to create the first administrator
 ```
 
 **Another server joining the fleet** (agent): on the Control Plane create an
@@ -410,12 +419,18 @@ rm -f /etc/systemd/system/zefir-control.service
 rm -rf /etc/systemd/system/zefir-control.service.d
 systemctl daemon-reload
 
+# The runtime directories (the Caddy Admin API and dashboard sockets) and
+# their boot-time entry
+rm -f /etc/tmpfiles.d/zefir.conf
+rm -rf /run/zefir
+
 # Zefir's containers (services and Caddy) and the edge network
 docker ps -a --filter label=dev.zefir.managed=true
 docker rm -f zefir-caddy <service containers…>
 docker network rm zefir-edge
 
-# Binaries, configuration, data (cp.db, agent.db, backups) and the user
+# Binaries, configuration, data (cp.db, agent.db, backups, the setup-token
+# file) and the user
 rm -f /usr/local/bin/zefir /usr/local/bin/zefir-control /usr/local/bin/zefir-agent
 rm -rf /etc/zefir /var/lib/zefir
 userdel zefir
@@ -426,15 +441,21 @@ the data back: `cp.db` is unreadable without the master key. Volumes
 (including `zefir-caddy-data`, which holds the certificates) are never
 removed by Zefir; remove them with `docker volume rm` if you want to. After a
 [migration](migration.md), run `zefir migrate rollback` before uninstalling
-if the old containers and nginx should serve again.
+if the old containers and nginx should serve again. Docker, when `install.sh`
+installed it, stays: remove it with your package manager if nothing else uses
+it. Remove the domain's DNS record if it should not point to the server any
+more.
 
 ## Known limitations
 
-- **No published releases.** No release workflow publishes the assets
-  `install.sh` downloads yet; build from source.
-- **Unsigned releases.** Binaries are only checked against `SHA256SUMS` from
-  the same release: that catches corruption and a mirror serving other
-  files, not a compromised release.
+- **No published release yet.** The release workflow
+  (`.github/workflows/release.yml`) has not been rehearsed: until the first
+  release, the one-line install has nothing to download; build from source.
+- **`install.sh` only checks `SHA256SUMS`.** That catches corruption and a
+  mirror serving other files, not a compromised release; the build
+  provenance attestations must be checked by hand with `gh attestation
+  verify` ([release assets](#release-assets)). The Docker installation runs
+  Docker's unpinned convenience script.
 - **Not validated on a real host.** The installer is tested with fakes,
   staged installs and Docker integration tests, but has never run as real
   root on a VM (systemd, ports 80/443, a host nginx).

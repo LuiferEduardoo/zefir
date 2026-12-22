@@ -383,7 +383,7 @@ Recorded while implementing M6.
 Known gaps left after M6, roughly by impact. None blocks a single-server install from source.
 
 **Release and validation**
-- No release workflow publishes the `install.sh` assets (`zefir-agent-…`, `zefir-…`, `zefir-control-…`, `SHA256SUMS`); releases would be unsigned (#120).
+- ~~No release workflow publishes the `install.sh` assets (`zefir-agent-…`, `zefir-…`, `zefir-control-…`, `SHA256SUMS`); releases would be unsigned (#120).~~ Resolved by [plan 0004](0004-one-line-install.md): `.github/workflows/release.yml` builds static musl binaries and publishes them with `install.sh`, `SHA256SUMS` and build provenance attestations (not yet rehearsed).
 - `zefir-agent run` and the `zefir install` TUI have never run for real against Docker and Caddy; the installer and the migration were never validated by a real-root install on a VM with a host nginx and systemd, nor against a real Control Plane in agent mode (#172).
 - `cargo doc` with `-D warnings` fails on broken intra-doc links.
 
@@ -409,5 +409,5 @@ Known gaps left after M6, roughly by impact. None blocks a single-server install
 - The all-in-one migration's `zefir-migration` admin token lives 7 days in `<data_dir>/migration/api-token`; revoking it is manual.
 
 **Open questions**
-- Should the installer publish the dashboard on the Control Plane's domain (a Caddy route the Control Plane does not manage yet, #151)?
-- Should the installer create the first administrator instead of printing the command?
+- ~~Should the installer publish the dashboard on the Control Plane's domain (a Caddy route the Control Plane does not manage yet, #151)?~~ Resolved by [plan 0004](0004-one-line-install.md): yes, `zefir install --domain` writes `[dashboard] publish = true` and the Control Plane keeps the `zefir-dashboard` route.
+- ~~Should the installer create the first administrator instead of printing the command?~~ Answered by [plan 0004](0004-one-line-install.md) (decision 7): the installer prints the one-time setup token, used in the browser.

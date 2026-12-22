@@ -5,9 +5,10 @@
 Zefir gives you the parts of a PaaS that actually matter on a $5–$40 VPS — **zero-downtime deploys from GitHub Actions, automatic HTTPS, encrypted secrets, native monitoring and alerts, and smart resource protection** — without Kubernetes, without Prometheus/Grafana, and without SSH-ing into servers.
 
 > **Status:** early development, not yet released. Everything below is
-> implemented and tested, but no release binaries are published yet (build from
-> source) and the installer has not been validated on a real VM. See
-> [Roadmap](#roadmap) and the [known limitations](docs/installation.md#known-limitations).
+> implemented and tested, but the release workflow has not published a release
+> yet and the installer has not been validated on a real VM. Until the first
+> release, build from source. See [Roadmap](#roadmap) and the
+> [known limitations](docs/installation.md#known-limitations).
 
 ## Why Zefir?
 
@@ -51,8 +52,9 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 - **Unified fleet view**: per-node metrics, health, shedding and logs, in the dashboard and the CLI (`--node`, `deploy --target`).
 
 ### Installation & migration
+- **One-line install**: `curl … | sudo sh -s -- --domain …` installs Docker when missing, verifies the static binaries against `SHA256SUMS`, checks the domain's DNS, and ends with the dashboard on `https://<domain>/` (Let's Encrypt) and a one-time setup token.
 - **`zefir install`**: a full-screen installer (or flags for automation) for all-in-one or agent mode: system checks, Caddy, configuration and hardened systemd units.
-- **`install.sh`**: one command to install and enroll a node, binaries verified against `SHA256SUMS`.
+- **`install.sh`** also installs and enrolls a node with the command the Control Plane prints.
 - **Migration from Docker + nginx**: takes over existing containers (env, secrets, volumes, domains), hands ports 80/443 from nginx to Caddy service by service, backs everything up, and `zefir migrate rollback` undoes it.
 
 ### Operations
@@ -97,63 +99,66 @@ The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](doc
 
 ## Quick start
 
-> No release binaries are published yet: build them from source (Rust stable).
-> You need a Linux server with systemd and Docker. Full guide:
-> [installation](docs/installation.md).
+> You need a Linux server with systemd (Ubuntu 22.04/24.04 or Debian 12/13 are
+> tested), a domain whose A record points to it, and ports 80 and 443 open.
+> Docker is installed if missing. Full guide: [installation](docs/installation.md).
 
 ### Single server
 
-1. Build and install the binaries:
+1. Install Zefir (all-in-one):
 
    ```bash
-   cargo build --release -p zefir-cli -p zefir-control -p zefir-agent
-   sudo install -m 755 target/release/zefir target/release/zefir-control \
-     target/release/zefir-agent /usr/local/bin/
+   curl -fsSL https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh \
+     | sudo sh -s -- --domain zefir.example.com --acme-email ops@example.com
    ```
 
-2. Install Zefir (all-in-one): interactively with `sudo zefir install`, or:
+   Without `--domain` it asks for the domain and the email on the terminal.
+   It checks the host and the domain's DNS, starts Caddy and
+   `zefir-control.service`, waits for the certificate and prints:
 
-   ```bash
-   sudo zefir install --mode all-in-one --domain cp.example.com \
-     --acme-email ops@example.com --yes
+   ```text
+   Zefir is running.
+
+     Dashboard:    https://zefir.example.com/
+     Setup token:  Jq3…
    ```
 
-   It checks the host, starts Caddy, writes `/etc/zefir/zefir.toml` and the
-   master key, and runs `zefir-control.service`. Existing Docker + nginx
-   workloads can be migrated on the way ([migration](docs/migration.md)).
+   Existing Docker + nginx workloads can be migrated on the way
+   (`--migrate all`, see [migration](docs/migration.md)). Until the first
+   release is published, build the binaries from source and run
+   `sudo zefir install` instead (see [installation](docs/installation.md#from-source)).
 
-3. Create the first administrator and an API token:
+2. Open the dashboard, paste the setup token and create the first
+   administrator. Then create an API token for the CLI and for scripts:
 
    ```bash
-   sudo -u zefir zefir-control --config /etc/zefir/zefir.toml user create --username admin
    sudo -u zefir zefir-control --config /etc/zefir/zefir.toml token create --name laptop
    ```
 
-   `token create` prints the token once (`export TOKEN=zft_…`). The API and the
-   dashboard listen on `127.0.0.1:8443` (reach them through
-   `ssh -L 8443:127.0.0.1:8443 root@server`).
+   `token create` prints the token once (`export TOKEN=zft_…`). The API is on
+   the same domain: `https://zefir.example.com/api/v1/`.
 
-4. Create a service and deploy it:
+3. Create a service and deploy it:
 
    ```bash
    curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-     -d '{"name":"shop"}' http://127.0.0.1:8443/api/v1/projects
+     -d '{"name":"shop"}' https://zefir.example.com/api/v1/projects
    curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
      -d '{"name":"api","image":"traefik/whoami:v1.10","port":80,"domains":["api.example.com"]}' \
-     http://127.0.0.1:8443/api/v1/projects/shop/services
+     https://zefir.example.com/api/v1/projects/shop/services
 
-   zefir login --url http://127.0.0.1:8443      # paste the token
+   zefir login --url https://zefir.example.com  # paste the token
    zefir deploy shop/api --follow
    zefir logs -f shop/api
    ```
 
-5. Deploy from CI with the signed webhook ([deployments](docs/deployments.md#ci-github-actions)),
+4. Deploy from CI with the signed webhook ([deployments](docs/deployments.md#ci-github-actions)),
    add alert channels ([monitoring](docs/monitoring.md#notification-channels)) and
    mark low-priority services `"tier":"expendable"` ([shedding](docs/shedding.md)).
 
 ### Several servers
 
-1. Install the first server as above, with `--domain`: it enables the gRPC
+1. Install the first server as above: its domain also enables the gRPC
    listener (port 8444) that agents dial. Open that port to your nodes only.
 2. Create an enrollment token (CLI, or the dashboard's **Fleet** page):
 
@@ -162,15 +167,13 @@ The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](doc
    ```
 
    It prints the token (once), the CA fingerprint and the install command.
-3. On the new server, with the binaries installed, as root:
+3. Run that command on the new server, as root; it downloads the agent from
+   the Control Plane's domain and enrolls it:
 
    ```bash
-   sudo ZEFIR_ENROLL_TOKEN=zfe_… zefir install --mode agent \
-     --cp https://cp.example.com:8444 --ca-sha256 3b1f… --yes
+   curl -fsSL https://zefir.example.com/install.sh \
+     | ZEFIR_ENROLL_TOKEN=zfe_… sh -s -- --cp https://zefir.example.com:8444 --ca-sha256 3b1f…
    ```
-
-   (With an `https://` `auth.public_url` the printed command is a
-   `curl … /install.sh | sh` one-liner that downloads the agent instead.)
 4. Place services on nodes and deploy to all of them at once:
 
    ```bash

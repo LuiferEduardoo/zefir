@@ -263,8 +263,12 @@ is an administrator.
 - **Login throttling**: after 5 consecutive failures for a username or a client
   address, attempts are refused with `429` and `Retry-After` (1 s, doubling per
   failure, at most 15 minutes) without checking the password. The counters live
-  in memory (a restart clears them) and use the TCP peer address: behind a
-  reverse proxy every client shares the proxy's address.
+  in memory (a restart clears them). The client address is the TCP peer on
+  `listen`, and the `X-Forwarded-For` set by Zefir's Caddy on the
+  [proxy listener](#transport); behind another reverse proxy every client
+  shares the proxy's address. Anyone who knows a username can keep it locked
+  (up to 15 minutes at a time): on a dashboard published on a domain, choose
+  an administrator name that is not obvious (not `admin`).
 
 ## Audit log
 
@@ -307,11 +311,50 @@ holding one can post as Zefir.
 - The external heartbeat URL (`heartbeat.url`) usually embeds a token: it is never
   logged, and an invalid URL is rejected without echoing it.
 
+## Dashboard on a domain
+
+The one-line install and `zefir install --domain` publish the dashboard and the
+API on `https://<domain>/` ([dashboard](dashboard.md#access-on-a-domain)):
+
+- **Reachability.** Caddy serves the domain on 80 (redirect only) and 443, with
+  a Let's Encrypt certificate and `Strict-Transport-Security: max-age=31536000`
+  (browsers then refuse plain HTTP for a year). Caddy reaches the Control Plane
+  through the proxy socket only; app containers on `zefir-edge` cannot, and
+  the loopback listener stays loopback.
+- **Public paths** (no session or token): `GET /healthz`, `GET /install.sh`
+  (holds no secret), `POST /api/v1/hooks/deploy/{project}/{service}` (HMAC and
+  replay protection), `GET /api/v1/auth/status`, `POST /api/v1/auth/setup`,
+  `POST /api/v1/auth/login` and the dashboard's static files. Everything else
+  needs a session (with CSRF and `Origin` checks against `auth.public_url`) or
+  a bearer token.
+- **First access.** From the first start until the first administrator is
+  created, the setup page is public but useless without the 256-bit setup
+  token (`0600` file, never logged). The installer prints the token on the
+  operator's terminal; run by cloud-init, it also lands in cloud-init's output
+  log (`/var/log/cloud-init-output.log`, readable by root and `adm`). Create
+  the administrator right after installing; a restart of `zefir-control`
+  replaces the token.
+- **Brute force.** Logins are throttled per username and per client address
+  ([users and sessions](#users-and-sessions)); there is no global API rate
+  limit.
+- **Port 8444.** With a domain the gRPC listener for agents is opened on all
+  interfaces (mutual TLS, enrollment throttled): restrict it to the nodes with
+  a firewall. Ports Docker publishes, 80/443 included, bypass `ufw`'s default
+  rules; the installer configures no firewall.
+
 ## Node installer
 
 `deploy/install.sh` ([multi-server](multi-server.md#install-script)) runs as
 root on a new node, so:
 
+- The one-line install pipes it from GitHub's release page
+  (`releases/latest/download/install.sh`) into `sudo sh`: its trust is GitHub
+  and TLS. The script runs from a function called on its last line, so a
+  download cut short runs nothing. When Docker is missing it runs Docker's
+  convenience script (`https://get.docker.com`, unpinned) as root, or Docker's
+  `dnf` repository on the RHEL family; install Docker yourself and pass
+  `--no-install-docker` to avoid it. Without a domain and with a terminal, it
+  reads the answers from `/dev/tty`.
 - It is served by the Control Plane at `GET /install.sh` without
   authentication and contains no secret. The install command fetches it from
   `auth.public_url` only when that is an `https://` URL; its trust is that
@@ -466,6 +509,8 @@ the policy in `zefir_domain::BindPolicy`:
 - Nodes registered with the manual PKI are not renewed automatically.
 - Revocation keeps the node's row: its name cannot be reused by a new node.
 - The internal CA certificate (10 years) has no rotation procedure yet.
-- Release binaries are not signed: `install.sh` checks them against
-  `SHA256SUMS` from the same release, which catches corruption and a mirror
-  serving other files but not a compromised release.
+- `install.sh` checks the binaries only against `SHA256SUMS` from the same
+  release, which catches corruption and a mirror serving other files but not
+  a compromised release; the build provenance attestations of every asset
+  are verified by hand (`gh attestation verify`, see
+  [installation](installation.md#release-assets)).

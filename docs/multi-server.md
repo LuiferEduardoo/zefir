@@ -48,7 +48,13 @@ health and shedding have their own routes ([per-node routes](#per-node-routes)).
 
 ### 1. Enable the gRPC listener
 
-In `/etc/zefir/zefir.toml` (see [configuration](configuration.md#grpc)):
+An all-in-one installed with a domain (the one-line install, or `zefir install
+--domain zefir.example.com`) already has it, with that domain as its server
+name, and `auth.public_url = "https://zefir.example.com"`: the install command
+of every token then downloads `install.sh` from the dashboard's domain
+(`curl -fsSL https://zefir.example.com/install.sh | … --cp
+https://zefir.example.com:8444 …`). Otherwise, in `/etc/zefir/zefir.toml` (see
+[configuration](configuration.md#grpc)):
 
 ```toml
 [grpc]
@@ -97,7 +103,7 @@ install: curl -fsSL https://zefir.example.com/install.sh | ZEFIR_ENROLL_TOKEN=zf
 
 The install command runs the [install script](#install-script) served by the
 Control Plane at `GET /install.sh`, from `auth.public_url` (an `https://` URL,
-see [configuration](configuration.md#dashboard-sign-in)). Without an
+see [configuration](configuration.md#dashboard-sessions)). Without an
 `https://` `auth.public_url` it is the bare `zefir-agent enroll --cp … --token
 … --ca-sha256 …`, for a node where the agent is already installed; without
 `grpc.server_names` there is no command (`null`), and the CLI and the

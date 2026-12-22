@@ -197,7 +197,7 @@ Done units are marked ✅.
 
 **P4 — Validation and docs**
 10. ✅ `ci`: a job that runs `install.sh` inside `debian:12` and `ubuntu:24.04` containers against a `file://` release built in the job, with `DESTDIR` and `--dry-run` (distro detection, Docker-install decision, downloads, checksum failure). A full systemd + Docker-in-Docker run is not attempted in CI.
-11. `docs`: README quick start becomes the one-liner; `installation.md` (one-liner, unattended, environment and `sudo`, DNS and firewall prerequisites, first access, troubleshooting certificates, uninstall section updated for the socket directory and the setup-token file), `security.md` (public paths, proxy listener, setup token, HSTS, threats), `dashboard.md` (access on the domain), `configuration.md` (`[proxy]`, `[dashboard]`), `networking.md` (the dashboard route), `multi-server.md` (enroll commands now use the domain); plan 0002 follow-ups #120 and #151 marked resolved by this plan.
+11. ✅ `docs`: README quick start becomes the one-liner; `installation.md` (one-liner, unattended, environment and `sudo`, DNS and firewall prerequisites, first access, troubleshooting certificates, uninstall section updated for the socket directory and the setup-token file), `security.md` (public paths, proxy listener, setup token, HSTS, threats), `dashboard.md` (access on the domain), `configuration.md` (`[proxy]`, `[dashboard]`), `networking.md` (the dashboard route), `multi-server.md` (enroll commands now use the domain); plan 0002 follow-ups #120 and #151 marked resolved by this plan.
 12. Manual VM checklist (below) run before the first public release; results recorded here as deviations if anything differs.
 
 ## Verification

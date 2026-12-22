@@ -142,7 +142,10 @@ appended with `POST …/routes`):
   proxy socket (`unix//run/zefir/control/http.sock`, inside the Caddy
   container). The Control Plane re-asserts it every 15 seconds and bootstraps
   the server first when it is missing, so it survives a Caddy restart. No
-  service may use that host.
+  service may use that host. `zefir install --domain` (and the one-line
+  install) enables it ([installation](installation.md#from-a-release-installsh)):
+  the dashboard is then on `https://<domain>/`, with a Let's Encrypt
+  certificate issued by Caddy's automatic HTTPS.
 - `zefir-nginx-fallback`: during a [migration](migration.md) from Docker +
   nginx, the hosts nginx still serves.
 
