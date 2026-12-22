@@ -43,6 +43,13 @@ impl CliError {
                 "the token lacks the required scope (read < deploy < admin): create one with \
                      the right scope in the dashboard or with `zefir-control token create --scope`",
             ),
+            Self::Api(ApiError::Status {
+                status: 400,
+                message,
+                ..
+            }) if message.contains("specify a node") => {
+                Some("pass --node <name> (see `zefir nodes list`)")
+            }
             Self::Config(ConfigError::NoUrl { .. }) => {
                 Some("run `zefir login --url https://zefir.example.com`")
             }

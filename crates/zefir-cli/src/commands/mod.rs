@@ -9,6 +9,7 @@ mod auth;
 mod deploy;
 mod logs;
 mod monitor;
+mod nodes;
 mod secrets;
 mod services;
 mod shedding;
@@ -96,18 +97,16 @@ pub async fn dispatch(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> Res
             services::run(&mut Ctx::connect(&global, out, err)?, command).await
         }
         Command::Start(args) => {
-            services::action(&mut Ctx::connect(&global, out, err)?, &args.target, "start").await
+            let ctx = &mut Ctx::connect(&global, out, err)?;
+            services::action(ctx, &args.target, args.node.as_deref(), "start").await
         }
         Command::Stop(args) => {
-            services::action(&mut Ctx::connect(&global, out, err)?, &args.target, "stop").await
+            let ctx = &mut Ctx::connect(&global, out, err)?;
+            services::action(ctx, &args.target, args.node.as_deref(), "stop").await
         }
         Command::Restart(args) => {
-            services::action(
-                &mut Ctx::connect(&global, out, err)?,
-                &args.target,
-                "restart",
-            )
-            .await
+            let ctx = &mut Ctx::connect(&global, out, err)?;
+            services::action(ctx, &args.target, args.node.as_deref(), "restart").await
         }
         Command::Deploy(args) => deploy::deploy(&mut Ctx::connect(&global, out, err)?, &args).await,
         Command::Rollback(args) => {
@@ -115,6 +114,9 @@ pub async fn dispatch(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> Res
         }
         Command::Deployments(command) => {
             deploy::deployments(&mut Ctx::connect(&global, out, err)?, command).await
+        }
+        Command::Rollouts(command) => {
+            deploy::rollouts(&mut Ctx::connect(&global, out, err)?, command).await
         }
         Command::Releases(args) => {
             deploy::releases(&mut Ctx::connect(&global, out, err)?, &args.target).await
@@ -133,8 +135,7 @@ pub async fn dispatch(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> Res
         Command::Alerts(command) => {
             monitor::alerts(&mut Ctx::connect(&global, out, err)?, command).await
         }
-        Command::Shedding(command) => {
-            shedding::run(&mut Ctx::connect(&global, out, err)?, command).await
-        }
+        Command::Shedding(args) => shedding::run(&mut Ctx::connect(&global, out, err)?, args).await,
+        Command::Nodes(command) => nodes::run(&mut Ctx::connect(&global, out, err)?, command).await,
     }
 }

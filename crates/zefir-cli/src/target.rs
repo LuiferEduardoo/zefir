@@ -1,5 +1,5 @@
-//! Addresses of services (`<project>/<service>`) and secret scopes
-//! (`<project>[/<service>]`).
+//! Addresses of services (`<project>/<service>`), secret scopes
+//! (`<project>[/<service>]`) and rollout targets (`node=<name>`, `tag=<tag>`).
 
 use std::fmt;
 use std::str::FromStr;
@@ -95,6 +95,61 @@ impl FromStr for SecretScope {
     }
 }
 
+/// One `--target` of a deploy or rollback: it narrows the rollout to some of
+/// the nodes the service's placement selects (never widens it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RolloutTarget {
+    /// `node=<name>`: keep the node with this name (several `node=` keep any
+    /// of them).
+    Node(String),
+    /// `tag=<tag>`: keep the nodes carrying this tag (several `tag=` keep the
+    /// nodes carrying all of them).
+    Tag(String),
+}
+
+impl RolloutTarget {
+    /// The API's `targets` object (`{"nodes": [...], "tags": [...]}`) of a
+    /// list of targets, `None` for no target (every placed node).
+    #[must_use]
+    pub fn to_json(targets: &[Self]) -> Option<serde_json::Value> {
+        if targets.is_empty() {
+            return None;
+        }
+        let mut nodes = Vec::new();
+        let mut tags = Vec::new();
+        for target in targets {
+            match target {
+                Self::Node(name) => nodes.push(name.clone()),
+                Self::Tag(tag) => tags.push(tag.clone()),
+            }
+        }
+        Some(serde_json::json!({ "nodes": nodes, "tags": tags }))
+    }
+}
+
+impl fmt::Display for RolloutTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Node(name) => write!(f, "node={name}"),
+            Self::Tag(tag) => write!(f, "tag={tag}"),
+        }
+    }
+}
+
+impl FromStr for RolloutTarget {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.split_once('=') {
+            Some(("node", name)) if valid_part(name) => Ok(Self::Node(name.to_owned())),
+            Some(("tag", tag)) if valid_part(tag) => Ok(Self::Tag(tag.to_owned())),
+            _ => Err(format!(
+                "expected node=<name> or tag=<tag> (for example node=edge-1), got {s:?}"
+            )),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +187,23 @@ mod tests {
         );
         assert!("shop/".parse::<SecretScope>().is_err());
         assert!("".parse::<SecretScope>().is_err());
+    }
+
+    #[test]
+    fn parses_rollout_targets() {
+        let targets: Vec<RolloutTarget> = ["node=edge-1", "tag=eu", "node=edge-2"]
+            .iter()
+            .map(|s| s.parse().unwrap())
+            .collect();
+        assert_eq!(targets[0], RolloutTarget::Node("edge-1".into()));
+        assert_eq!(targets[1].to_string(), "tag=eu");
+        assert_eq!(
+            RolloutTarget::to_json(&targets),
+            Some(serde_json::json!({ "nodes": ["edge-1", "edge-2"], "tags": ["eu"] }))
+        );
+        assert_eq!(RolloutTarget::to_json(&[]), None);
+        for bad in ["edge-1", "node=", "zone=eu", "tag=a b", "=x"] {
+            assert!(bad.parse::<RolloutTarget>().is_err(), "{bad:?} accepted");
+        }
     }
 }

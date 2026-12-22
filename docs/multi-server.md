@@ -65,7 +65,13 @@ either.
 
 ### 2. Create an enrollment token
 
-From the dashboard's API (`admin` scope, see [API](api.md#nodes)):
+With the [CLI](cli.md#several-nodes) (`admin` scope):
+
+```bash
+zefir nodes token create --name edge-1 --tag prod --ttl 15m
+```
+
+or with the API (see [API](api.md#nodes)):
 
 ```bash
 curl -X POST https://zefir.example.com/api/v1/nodes/enroll-tokens \
@@ -89,8 +95,8 @@ minutes by default (`ttl_secs` / `--ttl-mins`, 1 minute to 24 hours) and
 enrolls one node. `name` and `tags` are optional: what the token sets wins,
 and the agent may only choose what the token leaves unset (`--name`,
 `--tags`). A name already taken by a node is refused. Unused tokens can be
-withdrawn (`DELETE /nodes/enroll-tokens/{id}`); expired ones are purged
-hourly.
+withdrawn (`zefir nodes token delete ID`, `DELETE /nodes/enroll-tokens/{id}`);
+expired ones are purged hourly.
 
 ### 3. Enroll the node
 
@@ -290,6 +296,19 @@ curl -X POST "https://zefir.example.com/api/v1/projects/shop/services/api/restar
 `GET` of a service lists `instances`: each node's view of it (`running` with
 its health, `unmonitored`, `shed`, `offline` or `unknown`). See the
 [API](api.md#services).
+
+From a terminal, the [CLI](cli.md#several-nodes) does the same with `--node`
+and follows a rollout on every node:
+
+```bash
+zefir nodes list                                  # the fleet
+zefir nodes tags set edge-2 eu arm64              # services placed by tag follow
+zefir logs -f shop/api                            # merged, each line prefixed [node]
+zefir restart shop/api --node edge-2
+zefir shedding status --node edge-2
+zefir deploy shop/api -i ghcr.io/acme/api:1.6.0 --target tag=eu --follow
+zefir nodes revoke edge-3
+```
 
 ## Manual PKI
 

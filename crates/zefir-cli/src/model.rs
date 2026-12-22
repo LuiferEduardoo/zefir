@@ -90,10 +90,28 @@ pub struct Service {
     /// Hostnames.
     #[serde(default)]
     pub domains: Vec<String>,
+    /// The nodes it runs on (`node:<name>` or `tags:<a>,<b>`); `None` for the
+    /// default node.
+    #[serde(default)]
+    pub placement: Option<String>,
+    /// Each placed node's view of it (one-service responses only).
+    #[serde(default)]
+    pub instances: Vec<Instance>,
     /// Creation time (ms).
     pub created_at: i64,
     /// Last update (ms).
     pub updated_at: i64,
+}
+
+/// One node's view of a service (`instances` of a service).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Instance {
+    /// Node name.
+    pub node: String,
+    /// `running`, `unmonitored`, `shed`, `offline` or `unknown`.
+    pub state: String,
+    /// The node's health state, for `running`.
+    pub health: Option<String>,
 }
 
 /// A masked secret (the value is never returned).
@@ -110,10 +128,70 @@ pub struct Secret {
 /// The `202` answer to a deploy or rollback.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Accepted {
-    /// The new deployment.
+    /// The deployment on the first node.
     pub deployment_id: String,
     /// Its initial status.
     pub status: String,
+    /// The whole rollout (absent from servers older than multi-server).
+    pub rollout: Option<AcceptedRollout>,
+}
+
+/// The rollout of a `202` answer.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AcceptedRollout {
+    /// Rollout id.
+    pub id: String,
+    /// Aggregate status (`running`, `succeeded`, `partial`, `failed`).
+    pub status: String,
+    /// One deployment per node, by node name.
+    #[serde(default)]
+    pub deployments: Vec<AcceptedDeployment>,
+}
+
+/// One node's deployment in a `202` answer.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AcceptedDeployment {
+    /// Deployment id.
+    pub deployment_id: String,
+    /// Node name.
+    pub node: Option<String>,
+    /// Initial status.
+    pub status: String,
+    /// Why it failed at once (`node offline`).
+    pub error: Option<String>,
+}
+
+/// A rollout (`GET /rollouts/{id}`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Rollout {
+    /// Rollout id.
+    pub id: String,
+    /// `running`, `succeeded`, `partial` or `failed`.
+    pub status: String,
+    /// The service.
+    pub service: ServiceRef,
+    /// The release rolled out.
+    pub release_id: String,
+    /// Its image.
+    pub image: String,
+    /// `manual`, `webhook` or `rollback`.
+    pub trigger: String,
+    /// Start time (ms).
+    pub started_at: i64,
+    /// End time (ms), once every deployment finished.
+    pub finished_at: Option<i64>,
+    /// One deployment per node, by node name.
+    #[serde(default)]
+    pub deployments: Vec<Deployment>,
+}
+
+impl Rollout {
+    /// Whether every deployment finished (`running` is the only active
+    /// status).
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.status != "running"
+    }
 }
 
 /// A deployment.
@@ -137,6 +215,9 @@ pub struct Deployment {
     pub image: Option<String>,
     /// The service (cross-service listings only).
     pub service: Option<ServiceRef>,
+    /// The node's name (inside a rollout only).
+    #[serde(default)]
+    pub node: Option<String>,
 }
 
 impl Deployment {
@@ -333,6 +414,10 @@ pub struct Principal {
 /// The `data` of a `log` event.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LogLine {
+    /// The node it comes from (absent from servers older than
+    /// multi-server).
+    #[serde(default)]
+    pub node: Option<String>,
     /// `stdout` or `stderr`.
     pub stream: String,
     /// The line.
@@ -348,4 +433,86 @@ pub struct LogEnd {
     pub reason: String,
     /// The error, for `error`.
     pub error: Option<String>,
+}
+
+/// A node's heartbeat as the monitoring hub sees it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Heartbeat {
+    /// `online` or `lost`.
+    pub status: String,
+    /// Last heartbeat (ms).
+    pub last_seen: i64,
+}
+
+/// A node (`GET /nodes` items; `DELETE /nodes/{node}` and
+/// `PUT /nodes/{node}/tags` answer the same without `connected` and
+/// `heartbeat`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Node {
+    /// Node id.
+    pub id: String,
+    /// Node name.
+    pub name: String,
+    /// Its tags.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// `pending`, `online`, `offline` or `revoked`.
+    pub status: String,
+    /// Whether it is the Control Plane's own node.
+    #[serde(default)]
+    pub local: bool,
+    /// Agent version, once connected.
+    pub agent_version: Option<String>,
+    /// Last session activity (ms).
+    pub last_seen_at: Option<i64>,
+    /// SHA-256 of its current certificate.
+    pub cert_fingerprint: Option<String>,
+    /// Expiry of its current certificate (ms).
+    pub cert_not_after: Option<i64>,
+    /// Enrollment time (ms).
+    pub created_at: i64,
+    /// Whether the Control Plane reaches it now.
+    #[serde(default)]
+    pub connected: Option<bool>,
+    /// The monitoring hub's view.
+    #[serde(default)]
+    pub heartbeat: Option<Heartbeat>,
+    /// Services placed on it (`GET /nodes/{node}` only).
+    #[serde(default)]
+    pub services: Vec<ServiceRef>,
+}
+
+/// An enrollment token (never its value, except in [`CreatedEnrollToken`]).
+#[derive(Debug, Clone, Deserialize)]
+pub struct EnrollToken {
+    /// Token id.
+    pub id: String,
+    /// Name the enrolled node gets.
+    pub node_name: Option<String>,
+    /// Tags the enrolled node gets.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Creation time (ms).
+    pub created_at: i64,
+    /// Expiry (ms).
+    pub expires_at: i64,
+    /// When it enrolled a node (ms).
+    pub used_at: Option<i64>,
+}
+
+/// The `201` answer to an enrollment token creation.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreatedEnrollToken {
+    /// The token itself.
+    #[serde(flatten)]
+    pub token: EnrollToken,
+    /// The secret value (`zfe_…`), shown only here.
+    #[serde(rename = "token")]
+    pub value: String,
+    /// SHA-256 of the internal CA, pinned by the agent.
+    pub ca_sha256: String,
+    /// The Control Plane's gRPC URL, when configured.
+    pub grpc_url: Option<String>,
+    /// The `zefir-agent enroll` command line (`None` without a gRPC URL).
+    pub install_command: Option<String>,
 }

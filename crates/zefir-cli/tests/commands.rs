@@ -797,3 +797,586 @@ async fn config_use_and_remove_profiles() {
         "{text}"
     );
 }
+
+// --- Multi-server ---------------------------------------------------------------
+
+fn node(name: &str, status: &str, tags: &[&str]) -> Value {
+    json!({
+        "id": format!("n-{name}"), "name": name, "tags": tags, "status": status,
+        "local": name == "local", "agent_version": "0.1.0",
+        "last_seen_at": 1_767_225_600_000_i64,
+        "cert_fingerprint": "9c0e5f00aa11bb22cc33dd44", "cert_not_after": 1_769_817_600_000_i64,
+        "created_at": 1_767_225_000_000_i64,
+        "connected": status == "online",
+        "heartbeat": { "status": "online", "last_seen": 1_767_225_600_000_i64 }
+    })
+}
+
+#[tokio::test]
+async fn nodes_list_show_tags_and_revoke() {
+    let mut detail = node("edge-1", "online", &["eu", "prod"]);
+    detail["services"] = json!([{ "id": "s1", "project": "shop", "name": "api" }]);
+    let mut revoked = node("edge-1", "revoked", &["eu"]);
+    revoked.as_object_mut().unwrap().remove("connected");
+    revoked.as_object_mut().unwrap().remove("heartbeat");
+    let mut tagged = revoked.clone();
+    tagged["status"] = json!("online");
+    tagged["tags"] = json!(["arm64", "eu"]);
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/nodes",
+        vec![Reply::json(
+            200,
+            &json!([
+                node("edge-1", "online", &["eu"]),
+                node("edge-2", "offline", &[])
+            ]),
+        )],
+    )
+    .on("GET", "/nodes/edge-1", vec![Reply::json(200, &detail)])
+    .on("PUT", "/nodes/edge-1/tags", vec![Reply::json(200, &tagged)])
+    .on("DELETE", "/nodes/edge-1", vec![Reply::json(200, &revoked)]);
+    let url = mock.start().await;
+
+    let out = run(&url, &["nodes", "list"]).await;
+    let text = out.ok();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[0].starts_with("NAME") && lines[0].contains("CONNECTED"),
+        "{text}"
+    );
+    assert!(
+        lines[1].starts_with("edge-1") && lines[1].contains("yes"),
+        "{text}"
+    );
+    assert!(
+        lines[1].contains("eu") && lines[1].contains("0.1.0"),
+        "{text}"
+    );
+    assert!(
+        lines[2].starts_with("edge-2") && lines[2].contains("offline"),
+        "{text}"
+    );
+
+    let out = run(&url, &["nodes", "show", "edge-1"]).await;
+    let text = out.ok();
+    assert!(text.contains("eu, prod"), "{text}");
+    assert!(
+        text.contains("Services:") && text.contains("shop/api"),
+        "{text}"
+    );
+
+    let out = run(&url, &["nodes", "tags", "set", "edge-1", "arm64", "eu"]).await;
+    assert_eq!(out.ok(), "Tags of node edge-1 set to: arm64, eu.\n");
+    run(&url, &["nodes", "tags", "set", "edge-1", "--clear"])
+        .await
+        .ok();
+    let puts = mock.requests_to("PUT", "/nodes/edge-1/tags");
+    assert_eq!(puts[0].json(), json!({ "tags": ["arm64", "eu"] }));
+    assert_eq!(puts[1].json(), json!({ "tags": [] }));
+
+    let out = run(&url, &["nodes", "revoke", "edge-1"]).await;
+    assert!(out.ok().starts_with("Revoked node edge-1"), "{}", out.out);
+    assert_eq!(mock.requests_to("DELETE", "/nodes/edge-1").len(), 1);
+}
+
+#[tokio::test]
+async fn nodes_token_create_list_and_delete() {
+    let token = json!({
+        "id": "t1", "node_name": "edge-3", "tags": ["eu"], "created_by": null,
+        "created_at": 1_767_225_600_000_i64, "expires_at": 1_767_226_500_000_i64,
+        "used_at": null, "node_id": null
+    });
+    let mut created = token.clone();
+    created["token"] = json!("zfe_secret");
+    created["ca_sha256"] = json!("3b1f");
+    created["grpc_url"] = json!("https://cp.example.com:8444");
+    created["install_command"] = json!(
+        "zefir-agent enroll --cp https://cp.example.com:8444 --token zfe_secret --ca-sha256 3b1f"
+    );
+    let mut no_url = created.clone();
+    no_url["grpc_url"] = Value::Null;
+    no_url["install_command"] = Value::Null;
+    let mock = Mock::new();
+    mock.on(
+        "POST",
+        "/nodes/enroll-tokens",
+        vec![Reply::json(201, &created), Reply::json(201, &no_url)],
+    )
+    .on(
+        "GET",
+        "/nodes/enroll-tokens",
+        vec![Reply::json(200, &json!([token]))],
+    )
+    .on(
+        "DELETE",
+        "/nodes/enroll-tokens/t1",
+        vec![Reply::no_content()],
+    );
+    let url = mock.start().await;
+
+    let out = run(
+        &url,
+        &[
+            "nodes", "token", "create", "--name", "edge-3", "--tag", "eu", "--ttl", "15m",
+        ],
+    )
+    .await;
+    let text = out.ok();
+    assert!(text.contains("zfe_secret"), "{text}");
+    assert!(
+        text.contains("zefir-agent enroll --cp https://cp.example.com:8444"),
+        "{text}"
+    );
+    let posted = mock.requests_to("POST", "/nodes/enroll-tokens");
+    assert_eq!(
+        posted[0].json(),
+        json!({ "name": "edge-3", "tags": ["eu"], "ttl_secs": 900 })
+    );
+
+    // Without a gRPC URL the command is printed with a placeholder.
+    let out = run(&url, &["nodes", "token", "create"]).await;
+    let text = out.ok();
+    assert!(text.contains("https://<control-plane>:8444"), "{text}");
+    assert_eq!(
+        mock.requests_to("POST", "/nodes/enroll-tokens")[1].json(),
+        json!({ "tags": [] })
+    );
+
+    let out = run(&url, &["nodes", "token", "list"]).await;
+    let text = out.ok();
+    assert!(text.contains("t1") && text.contains("edge-3"), "{text}");
+    assert!(!text.contains("zfe_"), "{text}");
+
+    let out = run(&url, &["nodes", "token", "rm", "t1"]).await;
+    assert_eq!(out.ok(), "Deleted enrollment token t1.\n");
+}
+
+#[tokio::test]
+async fn node_options_reach_the_node_routes() {
+    let status = json!({
+        "enabled": true, "paused": false, "phase": "normal", "since": 0,
+        "last_transition_at": 0, "last_action": null, "shed": [], "pinned": [],
+        "restored": [], "policy_source": "config"
+    });
+    let series = json!({ "subject": "host", "resolution": "raw", "points": [] });
+    let mock = Mock::new();
+    mock.on(
+        "POST",
+        "/projects/shop/services/api/restart",
+        vec![Reply::no_content()],
+    )
+    .on(
+        "GET",
+        "/projects/shop/services/api/health",
+        vec![Reply::json(200, &health("s1", "shop", "api", "healthy"))],
+    )
+    .on(
+        "GET",
+        "/nodes/edge-1/health",
+        vec![Reply::json(
+            200,
+            &json!([health("s1", "shop", "api", "healthy")]),
+        )],
+    )
+    .on(
+        "GET",
+        "/nodes/edge-1/metrics",
+        vec![Reply::json(200, &series)],
+    )
+    .on(
+        "GET",
+        "/projects/shop/services/api/metrics",
+        vec![Reply::json(200, &series)],
+    )
+    .on(
+        "GET",
+        "/nodes/edge-1/shedding/status",
+        vec![Reply::json(200, &status)],
+    )
+    .on(
+        "POST",
+        "/nodes/edge-1/shedding/pause",
+        vec![Reply::json(200, &status)],
+    );
+    let url = mock.start().await;
+
+    let out = run(&url, &["restart", "shop/api", "--node", "edge-1"]).await;
+    assert_eq!(out.ok(), "Restarted shop/api on edge-1.\n");
+    assert_eq!(
+        mock.requests_to("POST", "/projects/shop/services/api/restart")[0].query,
+        "node=edge-1"
+    );
+
+    let out = run(&url, &["health", "shop/api", "--node", "edge-1"]).await;
+    assert!(out.ok().contains("Node:"), "{}", out.out);
+    assert_eq!(
+        mock.requests_to("GET", "/projects/shop/services/api/health")[0].query,
+        "node=edge-1"
+    );
+    let out = run(&url, &["health", "--node", "edge-1"]).await;
+    assert!(out.ok().contains("shop/api"), "{}", out.out);
+
+    let out = run(&url, &["metrics", "--node", "edge-1"]).await;
+    assert!(out.ok().contains("host edge-1"), "{}", out.out);
+    let out = run(&url, &["metrics", "shop/api", "--node", "edge-1"]).await;
+    assert!(out.ok().contains("shop/api on edge-1"), "{}", out.out);
+    assert_eq!(
+        mock.requests_to("GET", "/projects/shop/services/api/metrics")[0].query,
+        "node=edge-1"
+    );
+
+    let out = run(&url, &["shedding", "status", "--node", "edge-1"]).await;
+    assert!(out.ok().contains("edge-1"), "{}", out.out);
+    let out = run(&url, &["shedding", "--node", "edge-1", "pause"]).await;
+    assert!(out.ok().starts_with("Shedding paused"), "{}", out.out);
+    assert_eq!(
+        mock.requests_to("POST", "/nodes/edge-1/shedding/pause")
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn specify_a_node_errors_are_shown_as_is_with_a_hint() {
+    let message = "service `api` runs on 2 nodes (edge-1, edge-2): specify a node";
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/projects/shop/services/api/health",
+        vec![Reply::error(400, message)],
+    );
+    let url = mock.start().await;
+
+    let out = run(&url, &["health", "shop/api"]).await;
+    assert_eq!(out.failure(), format!("400 Bad Request: {message}"));
+    let hint = out.result.as_ref().unwrap_err().hint().unwrap();
+    assert!(hint.contains("--node"), "{hint}");
+}
+
+#[tokio::test]
+async fn ps_and_services_show_on_a_fleet() {
+    let mut api = service("s1", "api", "nginx:1");
+    api["placement"] = json!("tags:prod");
+    api["instances"] = json!([
+        { "node": "edge-1", "state": "running", "health": "healthy" },
+        { "node": "edge-2", "state": "offline", "health": null }
+    ]);
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/projects/shop/services",
+        vec![Reply::json(200, &json!([service("s1", "api", "nginx:1")]))],
+    )
+    .on(
+        "GET",
+        "/health",
+        vec![Reply::error(
+            400,
+            "2 nodes are attached and none runs the Control Plane: specify a node",
+        )],
+    )
+    .on(
+        "GET",
+        "/projects/shop/services/api",
+        vec![Reply::json(200, &api)],
+    );
+    let url = mock.start().await;
+
+    // No default node: no health column, but the listing works.
+    let out = run(&url, &["ps", "shop"]).await;
+    assert!(out.ok().contains("shop/api"), "{}", out.out);
+
+    let out = run(&url, &["services", "show", "shop/api"]).await;
+    let text = out.ok();
+    assert!(text.contains("tags:prod"), "{text}");
+    assert!(text.contains("per node, below"), "{text}");
+    let edge2 = text.lines().find(|l| l.starts_with("edge-2")).unwrap();
+    assert!(edge2.contains("offline"), "{text}");
+    // One health per node: the service health route is not asked.
+    assert!(
+        mock.requests_to("GET", "/projects/shop/services/api/health")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn deploy_and_rollback_send_targets() {
+    let accepted =
+        json!({ "deployment_id": "d1", "status": "queued", "url": "/api/v1/deployments/d1" });
+    let mock = Mock::new();
+    mock.on(
+        "POST",
+        "/projects/shop/services/api/deployments",
+        vec![Reply::json(202, &accepted)],
+    )
+    .on(
+        "POST",
+        "/projects/shop/services/api/rollback",
+        vec![Reply::json(202, &accepted)],
+    );
+    let url = mock.start().await;
+
+    run(
+        &url,
+        &[
+            "deploy",
+            "shop/api",
+            "-i",
+            "nginx:2",
+            "--target",
+            "node=edge-1",
+            "--target",
+            "node=edge-2",
+            "--target",
+            "tag=eu",
+        ],
+    )
+    .await
+    .ok();
+    assert_eq!(
+        mock.requests_to("POST", "/projects/shop/services/api/deployments")[0].json(),
+        json!({ "image": "nginx:2",
+                "targets": { "nodes": ["edge-1", "edge-2"], "tags": ["eu"] } })
+    );
+    run(&url, &["rollback", "shop/api", "--target", "tag=eu"])
+        .await
+        .ok();
+    assert_eq!(
+        mock.requests_to("POST", "/projects/shop/services/api/rollback")[0].json(),
+        json!({ "targets": { "nodes": [], "tags": ["eu"] } })
+    );
+}
+
+fn rollout_deployment(id: &str, node: &str, status: &str, error: Option<&str>) -> Value {
+    let finished = matches!(status, "succeeded" | "failed");
+    let mut d = deployment(id, status, finished, error);
+    d["node"] = json!(node);
+    d
+}
+
+fn rollout(status: &str, deployments: &[Value]) -> Value {
+    json!({
+        "id": "r1", "status": status,
+        "service": { "id": "s1", "project": "shop", "name": "api" },
+        "release_id": "r1", "image": "nginx@sha256:abc", "trigger": "manual",
+        "started_at": 1_767_225_600_000_i64,
+        "finished_at": if status == "running" { Value::Null } else { json!(1_767_225_620_000_i64) },
+        "deployments": deployments
+    })
+}
+
+fn mock_rollout(mock: &Mock, states: &[Value]) {
+    mock.on(
+        "POST",
+        "/projects/shop/services/api/deployments",
+        vec![Reply::json(
+            202,
+            &json!({
+                "deployment_id": "d1", "status": "queued", "url": "/api/v1/deployments/d1",
+                "rollout": { "id": "r1", "status": "running", "url": "/api/v1/rollouts/r1",
+                  "deployments": [
+                    { "deployment_id": "d1", "node": "edge-1", "status": "queued", "error": null,
+                      "url": "/api/v1/deployments/d1" },
+                    { "deployment_id": "d2", "node": "edge-2", "status": "queued", "error": null,
+                      "url": "/api/v1/deployments/d2" }
+                  ] }
+            }),
+        )],
+    )
+    .on(
+        "GET",
+        "/rollouts/r1",
+        states.iter().map(|s| Reply::json(200, s)).collect(),
+    )
+    .on(
+        "GET",
+        "/deployments/d1/events",
+        vec![
+            Reply::json(200, &json!([event("pulling", "pulling nginx:2")])),
+            Reply::json(
+                200,
+                &json!([
+                    event("pulling", "pulling nginx:2"),
+                    event("succeeded", "live")
+                ]),
+            ),
+        ],
+    )
+    .on(
+        "GET",
+        "/deployments/d2/events",
+        vec![
+            Reply::json(200, &json!([event("queued", "queued on node edge-2")])),
+            Reply::json(
+                200,
+                &json!([
+                    event("queued", "queued on node edge-2"),
+                    event("failed", "probe failed")
+                ]),
+            ),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn deploy_follow_follows_every_node_until_the_rollout_finishes() {
+    let mock = Mock::new();
+    mock_rollout(
+        &mock,
+        &[
+            rollout(
+                "running",
+                &[
+                    rollout_deployment("d1", "edge-1", "pulling", None),
+                    rollout_deployment("d2", "edge-2", "queued", None),
+                ],
+            ),
+            rollout(
+                "running",
+                &[
+                    rollout_deployment("d1", "edge-1", "succeeded", None),
+                    rollout_deployment("d2", "edge-2", "probing", None),
+                ],
+            ),
+            rollout(
+                "partial",
+                &[
+                    rollout_deployment("d1", "edge-1", "succeeded", None),
+                    rollout_deployment("d2", "edge-2", "failed", Some("probe failed")),
+                ],
+            ),
+        ],
+    );
+    let url = mock.start().await;
+
+    let out = run(
+        &url,
+        &[
+            "deploy",
+            "shop/api",
+            "-i",
+            "nginx:2",
+            "-f",
+            "--poll-interval",
+            "1ms",
+        ],
+    )
+    .await;
+    let message = out.failure();
+    assert!(
+        message.contains("rollout r1 partial")
+            && message.contains("1 of 2 deployments failed")
+            && message.contains("edge-2: probe failed"),
+        "{message}"
+    );
+    let text = &out.out;
+    assert!(
+        text.contains("Rollout r1 of shop/api (nginx:2) on 2 nodes"),
+        "{text}"
+    );
+    // Each node's events, once each, tagged with the node.
+    assert_eq!(text.matches("pulling nginx:2").count(), 1, "{text}");
+    let pulled = text
+        .lines()
+        .find(|l| l.contains("pulling nginx:2"))
+        .unwrap();
+    assert!(pulled.contains("edge-1"), "{text}");
+    assert!(
+        text.contains("Deployment d1 on edge-1 succeeded in 12s."),
+        "{text}"
+    );
+    assert!(text.contains("Deployment d2 on edge-2 failed"), "{text}");
+    // d1's events are not read again once it finished.
+    assert_eq!(mock.requests_to("GET", "/deployments/d1/events").len(), 2);
+    assert_eq!(mock.requests_to("GET", "/rollouts/r1").len(), 3);
+}
+
+#[tokio::test]
+async fn deploy_follow_succeeds_when_every_node_succeeds() {
+    let mock = Mock::new();
+    mock_rollout(
+        &mock,
+        &[rollout(
+            "succeeded",
+            &[
+                rollout_deployment("d1", "edge-1", "succeeded", None),
+                rollout_deployment("d2", "edge-2", "succeeded", None),
+            ],
+        )],
+    );
+    let url = mock.start().await;
+
+    let out = run(&url, &["deploy", "shop/api", "-i", "nginx:2", "--follow"]).await;
+    assert!(
+        out.ok().contains("Rollout r1 succeeded on 2 nodes in 20s."),
+        "{}",
+        out.out
+    );
+
+    // --json prints the final rollout only.
+    let out = run(
+        &url,
+        &["deploy", "shop/api", "-i", "nginx:2", "-f", "--json"],
+    )
+    .await;
+    let value: Value = serde_json::from_str(out.ok()).unwrap();
+    assert_eq!(value["status"], "succeeded");
+    assert_eq!(value["deployments"][1]["node"], "edge-2");
+
+    // Without --follow: the nodes and how to follow.
+    let out = run(&url, &["deploy", "shop/api", "-i", "nginx:2"]).await;
+    let text = out.ok();
+    assert!(
+        text.contains("edge-2") && text.contains("zefir rollouts show r1"),
+        "{text}"
+    );
+    let out = run(&url, &["rollouts", "show", "r1"]).await;
+    let text = out.ok();
+    let edge2 = text.lines().find(|l| l.starts_with("edge-2")).unwrap();
+    assert!(
+        edge2.contains("d2") && edge2.contains("succeeded"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn merged_logs_name_the_node_on_a_fleet() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/nodes",
+        vec![Reply::json(
+            200,
+            &json!([
+                node("edge-1", "online", &[]),
+                node("edge-2", "online", &[]),
+                node("old", "revoked", &[])
+            ]),
+        )],
+    )
+    .on(
+        "GET",
+        "/projects/shop/services/api/logs",
+        vec![Reply::sse(
+            "event: log\ndata: {\"node\":\"edge-1\",\"stream\":\"stdout\",\"line\":\"hello\",\"at\":0}\n\n\
+             event: log\ndata: {\"node\":\"edge-2\",\"stream\":\"stderr\",\"line\":\"[zefir] the node is offline: its lines are missing\",\"at\":null}\n\n\
+             event: end\ndata: {\"reason\":\"eof\"}\n\n",
+        )],
+    );
+    let url = mock.start().await;
+
+    let out = run(&url, &["logs", "shop/api"]).await;
+    assert_eq!(out.ok(), "[edge-1] hello\n");
+    assert_eq!(
+        out.err,
+        "[edge-2] [zefir] the node is offline: its lines are missing\n"
+    );
+
+    // One node: no prefix, and the node is passed on.
+    let out = run(&url, &["logs", "shop/api", "--node", "edge-1"]).await;
+    assert_eq!(out.ok(), "hello\n");
+    let requests = mock.requests_to("GET", "/projects/shop/services/api/logs");
+    assert_eq!(requests[1].query, "follow=false&node=edge-1");
+}

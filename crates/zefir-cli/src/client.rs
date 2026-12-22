@@ -177,7 +177,8 @@ impl Client {
         self.send(builder).await.map(|v| v.unwrap_or(Value::Null))
     }
 
-    /// `POST` with an optional JSON body; `None` for an empty (`204`) response.
+    /// `POST` with a query string and an optional JSON body; `None` for an
+    /// empty (`204`) response.
     ///
     /// # Errors
     ///
@@ -185,9 +186,10 @@ impl Client {
     pub async fn post(
         &self,
         segments: &[&str],
+        query: &[(&str, String)],
         body: Option<&Value>,
     ) -> Result<Option<Value>, ApiError> {
-        let mut builder = self.request(Method::POST, segments);
+        let mut builder = self.request(Method::POST, segments).query(query);
         if let Some(body) = body {
             builder = builder.json(body);
         }

@@ -24,6 +24,15 @@ pub(super) fn optional<T>(result: Result<T, ApiError>) -> Result<Option<T>, ApiE
     }
 }
 
+/// [`optional`], also turning `400` "specify a node" (a fleet of several
+/// remote nodes and no default node) into `None`.
+fn optional_on_fleet<T>(result: Result<T, ApiError>) -> Result<Option<T>, ApiError> {
+    match result {
+        Err(err) if err.status() == Some(400) => Ok(None),
+        other => optional(other),
+    }
+}
+
 /// A health state for tables: `healthy`, `unhealthy (crash loop)`…
 pub(super) fn health_label(health: &Health) -> String {
     if health.crash_looping {
@@ -100,13 +109,15 @@ pub async fn list(ctx: &mut Ctx<'_>, args: &PsArgs) -> Result<(), CliError> {
         return ctx.print_json(&Value::Array(raw));
     }
 
-    let health: HashMap<String, Health> = match optional(ctx.client.get(&["health"], &[]).await)? {
-        Some(raw) => decode::<Vec<Health>>(&raw)?
-            .into_iter()
-            .filter_map(|h| h.service.clone().map(|s| (s.id, h)))
-            .collect(),
-        None => HashMap::new(),
-    };
+    // The default node's health: none on a fleet without a default node.
+    let health: HashMap<String, Health> =
+        match optional_on_fleet(ctx.client.get(&["health"], &[]).await)? {
+            Some(raw) => decode::<Vec<Health>>(&raw)?
+                .into_iter()
+                .filter_map(|h| h.service.clone().map(|s| (s.id, h)))
+                .collect(),
+            None => HashMap::new(),
+        };
     if raw.is_empty() {
         writeln!(ctx.out, "No services.")?;
         return Ok(());
@@ -144,11 +155,16 @@ pub async fn show(ctx: &mut Ctx<'_>, target: &ServiceRef) -> Result<(), CliError
         return ctx.print_json(&raw);
     }
     let service: Service = decode(&raw)?;
-    let mut segments = target.segments();
-    segments.push("health");
-    let health = match optional(ctx.client.get(&segments, &[]).await)? {
-        Some(raw) => Some(decode::<Health>(&raw)?),
-        None => None,
+    // A service on several nodes has one health per node: see `instances`.
+    let health = if service.instances.len() > 1 {
+        None
+    } else {
+        let mut segments = target.segments();
+        segments.push("health");
+        match optional(ctx.client.get(&segments, &[]).await)? {
+            Some(raw) => Some(decode::<Health>(&raw)?),
+            None => None,
+        }
     };
     let now = now_ms();
     let probe = service.probe.as_ref().map_or_else(
@@ -178,6 +194,7 @@ pub async fn show(ctx: &mut Ctx<'_>, target: &ServiceRef) -> Result<(), CliError
             text
         }
         Some(_) => "not monitored".to_owned(),
+        None if service.instances.len() > 1 => "per node, below".to_owned(),
         None => "-".to_owned(),
     };
     write_fields(
@@ -196,6 +213,13 @@ pub async fn show(ctx: &mut Ctx<'_>, target: &ServiceRef) -> Result<(), CliError
                     .map_or_else(|| "internal".to_owned(), |p| p.to_string()),
             ),
             ("Domains", or_dash(&service.domains.join(", "))),
+            (
+                "Placement",
+                service
+                    .placement
+                    .clone()
+                    .unwrap_or_else(|| "default node".to_owned()),
+            ),
             ("Env", or_dash(&service.env.join(", "))),
             ("Secrets", or_dash(&service.secrets.join(", "))),
             ("Probe", probe),
@@ -211,14 +235,32 @@ pub async fn show(ctx: &mut Ctx<'_>, target: &ServiceRef) -> Result<(), CliError
             ("Updated", fmt_ago(service.updated_at, now)),
         ],
     )?;
+    if !service.instances.is_empty() {
+        writeln!(ctx.out)?;
+        let mut table = Table::new(&["NODE", "STATE", "HEALTH"]);
+        for i in &service.instances {
+            table.row(vec![
+                i.node.clone(),
+                i.state.clone(),
+                or_dash(i.health.as_deref().unwrap_or("")),
+            ]);
+        }
+        table.write(ctx.out)?;
+    }
     Ok(())
 }
 
-/// `zefir start|stop|restart <project>/<service>`.
-pub async fn action(ctx: &mut Ctx<'_>, target: &ServiceRef, verb: &str) -> Result<(), CliError> {
+/// `zefir start|stop|restart <project>/<service> [--node NAME]`.
+pub async fn action(
+    ctx: &mut Ctx<'_>,
+    target: &ServiceRef,
+    node: Option<&str>,
+    verb: &str,
+) -> Result<(), CliError> {
     let mut segments = target.segments();
     segments.push(verb);
-    let response = ctx.client.post(&segments, None).await?;
+    let query = node_query(node);
+    let response = ctx.client.post(&segments, &query, None).await?;
     if ctx.json {
         if let Some(raw) = response {
             ctx.print_json(&raw)?;
@@ -230,6 +272,14 @@ pub async fn action(ctx: &mut Ctx<'_>, target: &ServiceRef, verb: &str) -> Resul
         "stop" => "Stopped",
         _ => "Restarted",
     };
-    writeln!(ctx.out, "{done} {target}.")?;
+    match node {
+        Some(node) => writeln!(ctx.out, "{done} {target} on {node}.")?,
+        None => writeln!(ctx.out, "{done} {target}.")?,
+    }
     Ok(())
+}
+
+/// The `?node=` query of a command's `--node`.
+pub(super) fn node_query(node: Option<&str>) -> Vec<(&'static str, String)> {
+    node.map(|n| ("node", n.to_owned())).into_iter().collect()
 }

@@ -6,7 +6,7 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand};
 
 use crate::config::Overrides;
-use crate::target::{SecretScope, ServiceRef};
+use crate::target::{RolloutTarget, SecretScope, ServiceRef};
 use crate::time::parse_duration;
 
 /// `zefir`: manage services on a Zefir Control Plane from the command line.
@@ -16,8 +16,8 @@ use crate::time::parse_duration;
     version,
     about = "Command-line client of the Zefir Control Plane",
     long_about = "Command-line client of the Zefir Control Plane: list, deploy, roll back, \
-                  start/stop/restart services, stream logs, manage secrets and watch \
-                  health, metrics, alerts and Priority Shedding.\n\n\
+                  start/stop/restart services, stream logs, manage secrets and nodes, \
+                  and watch health, metrics, alerts and Priority Shedding.\n\n\
                   Start with `zefir login --url https://zefir.example.com`.",
     propagate_version = true
 )]
@@ -88,12 +88,12 @@ pub enum Command {
     /// List or inspect services.
     #[command(subcommand)]
     Services(ServicesCommand),
-    /// Start a service.
-    Start(TargetArgs),
+    /// Start a service (on every node it is placed on, or one).
+    Start(NodeTargetArgs),
     /// Stop a service (its domains answer 503).
-    Stop(TargetArgs),
+    Stop(NodeTargetArgs),
     /// Restart a service.
-    Restart(TargetArgs),
+    Restart(NodeTargetArgs),
     /// Deploy an image to a service (blue-green).
     Deploy(DeployArgs),
     /// Roll a service back to a previous release.
@@ -101,6 +101,9 @@ pub enum Command {
     /// List or inspect deployments.
     #[command(subcommand)]
     Deployments(DeploymentsCommand),
+    /// Inspect rollouts (a deploy or rollback across a service's nodes).
+    #[command(subcommand)]
+    Rollouts(RolloutsCommand),
     /// List a service's releases (rollback targets), newest first.
     Releases(TargetArgs),
     /// Print a service's container output.
@@ -116,8 +119,10 @@ pub enum Command {
     #[command(subcommand)]
     Alerts(AlertsCommand),
     /// Inspect and control Priority Shedding.
+    Shedding(SheddingArgs),
+    /// Manage the nodes of the fleet and their enrollment tokens.
     #[command(subcommand)]
-    Shedding(SheddingCommand),
+    Nodes(NodesCommand),
     /// Stream live events (health changes, alerts, shedding…).
     Events(EventsArgs),
 }
@@ -157,6 +162,17 @@ pub struct TargetArgs {
     pub target: ServiceRef,
 }
 
+/// A `<project>/<service>` argument and an optional node.
+#[derive(Debug, Clone, Args)]
+pub struct NodeTargetArgs {
+    /// The service, as `<project>/<service>`.
+    #[arg(value_name = "PROJECT/SERVICE")]
+    pub target: ServiceRef,
+    /// Only on this node [default: every node the service is placed on].
+    #[arg(long, value_name = "NAME")]
+    pub node: Option<String>,
+}
+
 /// `zefir ps` / `zefir services list`.
 #[derive(Debug, Clone, Args)]
 pub struct PsArgs {
@@ -174,17 +190,17 @@ pub enum ServicesCommand {
     Show(TargetArgs),
 }
 
-/// Options to wait for a deployment to finish.
+/// Options to wait for a rollout to finish.
 #[derive(Debug, Clone, Args)]
 pub struct FollowArgs {
-    /// Wait for the deployment to finish, printing its progress; exits with
-    /// status 1 if it fails (or is rolled back).
+    /// Wait for the rollout to finish on every node, printing each node's
+    /// progress; exits with status 1 unless every deployment succeeded.
     #[arg(short, long)]
     pub follow: bool,
-    /// Give up following after this long (e.g. 10m); the deployment continues.
+    /// Give up following after this long (e.g. 10m); the rollout continues.
     #[arg(long, value_name = "DURATION", value_parser = parse_duration, requires = "follow")]
     pub timeout: Option<Duration>,
-    /// How often to poll the deployment while following.
+    /// How often to poll the rollout while following.
     #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "1s")]
     pub poll_interval: Duration,
 }
@@ -198,6 +214,11 @@ pub struct DeployArgs {
     /// Image to deploy [default: the service's configured image].
     #[arg(long, short)]
     pub image: Option<String>,
+    /// Only some of the service's nodes: `node=<name>` (repeat for several
+    /// nodes) or `tag=<tag>` (repeat: nodes with all the tags) [default:
+    /// every node its placement selects].
+    #[arg(long = "target", value_name = "node=NAME|tag=TAG")]
+    pub targets: Vec<RolloutTarget>,
     /// Following options.
     #[command(flatten)]
     pub follow: FollowArgs,
@@ -212,6 +233,9 @@ pub struct RollbackArgs {
     /// Release to roll back to (see `zefir releases`) [default: the previous one].
     #[arg(long, value_name = "ID")]
     pub release: Option<String>,
+    /// Only some of the service's nodes, as for `deploy --target`.
+    #[arg(long = "target", value_name = "node=NAME|tag=TAG")]
+    pub targets: Vec<RolloutTarget>,
     /// Following options.
     #[command(flatten)]
     pub follow: FollowArgs,
@@ -237,6 +261,16 @@ pub enum DeploymentsCommand {
     },
 }
 
+/// `zefir rollouts …`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum RolloutsCommand {
+    /// Show a rollout and the deployment on each of its nodes.
+    Show {
+        /// Rollout id.
+        id: String,
+    },
+}
+
 /// `zefir logs`.
 #[derive(Debug, Clone, Args)]
 pub struct LogsArgs {
@@ -255,6 +289,10 @@ pub struct LogsArgs {
     /// Prefix each line with its UTC timestamp.
     #[arg(short, long)]
     pub timestamps: bool,
+    /// Only this node's output [default: every node's, merged, each line
+    /// prefixed with its node when there are several].
+    #[arg(long, value_name = "NAME")]
+    pub node: Option<String>,
 }
 
 /// `zefir secrets …`.
@@ -297,6 +335,10 @@ pub struct HealthArgs {
     /// Only this service (`<project>/<service>`).
     #[arg(value_name = "PROJECT/SERVICE")]
     pub target: Option<ServiceRef>,
+    /// The node to ask [default: the default node, or the only node the
+    /// service runs on].
+    #[arg(long, value_name = "NAME")]
+    pub node: Option<String>,
 }
 
 /// `zefir metrics`.
@@ -311,6 +353,10 @@ pub struct MetricsArgs {
     /// `raw` (last hour) or `1m` (rollups) [default: by range].
     #[arg(long, value_parser = ["raw", "1m"])]
     pub resolution: Option<String>,
+    /// The node whose host (or whose container of the service) to show
+    /// [default: the default node, or the only node the service runs on].
+    #[arg(long, value_name = "NAME")]
+    pub node: Option<String>,
 }
 
 /// `zefir alerts …`.
@@ -328,7 +374,18 @@ pub enum AlertsCommand {
     },
 }
 
-/// `zefir shedding …`.
+/// `zefir shedding [--node NAME] …`.
+#[derive(Debug, Clone, Args)]
+pub struct SheddingArgs {
+    /// The node whose shedder to use [default: the default node].
+    #[arg(long, global = true, value_name = "NAME")]
+    pub node: Option<String>,
+    /// The action.
+    #[command(subcommand)]
+    pub command: SheddingCommand,
+}
+
+/// `zefir shedding …` actions.
 #[derive(Debug, Clone, Copy, Subcommand)]
 pub enum SheddingCommand {
     /// Show the phase, shed services and last action.
@@ -339,6 +396,74 @@ pub enum SheddingCommand {
     Resume,
     /// Restore every shed service now and return to normal.
     ReleaseAll,
+}
+
+/// `zefir nodes …`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum NodesCommand {
+    /// List every node (revoked ones included) with its status and tags.
+    #[command(visible_alias = "ls")]
+    List,
+    /// Show a node and the services placed on it.
+    Show {
+        /// Node name.
+        node: String,
+    },
+    /// Create, list or delete enrollment tokens.
+    #[command(subcommand)]
+    Token(TokenCommand),
+    /// Replace a node's tags (services placed by tag follow at once).
+    #[command(subcommand)]
+    Tags(TagsCommand),
+    /// Revoke a remote node: it leaves the fleet for good and its
+    /// certificates are refused.
+    Revoke {
+        /// Node name.
+        node: String,
+    },
+}
+
+/// `zefir nodes token …`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum TokenCommand {
+    /// Create a one-time enrollment token and print the agent's install
+    /// command (the token is shown only once).
+    Create {
+        /// Name the enrolled node gets [default: the agent chooses].
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// A tag the enrolled node gets (repeat for several).
+        #[arg(long = "tag", value_name = "TAG")]
+        tags: Vec<String>,
+        /// How long the token stays valid (1m to 24h) [server default: 15m].
+        #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+        ttl: Option<Duration>,
+    },
+    /// List enrollment tokens, newest first (never their value).
+    #[command(visible_alias = "ls")]
+    List,
+    /// Delete an unused enrollment token.
+    #[command(visible_alias = "rm")]
+    Delete {
+        /// Token id.
+        id: String,
+    },
+}
+
+/// `zefir nodes tags …`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum TagsCommand {
+    /// Replace every tag of a node.
+    Set {
+        /// Node name.
+        node: String,
+        /// The new tags.
+        #[arg(value_name = "TAG", required_unless_present = "clear")]
+        tags: Vec<String>,
+        /// Remove every tag instead.
+        #[arg(long, conflicts_with = "tags")]
+        clear: bool,
+    },
 }
 
 /// `zefir events`.
@@ -387,5 +512,51 @@ mod tests {
         assert!(Cli::try_parse_from(["zefir", "deploy", "shop"]).is_err());
         assert!(Cli::try_parse_from(["zefir", "deploy", "shop/api", "--timeout", "1m"]).is_err());
         assert!(Cli::try_parse_from(["zefir", "logs", "shop/api", "--tail", "10001"]).is_err());
+    }
+
+    #[test]
+    fn parses_nodes_targets_and_node_options() {
+        let cli = Cli::try_parse_from([
+            "zefir",
+            "deploy",
+            "shop/api",
+            "--target",
+            "node=edge-1",
+            "--target",
+            "tag=eu",
+        ])
+        .unwrap();
+        let Command::Deploy(args) = cli.command else {
+            panic!("not a deploy: {:?}", cli.command);
+        };
+        assert_eq!(
+            args.targets,
+            [
+                RolloutTarget::Node("edge-1".into()),
+                RolloutTarget::Tag("eu".into())
+            ]
+        );
+        assert!(Cli::try_parse_from(["zefir", "deploy", "shop/api", "--target", "eu"]).is_err());
+
+        // `--node` of `shedding` goes before or after the action.
+        for argv in [
+            ["zefir", "shedding", "--node", "edge-1", "status"],
+            ["zefir", "shedding", "status", "--node", "edge-1"],
+        ] {
+            let Command::Shedding(args) = Cli::try_parse_from(argv).unwrap().command else {
+                panic!("not shedding");
+            };
+            assert_eq!(args.node.as_deref(), Some("edge-1"));
+        }
+
+        // `tags set` needs tags or --clear, not both.
+        assert!(Cli::try_parse_from(["zefir", "nodes", "tags", "set", "edge-1"]).is_err());
+        assert!(
+            Cli::try_parse_from(["zefir", "nodes", "tags", "set", "edge-1", "a", "--clear"])
+                .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["zefir", "nodes", "tags", "set", "edge-1", "--clear"]).is_ok()
+        );
     }
 }

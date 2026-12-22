@@ -1,8 +1,8 @@
 # CLI
 
 `zefir` is the command-line client of the Control Plane: it lists, deploys, rolls
-back, starts and stops services, streams logs, manages secrets and shows health,
-metrics, alerts and Priority Shedding. It is a token client of the
+back, starts and stops services, streams logs, manages secrets and the nodes of
+the fleet, and shows health, metrics, alerts and Priority Shedding. It is a token client of the
 [HTTP API](api.md): everything it does, a script can do with `curl`.
 
 ## Quick path
@@ -41,38 +41,48 @@ Services are always addressed as `<project>/<service>`. Every command has `--hel
 | `config path\|show\|use <p>\|remove <p>` | Inspect profiles (tokens masked), set the default, delete one | — (local) |
 | `projects` | List projects | `read` |
 | `ps [PROJECT]` (= `services list`) | Services with state (`running`, `stopped`, `shed`), health, tier, image, port, domains | `read` |
-| `services show P/S` | A service's configuration (env and secret **names** only) and health | `read` |
-| `start\|stop\|restart P/S` | Lifecycle actions | `deploy` |
-| `deploy P/S [-i IMAGE] [-f]` | Deploy an image; without `--image`, redeploy the configured one | `deploy` |
-| `rollback P/S [--release ID] [-f]` | Roll back to the previous release, or to `ID` | `deploy` |
+| `services show P/S` | A service's configuration (env and secret **names** only), placement, health and each node's instance | `read` |
+| `start\|stop\|restart P/S [--node N]` | Lifecycle actions, on every node of the service or on one | `deploy` |
+| `deploy P/S [-i IMAGE] [--target T]… [-f]` | Deploy an image; without `--image`, redeploy the configured one | `deploy` |
+| `rollback P/S [--release ID] [--target T]… [-f]` | Roll back to the previous release, or to `ID` | `deploy` |
 | `deployments list [P/S] [--limit N]` | Recent deployments (all services, or one) | `read` |
 | `deployments show ID` | A deployment and its progress events | `read` |
+| `rollouts show ID` | A rollout and the deployment on each of its nodes | `read` |
 | `releases P/S` | Rollback targets, newest first | `read` |
-| `logs P/S [-f] [-n N] [--since 10m] [-t]` | Container output; `stdout` lines go to stdout, `stderr` lines to stderr | `read` |
+| `logs P/S [-f] [-n N] [--since 10m] [-t] [--node N]` | Container output; `stdout` lines go to stdout, `stderr` lines to stderr | `read` |
 | `secrets list SCOPE` | Secret keys of `project` or `project/service` | `read` |
 | `secrets set SCOPE KEY [--stdin]` | Set a secret (value from stdin or a prompt) | `admin` |
 | `secrets unset SCOPE KEY` | Delete a secret | `admin` |
-| `health [P/S]` | Health of every monitored service, or one | `read` |
-| `metrics [P/S] [--since 1h] [--resolution raw\|1m]` | Last / min / avg / max of each host (or service) metric over a range | `read` |
+| `health [P/S] [--node N]` | Health of every service a node monitors, or one service | `read` |
+| `metrics [P/S] [--since 1h] [--resolution raw\|1m] [--node N]` | Last / min / avg / max of each host (or service) metric over a range | `read` |
 | `alerts list [--open] [--limit N]` | Alert history, newest first | `read` |
-| `shedding status\|pause\|resume\|release-all` | Priority Shedding status and controls | `read` / `admin` |
+| `shedding [--node N] status\|pause\|resume\|release-all` | Priority Shedding status and controls of a node | `read` / `admin` |
+| `nodes list` | Every node (revoked ones included): status, connected, heartbeat, tags, agent version, last seen, certificate expiry | `read` |
+| `nodes show N` | A node and the services placed on it | `read` |
+| `nodes token create [--name N] [--tag T]… [--ttl 15m]` | A one-time enrollment token and the agent's install command (shown once) | `admin` |
+| `nodes token list`, `nodes token delete ID` | Enrollment tokens (never their value); delete an unused one | `admin` |
+| `nodes tags set N TAG… \| --clear` | Replace (or clear) a node's tags; services placed by tag follow at once | `admin` |
+| `nodes revoke N` | Revoke a remote node for good (its certificates are refused) | `admin` |
 | `events [--metrics]` | Live events (health changes, alerts, shedding…), one line each | `read` |
-
-Remote nodes (`nodes`, `--node`) arrive with multi-server support (M6).
 
 ## Deploying from a script
 
-`--follow` (`-f`) waits for the deployment to finish, printing each progress event
-(UTC times), and sets the exit status:
+A deploy or rollback is a [rollout](deployments.md#triggering-a-deployment): one
+deployment on every node the service's placement selects. `--follow` (`-f`)
+waits until the whole rollout finished on every node, printing each node's
+progress events (UTC times, prefixed with the node when there are several) and
+each deployment's outcome, and sets the exit status:
 
 | Outcome | Exit status |
 |---|---|
-| `succeeded` | `0` |
-| `failed` (including a rollout that was rolled back) | `1`, with the deployment's error |
-| `--timeout 10m` elapsed | `1`; the deployment keeps running on the server |
+| `succeeded` (every node) | `0` |
+| `partial` or `failed` (including a deployment that was rolled back, or a node that was offline) | `1`, naming each failed node and its error |
+| `--timeout 10m` elapsed | `1`; the rollout keeps running on the server |
 
-`--poll-interval` (default `1s`) sets how often the deployment is polled.
-Stopping the CLI (Ctrl-C) never cancels a deployment.
+`--poll-interval` (default `1s`) sets how often the rollout is polled.
+Stopping the CLI (Ctrl-C) never cancels a deployment. Without `--follow`, a
+rollout on several nodes is printed as one line per node; follow it later with
+`zefir rollouts show ID`.
 
 ```bash
 ZEFIR_URL=https://zefir.example.com ZEFIR_TOKEN=$ZEFIR_TOKEN \
@@ -81,6 +91,45 @@ ZEFIR_URL=https://zefir.example.com ZEFIR_TOKEN=$ZEFIR_TOKEN \
 
 For CI, the [signed webhook](deployments.md#ci-github-actions) avoids storing an API
 token in the pipeline.
+
+## Several nodes
+
+On a fleet ([multi-server](multi-server.md)), commands that act on a service go
+to the nodes its placement selects, and node-level commands to the **default
+node** (the Control Plane's own node, otherwise the only node). `--node NAME`
+picks one node instead:
+
+| Command | Without `--node` | With `--node edge-1` |
+|---|---|---|
+| `start`, `stop`, `restart` | Every node of the service | That node only (the server refuses a `stop`/`start` that would change the running intent shared by several nodes) |
+| `logs` | Every node's output, merged; each line is prefixed with `[node]` when the fleet has more than one node | That node's output, unprefixed |
+| `health P/S`, `metrics P/S` | The only node the service runs on | The service on that node |
+| `health`, `metrics` | The default node | That node (`/nodes/edge-1/…`) |
+| `shedding …` | The default node's shedder | That node's (`--node` goes before or after the action) |
+
+When the server needs a node and none was given, its message is shown as is,
+with a hint:
+
+```text
+error: 400 Bad Request: service `api` runs on 2 nodes (edge-1, edge-2): specify a node
+hint: pass --node <name> (see `zefir nodes list`)
+```
+
+`deploy` and `rollback` take `--target` to narrow the rollout to some of the
+service's nodes: `--target node=edge-1` (repeat for several nodes) keeps the
+named nodes, `--target tag=eu` (repeat for several tags) the nodes carrying all
+the tags; both kinds together keep the nodes matching both. Targets never add a
+node the placement does not select (`409` when they select none):
+
+```bash
+zefir deploy shop/api -i ghcr.io/acme/api:1.6.0 --target node=edge-1 --follow
+zefir rollback shop/api --target tag=eu
+```
+
+`zefir nodes token create --name edge-2 --tag eu` prints a one-time token and
+the `zefir-agent enroll …` command to run on the new node (see
+[enrollment](multi-server.md#enrollment)); `zefir nodes list` then shows it
+`online` once its agent connects.
 
 ## Secrets
 
@@ -139,7 +188,7 @@ log timestamps, which are UTC. `--json` prints the API's raw response instead (s
 |---|---|
 | `ps` / `services list` | The services of every listed project, each with an added `project` field |
 | `deployments show` | `{"deployment": …, "events": […]}` |
-| `deploy -f` / `rollback -f` | Only the final deployment |
+| `deploy -f` / `rollback -f` | Only the final rollout (`GET /rollouts/{id}`); the final deployment from a server without rollouts |
 | `logs`, `events` | One JSON object per line (`log` data; `{"event", "data"}`) |
 | `start`, `stop`, `restart`, `secrets unset`, `logout`, `config use\|remove` | Nothing (the API answers `204`) |
 
@@ -155,5 +204,8 @@ error: 403 Forbidden: insufficient scope: admin required
 hint: the token lacks the required scope (read < deploy < admin): …
 ```
 
-`503` from `health`, `metrics`, `alerts` or `shedding` means no agent is attached or
-monitoring is disabled; `ps` and `services show` then show health as `-`.
+`503` from `health`, `metrics`, `alerts` or `shedding` means no agent is attached,
+the node is offline, or monitoring is disabled; `ps` and `services show` then
+show health as `-`. On a fleet without a default node, `ps` shows health as `-`
+too (it has no single node to ask); `services show` of a service on several
+nodes shows each node's state and health instead of one health.

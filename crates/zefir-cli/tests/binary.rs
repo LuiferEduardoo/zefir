@@ -34,7 +34,8 @@ fn help_lists_the_commands() {
             .and(predicate::str::contains("rollback"))
             .and(predicate::str::contains("logs"))
             .and(predicate::str::contains("secrets"))
-            .and(predicate::str::contains("shedding")),
+            .and(predicate::str::contains("shedding"))
+            .and(predicate::str::contains("nodes")),
     );
     zefir(home.path())
         .arg("--version")

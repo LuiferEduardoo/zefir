@@ -7,7 +7,7 @@ use super::Ctx;
 use crate::cli::{EventsArgs, LogsArgs};
 use crate::client::ApiError;
 use crate::error::CliError;
-use crate::model::{LogEnd, LogLine};
+use crate::model::{LogEnd, LogLine, Node};
 use crate::sse::{SseEvent, SseParser};
 use crate::time::{fmt_clock, fmt_utc, now_ms, parse_since};
 
@@ -49,9 +49,21 @@ fn bad_event(event: &SseEvent, err: &serde_json::Error) -> CliError {
     })
 }
 
-/// `zefir logs <project>/<service>`: `stdout` lines go to standard output and
-/// `stderr` lines to standard error; `--json` prints every `log` event's data
-/// as one JSON line.
+/// Whether the fleet has more than one node (revoked ones excluded): a
+/// merged log stream may then interleave several nodes. A server that cannot
+/// list nodes (older, or an error) counts as one node.
+async fn several_nodes(ctx: &Ctx<'_>) -> bool {
+    let Ok(raw) = ctx.client.get(&["nodes"], &[]).await else {
+        return false;
+    };
+    serde_json::from_value::<Vec<Node>>(raw)
+        .is_ok_and(|nodes| nodes.iter().filter(|n| n.status != "revoked").count() > 1)
+}
+
+/// `zefir logs <project>/<service> [--node NAME]`: `stdout` lines go to
+/// standard output and `stderr` lines to standard error; on a fleet of several
+/// nodes, without `--node`, each line is prefixed with `[<node>]`. `--json`
+/// prints every `log` event's data as one JSON line.
 pub async fn logs(ctx: &mut Ctx<'_>, args: &LogsArgs) -> Result<(), CliError> {
     let mut query = vec![("follow", args.follow.to_string())];
     if let Some(tail) = args.tail {
@@ -65,6 +77,10 @@ pub async fn logs(ctx: &mut Ctx<'_>, args: &LogsArgs) -> Result<(), CliError> {
                 .to_string(),
         ));
     }
+    if let Some(node) = &args.node {
+        query.push(("node", node.clone()));
+    }
+    let tag_nodes = !ctx.json && args.node.is_none() && several_nodes(ctx).await;
     let mut segments = args.target.segments();
     segments.push("logs");
     let url = ctx.client.url(&segments).to_string();
@@ -80,11 +96,18 @@ pub async fn logs(ctx: &mut Ctx<'_>, args: &LogsArgs) -> Result<(), CliError> {
                 }
                 let line: LogLine =
                     serde_json::from_str(&event.data).map_err(|e| bad_event(event, &e))?;
-                let prefix = match (timestamps, line.at) {
-                    (true, Some(at)) => format!("{} ", fmt_utc(at)),
-                    (true, None) => "- ".to_owned(),
-                    (false, _) => String::new(),
+                let mut prefix = match (tag_nodes, &line.node) {
+                    (true, Some(node)) => format!("[{node}] "),
+                    _ => String::new(),
                 };
+                match (timestamps, line.at) {
+                    (true, Some(at)) => {
+                        prefix.push_str(&fmt_utc(at));
+                        prefix.push(' ');
+                    }
+                    (true, None) => prefix.push_str("- "),
+                    (false, _) => {}
+                }
                 let sink = if line.stream == "stderr" {
                     &mut *ctx.err
                 } else {

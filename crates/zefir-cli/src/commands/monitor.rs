@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::Ctx;
-use super::services::health_label;
+use super::services::{health_label, node_query};
 use crate::cli::{AlertsCommand, HealthArgs, MetricsArgs};
 use crate::client::decode;
 use crate::error::CliError;
@@ -11,40 +11,47 @@ use crate::model::{Alert, Health, MetricSeries};
 use crate::output::{Table, fmt_metric, or_dash, truncate, write_fields};
 use crate::time::{fmt_ago, fmt_ago_opt, now_ms, parse_since};
 
-/// `zefir health [<project>/<service>]`.
+/// `zefir health [<project>/<service>] [--node NAME]`.
 pub async fn health(ctx: &mut Ctx<'_>, args: &HealthArgs) -> Result<(), CliError> {
     let now = now_ms();
+    let node = args.node.as_deref();
     if let Some(target) = &args.target {
         let mut segments = target.segments();
         segments.push("health");
-        let raw = ctx.client.get(&segments, &[]).await?;
+        let raw = ctx.client.get(&segments, &node_query(node)).await?;
         if ctx.json {
             return ctx.print_json(&raw);
         }
         let h: Health = decode(&raw)?;
+        let on = node.map(|n| format!(" on {n}")).unwrap_or_default();
         if h.monitored == Some(false) {
             writeln!(
                 ctx.out,
-                "{target} is not monitored (stopped, shed, deploying, or internal without a probe)."
+                "{target} is not monitored{on} (stopped, shed, deploying, or internal without a \
+                 probe)."
             )?;
             return Ok(());
         }
-        write_fields(
-            ctx.out,
-            &[
-                ("Service", target.to_string()),
-                ("State", health_label(&h)),
-                ("Since", fmt_ago_opt(h.since, now)),
-                ("Last check", fmt_ago_opt(h.last_checked, now)),
-                ("Last error", or_dash(h.last_error.as_deref().unwrap_or(""))),
-                ("Failures", h.consecutive_failures.unwrap_or(0).to_string()),
-                ("Restarts", h.restarts.unwrap_or(0).to_string()),
-            ],
-        )?;
+        let mut fields = vec![("Service", target.to_string())];
+        if let Some(node) = node {
+            fields.push(("Node", node.to_owned()));
+        }
+        fields.extend([
+            ("State", health_label(&h)),
+            ("Since", fmt_ago_opt(h.since, now)),
+            ("Last check", fmt_ago_opt(h.last_checked, now)),
+            ("Last error", or_dash(h.last_error.as_deref().unwrap_or(""))),
+            ("Failures", h.consecutive_failures.unwrap_or(0).to_string()),
+            ("Restarts", h.restarts.unwrap_or(0).to_string()),
+        ]);
+        write_fields(ctx.out, &fields)?;
         return Ok(());
     }
 
-    let raw = ctx.client.get(&["health"], &[]).await?;
+    let raw = match node {
+        Some(node) => ctx.client.get(&["nodes", node, "health"], &[]).await?,
+        None => ctx.client.get(&["health"], &[]).await?,
+    };
     if ctx.json {
         return ctx.print_json(&raw);
     }
@@ -100,7 +107,7 @@ pub fn summarize(series: &MetricSeries) -> BTreeMap<String, (f64, f64, f64, f64)
         .collect()
 }
 
-/// `zefir metrics [<project>/<service>] [--since …] [--resolution …]`.
+/// `zefir metrics [<project>/<service>] [--since …] [--resolution …] [--node NAME]`.
 pub async fn metrics(ctx: &mut Ctx<'_>, args: &MetricsArgs) -> Result<(), CliError> {
     let now = now_ms();
     let mut query = Vec::new();
@@ -112,22 +119,27 @@ pub async fn metrics(ctx: &mut Ctx<'_>, args: &MetricsArgs) -> Result<(), CliErr
     if let Some(resolution) = &args.resolution {
         query.push(("resolution", resolution.clone()));
     }
-    let raw = match &args.target {
-        Some(target) => {
+    let node = args.node.as_deref();
+    let raw = match (&args.target, node) {
+        (Some(target), _) => {
             let mut segments = target.segments();
             segments.push("metrics");
+            query.extend(node_query(node));
             ctx.client.get(&segments, &query).await?
         }
-        None => ctx.client.get(&["metrics", "host"], &query).await?,
+        (None, Some(node)) => ctx.client.get(&["nodes", node, "metrics"], &query).await?,
+        (None, None) => ctx.client.get(&["metrics", "host"], &query).await?,
     };
     if ctx.json {
         return ctx.print_json(&raw);
     }
     let series: MetricSeries = decode(&raw)?;
-    let subject = args
-        .target
-        .as_ref()
-        .map_or_else(|| "host".to_owned(), ToString::to_string);
+    let subject = match (&args.target, node) {
+        (Some(target), Some(node)) => format!("{target} on {node}"),
+        (Some(target), None) => target.to_string(),
+        (None, Some(node)) => format!("host {node}"),
+        (None, None) => "host".to_owned(),
+    };
     let (Some(first), Some(last)) = (series.points.first(), series.points.last()) else {
         writeln!(ctx.out, "No samples for {subject} in this range.")?;
         return Ok(());

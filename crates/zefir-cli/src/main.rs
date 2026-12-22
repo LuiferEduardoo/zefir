@@ -2,7 +2,8 @@
 //!
 //! The `zefir` command-line client of the Zefir Control Plane: list services
 //! (`ps`), deploy, roll back, start/stop/restart, stream logs, manage secrets
-//! and watch health, metrics, alerts and Priority Shedding. See `docs/cli.md`.
+//! and nodes, and watch health, metrics, alerts and Priority Shedding. See
+//! `docs/cli.md`.
 
 use std::process::ExitCode;
 

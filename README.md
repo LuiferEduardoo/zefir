@@ -14,7 +14,9 @@ Zefir gives you the parts of a PaaS that actually matter on a $5–$40 VPS — *
 > `zefir-agent enroll` and renew their certificates on their own; services are
 > placed on nodes by name or tags and deployed to all of their nodes at once
 > (rollouts); every node has its own metrics, health and shedding routes, and
-> service logs merge every node's output.
+> service logs merge every node's output; the `zefir` CLI manages nodes and
+> enrollment tokens, takes `--node` and `deploy --target`, and follows a
+> rollout on every node.
 > See [Roadmap](#roadmap).
 
 ## Why Zefir?
@@ -74,7 +76,7 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | `zefir-proto` | Agent ↔ Control Plane gRPC protocol (`zefir.agent.v1`) |
 | `zefir-agent` | Per-server agent: blue-green deployer, service lifecycle, crash recovery, monitoring loops (metrics, health, crash loops, heartbeats), Priority Shedding; `zefir-agent enroll` and `zefir-agent run` for a remote node |
 | `zefir-control` | Control Plane: HTTP API, signed webhooks, tokens, deploy queue, alert routing, live events and shedding controls (`--with-agent` all-in-one mode), the mTLS gRPC listener of remote agents |
-| `zefir-cli` | `zefir` command-line client: profiles, services, deploys (with follow), rollbacks, logs, secrets, health, metrics, alerts, shedding |
+| `zefir-cli` | `zefir` command-line client: profiles, services, deploys and rollbacks (following the rollout on every node), logs, secrets, health, metrics, alerts, shedding, nodes and enrollment tokens |
 | `web/` | SvelteKit dashboard, embedded in `zefir-control` |
 
 ## Roadmap
@@ -172,7 +174,7 @@ See [`docs/development.md`](docs/development.md) for details.
 - [Priority Shedding](docs/shedding.md) — tiers, hysteresis, defaults, interactions with deploys and health checks, tuning
 - [Dashboard](docs/dashboard.md) — pages, sign-in, write-only values, building and serving
 - [HTTP API](docs/api.md) — endpoints, authentication, webhook, live events
-- [CLI](docs/cli.md) — profiles, deploys with follow, logs, secrets, health, alerts and shedding from a terminal
+- [CLI](docs/cli.md) — profiles, deploys with follow, logs, secrets, health, alerts, shedding and nodes from a terminal
 - [Configuration](docs/configuration.md) — file, environment variables, commands
 - [Security](docs/security.md) — secrets, webhook signatures, tokens, notification credentials, Admin API exposure
 - [Networking, domains & TLS](docs/networking.md) — isolation model and Caddy integration
