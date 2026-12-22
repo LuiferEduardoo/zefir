@@ -421,8 +421,10 @@ line. A node name is unique, and so is a certificate.
 ## Install script
 
 `deploy/install.sh` (served at `GET /install.sh`, unauthenticated: it holds no
-secret) installs the agent on a Linux server with systemd and Docker. It is
-POSIX `sh` and runs as root:
+secret) installs the agent on a Linux server with systemd. It is POSIX `sh`
+and runs as root. With `--cp` or `ZEFIR_ENROLL_TOKEN` it installs an agent;
+without either it installs an all-in-one Control Plane (the one-line install
+of [installation](installation.md#from-a-release-installsh)):
 
 ```bash
 curl -fsSL https://zefir.example.com/install.sh \
@@ -432,10 +434,12 @@ curl -fsSL https://zefir.example.com/install.sh \
 
 It:
 
-1. checks its arguments, that it runs as root, systemd, and the `docker`
-   group (install Docker first); with `--cp` and a node that is not yet
-   enrolled, the token (`ZEFIR_ENROLL_TOKEN`, or `--token`) and
-   `--ca-sha256` must be set;
+1. checks its arguments, that it runs as root and systemd; with `--cp` and a
+   node that is not yet enrolled, the token (`ZEFIR_ENROLL_TOKEN`, or
+   `--token`) and `--ca-sha256` must be set; identifies the distribution
+   (others than the tested ones are warned) and installs Docker when it is
+   missing, unless `--no-install-docker` (see
+   [installation](installation.md#from-a-release-installsh));
 2. detects the architecture (`x86_64` or `aarch64`; the binaries are static
    `musl` builds, so the C library of the host does not matter), downloads the
    release binary and the release's `SHA256SUMS`, and verifies the binary's
@@ -465,8 +469,9 @@ then the installer's. `ZEFIR_INTERACTIVE=0` keeps the non-interactive path,
 `1` forces the hand-over.
 
 Re-running it is safe: it upgrades the binary and the unit, keeps
-`agent.toml` and the node's identity. Without `--cp` it installs the binary and
-the unit and stops there (nothing is enrolled or started). `--dry-run`
+`agent.toml` and the node's identity. With `--mode agent` and no `--cp` it
+installs the binary and the unit and stops there (nothing is enrolled or
+started). `--dry-run`
 downloads and verifies the release, then prints what it would change.
 
 | Variable | Meaning |
@@ -476,7 +481,9 @@ downloads and verifies the release, then prints what it would change.
 | `ZEFIR_RELEASE_URL` | Base URL of the releases (`https://`, or `file://` for a local copy), for a mirror. Default: `https://github.com/LuiferEduardoo/zefir/releases/download`. Plain `http://` is refused. |
 | `ZEFIR_TARGET` | The release target instead of `<arch>-unknown-linux-musl` (for example a mirror's own build). |
 | `ZEFIR_INTERACTIVE` | `auto` (default): hand over to `zefir install` when stdin is a terminal (never in a dry run or a staged install); `0`: never; `1`: always. |
-| `DESTDIR` | Stages every file under this directory and prints the system commands (user, ownership, enrollment, `systemctl`) instead of running them (tests, packaging). |
+| `ZEFIR_INSTALL_DOCKER` | `auto` or `1` (default): install Docker when it is missing; `0`: fail instead (`--no-install-docker`). |
+| `ZEFIR_OS_RELEASE`, `ZEFIR_TTY` | The os-release file and the terminal device the script reads (defaults `/etc/os-release`, `/dev/tty`; for tests). |
+| `DESTDIR` | Stages every file under this directory and prints the system commands (Docker installation, user, ownership, enrollment, `systemctl`) instead of running them (tests, packaging). |
 
 A release `<version>` publishes, under `<base>/v<version>/`:
 

@@ -1,7 +1,10 @@
-//! `deploy/install.sh`, the node installer the Control Plane serves at
-//! `GET /install.sh`: run under `dash` (or `sh`) against a fake release in a
-//! temporary directory, staged with `DESTDIR` so nothing on the host changes
-//! (no user, no `chown`, no enrollment, no `systemctl`: those are printed).
+//! `deploy/install.sh`, the installer published with every release and served
+//! by the Control Plane at `GET /install.sh`: run under `dash` (or `sh`)
+//! against a fake release in a temporary directory, staged with `DESTDIR` so
+//! nothing on the host changes (no Docker installation, no user, no `chown`,
+//! no enrollment, no `systemctl`: those are printed). The distribution comes
+//! from a fake os-release file (`ZEFIR_OS_RELEASE`); Docker's absence from a
+//! `PATH` made of the few tools the script needs.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -22,6 +25,10 @@ const TARGET: &str = "x86_64-unknown-linux-musl";
 const BINARY: &[u8] = b"#!/bin/sh\necho fake zefir-agent\n";
 const TOKEN: &str = "zfe_do_not_print_me";
 const CLI_BINARY: &[u8] = b"#!/bin/sh\necho \"zefir $* token=${ZEFIR_ENROLL_TOKEN:-unset}\"\n";
+const UBUNTU: &str =
+    "NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nID=ubuntu\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\n";
+/// The command a headless install without a domain prints.
+const LATEST: &str = "https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh";
 
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -57,6 +64,7 @@ impl Fixture {
         let asset = format!("zefir-agent-{VERSION}-{TARGET}");
         fs::create_dir_all(fixture.release()).unwrap();
         fs::create_dir_all(fixture.root()).unwrap();
+        fixture.os_release(UBUNTU);
         fs::write(fixture.release().join(&asset), BINARY).unwrap();
         fixture.write_sums(&format!(
             "{}  zefir-agent-{VERSION}-other-target\n{}  {asset}\n",
@@ -64,6 +72,52 @@ impl Fixture {
             sha256_hex(BINARY)
         ));
         fixture
+    }
+
+    /// Replaces the distribution's os-release file.
+    fn os_release(&self, contents: &str) {
+        fs::write(self.dir.path().join("os-release"), contents).unwrap();
+    }
+
+    /// A `PATH` with only the tools the script needs, and no `docker`.
+    fn path_without_docker(&self) -> String {
+        let bin = self.dir.path().join("no-docker-bin");
+        fs::create_dir_all(&bin).unwrap();
+        for tool in [
+            "dash",
+            "sh",
+            "sed",
+            "head",
+            "tr",
+            "mktemp",
+            "rm",
+            "cp",
+            "awk",
+            "cut",
+            "sha256sum",
+            "mkdir",
+            "chmod",
+            "mv",
+            "dirname",
+            "cat",
+            "id",
+            "grep",
+            "uname",
+        ] {
+            let Some(found) = std::env::var("PATH")
+                .unwrap()
+                .split(':')
+                .map(|dir| Path::new(dir).join(tool))
+                .find(|p| p.is_file())
+            else {
+                continue;
+            };
+            let link = bin.join(tool);
+            if !link.exists() {
+                std::os::unix::fs::symlink(found, link).unwrap();
+            }
+        }
+        bin.display().to_string()
     }
 
     fn release(&self) -> PathBuf {
@@ -113,6 +167,12 @@ impl Fixture {
             .env_remove("ZEFIR_VERSION")
             .env_remove("ZEFIR_TARGET")
             .env_remove("ZEFIR_INTERACTIVE")
+            .env_remove("ZEFIR_DOMAIN")
+            .env_remove("ZEFIR_ACME_EMAIL")
+            .env_remove("ZEFIR_INSTALL_DOCKER")
+            .env("ZEFIR_OS_RELEASE", self.dir.path().join("os-release"))
+            // No terminal unless a test gives one (`/dev/null` stands for it).
+            .env("ZEFIR_TTY", self.dir.path().join("no-tty"))
             .env("DESTDIR", self.root())
             .env(
                 "ZEFIR_RELEASE_URL",
@@ -377,6 +437,7 @@ fn a_terminal_hands_over_to_the_interactive_installer() {
     let output = f
         .command(&ENROLL)
         .env("ZEFIR_INTERACTIVE", "1")
+        .env("ZEFIR_TTY", "/dev/null")
         .output()
         .unwrap();
     let log = stderr(&output);
@@ -400,19 +461,21 @@ fn a_terminal_hands_over_to_the_interactive_installer() {
     assert!(!f.staged("/etc/systemd/system/zefir-agent.service").exists());
     assert!(!f.staged("/etc/zefir").exists());
 
-    // Without a token or flags it still hands over (the installer asks).
+    // Without a token or flags it hands over in all-in-one mode (the
+    // installer asks for the domain).
     let f = Fixture::new();
     f.with_interactive_assets();
     let output = f
         .command(&[])
         .env("ZEFIR_INTERACTIVE", "1")
         .env("ZEFIR_ENROLL_TOKEN", "")
+        .env("ZEFIR_TTY", "/dev/null")
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "zefir install token=unset"
+        "zefir install --mode all-in-one token=unset"
     );
 
     // A dry run only says what it would run.
@@ -439,6 +502,7 @@ fn the_hand_over_verifies_every_binary_first() {
     let output = f
         .command(&ENROLL)
         .env("ZEFIR_INTERACTIVE", "1")
+        .env("ZEFIR_TTY", "/dev/null")
         .output()
         .unwrap();
     let log = stderr(&output);
@@ -460,6 +524,23 @@ fn the_hand_over_verifies_every_binary_first() {
         .output()
         .unwrap();
     assert!(stderr(&output).contains("ZEFIR_INTERACTIVE must be auto, 0 or 1"));
+
+    // Forced without any terminal, the hand-over fails before installing.
+    let f = Fixture::new();
+    f.with_interactive_assets();
+    let output = f
+        .command(&[])
+        .env("ZEFIR_INTERACTIVE", "1")
+        .env("ZEFIR_ENROLL_TOKEN", "")
+        .output()
+        .unwrap();
+    let log = stderr(&output);
+    assert!(!output.status.success(), "{log}");
+    assert!(
+        log.contains("no terminal for the interactive installer: pass --domain"),
+        "{log}"
+    );
+    assert_eq!(fs::read_dir(f.root()).unwrap().count(), 0, "{log}");
 }
 
 #[test]
@@ -567,4 +648,292 @@ fn a_truncated_download_runs_nothing() {
         assert!(!log.contains("would "), "cut at {cut}: {log}");
         assert_eq!(fs::read_dir(f.root()).unwrap().count(), 0, "cut at {cut}");
     }
+}
+
+/// Runs the fixture's script without an enrollment token (all-in-one by
+/// default) and with the hand-over binaries.
+fn all_in_one(f: &Fixture, args: &[&str], env: &[(&str, &str)]) -> Output {
+    f.with_interactive_assets();
+    let mut command = f.command(args);
+    command.env("ZEFIR_ENROLL_TOKEN", "");
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn piped_without_a_domain_or_a_terminal_fails_with_the_command_to_run() {
+    let f = Fixture::new();
+    let output = all_in_one(&f, &[], &[]);
+    let log = stderr(&output);
+    assert!(!output.status.success(), "{log}");
+    for expected in [
+        "error: the domain is missing",
+        &format!("curl -fsSL {LATEST} \\"),
+        "| sudo sh -s -- --domain zefir.example.com --acme-email you@example.com",
+        "sudo ZEFIR_DOMAIN=zefir.example.com sh",
+        "--no-domain",
+    ] {
+        assert!(log.contains(expected), "missing {expected:?} in\n{log}");
+    }
+    // Nothing was downloaded or installed.
+    assert!(!log.contains("downloading"), "{log}");
+    assert_eq!(fs::read_dir(f.root()).unwrap().count(), 0, "{log}");
+}
+
+#[test]
+fn a_domain_hands_over_to_the_unattended_all_in_one_installer() {
+    let expected = "zefir install --mode all-in-one --domain cp.example.com \
+                    --acme-email ops@example.com --skip-dns-check --migrate all --yes token=unset";
+    let f = Fixture::new();
+    let output = all_in_one(
+        &f,
+        &[
+            "--domain",
+            "cp.example.com",
+            "--acme-email",
+            "ops@example.com",
+            "--skip-dns-check",
+            "--migrate",
+            "all",
+        ],
+        &[],
+    );
+    let log = stderr(&output);
+    assert!(output.status.success(), "{log}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+    assert!(
+        log.contains("running: /usr/local/bin/zefir install --mode all-in-one"),
+        "{log}"
+    );
+    for binary in ["zefir-agent", "zefir", "zefir-control"] {
+        let path = f.staged(&format!("/usr/local/bin/{binary}"));
+        assert_eq!(mode(&path), 0o755, "{binary}: {log}");
+    }
+    // `zefir install` writes the units and the configuration.
+    assert!(!f.staged("/etc/zefir").exists());
+
+    // The environment variables are the same as the flags.
+    let f = Fixture::new();
+    let output = all_in_one(
+        &f,
+        &["--skip-dns-check", "--migrate=all"],
+        &[
+            ("ZEFIR_DOMAIN", "cp.example.com"),
+            ("ZEFIR_ACME_EMAIL", "ops@example.com"),
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+
+    // --no-domain is explicit; an enrollment token is not passed on.
+    let f = Fixture::new();
+    f.with_interactive_assets();
+    let output = f
+        .command(&["--mode", "all-in-one", "--no-domain"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "zefir install --mode all-in-one --no-domain --yes token=unset"
+    );
+
+    // A dry run says what it would run.
+    let f = Fixture::new();
+    let output = all_in_one(&f, &["--domain", "cp.example.com", "--dry-run"], &[]);
+    let log = stderr(&output);
+    assert!(output.status.success(), "{log}");
+    assert!(
+        log.contains("would run: /usr/local/bin/zefir install --mode all-in-one --domain cp.example.com --yes"),
+        "{log}"
+    );
+    assert_eq!(fs::read_dir(f.root()).unwrap().count(), 0, "{log}");
+}
+
+#[test]
+fn a_control_plane_or_a_token_keeps_the_agent_mode() {
+    // The command a Control Plane prints: the token and --cp.
+    let f = Fixture::new();
+    f.with_interactive_assets();
+    let output = f.run(&ENROLL);
+    let log = stderr(&output);
+    assert!(output.status.success(), "{log}");
+    assert!(
+        log.contains("would run: systemctl restart zefir-agent"),
+        "{log}"
+    );
+    assert!(!f.staged("/usr/local/bin/zefir").exists(), "{log}");
+
+    // --cp alone (the token missing) is still an agent install.
+    let output = all_in_one(
+        &Fixture::new(),
+        &["--cp", "https://cp.example:8444", "--ca-sha256", "ab12"],
+        &[],
+    );
+    assert!(
+        stderr(&output).contains("token is missing"),
+        "{}",
+        stderr(&output)
+    );
+
+    let output = Fixture::new()
+        .command(&["--mode", "all-in-one", "--cp", "https://cp.example:8444"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("--cp is for --mode agent"));
+}
+
+#[test]
+fn invalid_all_in_one_input_is_refused_before_anything_changes() {
+    for (args, env, error) in [
+        (
+            &["--mode", "both"][..],
+            &[][..],
+            "--mode must be all-in-one or agent",
+        ),
+        (
+            &["--domain", "cp example"],
+            &[],
+            "--domain must be a host name",
+        ),
+        (
+            &["--domain", "cp.example.com", "--no-domain"],
+            &[],
+            "not both",
+        ),
+        (
+            &["--acme-email", "o\"ps@x.com", "--no-domain"],
+            &[],
+            "--acme-email contains",
+        ),
+        (
+            &["--migrate", "a;b", "--no-domain"],
+            &[],
+            "--migrate must be",
+        ),
+        (&["--domain"], &[], "--domain needs a value"),
+        (
+            &["--no-domain"],
+            &[("ZEFIR_INSTALL_DOCKER", "maybe")],
+            "ZEFIR_INSTALL_DOCKER must be",
+        ),
+    ] {
+        let f = Fixture::new();
+        let output = all_in_one(&f, args, env);
+        let log = stderr(&output);
+        assert!(!output.status.success(), "{args:?}: {log}");
+        assert!(log.contains(error), "{args:?}: expected {error:?} in {log}");
+        assert_eq!(fs::read_dir(f.root()).unwrap().count(), 0, "{log}");
+    }
+}
+
+#[test]
+fn the_distribution_is_identified_and_others_are_warned() {
+    for (os_release, expected) in [
+        (UBUNTU, "Ubuntu 24.04.1 LTS: supported"),
+        (
+            "ID=debian\nVERSION_ID=\"12\"\nPRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\n",
+            "Debian GNU/Linux 12 (bookworm): supported",
+        ),
+        (
+            "ID=\"rocky\"\nVERSION_ID=\"9.4\"\nPRETTY_NAME=\"Rocky Linux 9.4 (Blue Onyx)\"\n",
+            "Rocky Linux 9.4 (Blue Onyx): supported on a best-effort basis (tier 2)",
+        ),
+        (
+            "ID=ubuntu\nVERSION_ID=\"20.04\"\nPRETTY_NAME=\"Ubuntu 20.04.6 LTS\"\n",
+            "warning: Ubuntu 20.04.6 LTS is not a tested distribution",
+        ),
+        ("ID=arch\n", "warning: arch is not a tested distribution"),
+    ] {
+        let f = Fixture::new();
+        f.os_release(os_release);
+        let output = all_in_one(&f, &["--no-domain"], &[]);
+        let log = stderr(&output);
+        // A warning never stops the installation.
+        assert!(output.status.success(), "{log}");
+        assert!(log.contains(expected), "expected {expected:?} in {log}");
+    }
+    let f = Fixture::new();
+    fs::remove_file(f.dir.path().join("os-release")).unwrap();
+    let output = all_in_one(&f, &["--no-domain"], &[]);
+    assert!(output.status.success());
+    assert!(stderr(&output).contains("warning: cannot identify the distribution"));
+}
+
+#[test]
+fn a_missing_docker_is_installed_unless_refused() {
+    let rocky = "ID=\"rocky\"\nVERSION_ID=\"9.4\"\nPRETTY_NAME=\"Rocky Linux 9.4\"\n";
+    for (os_release, expected) in [
+        (
+            UBUNTU,
+            &["would run: sh get-docker.sh (downloaded from https://get.docker.com)"][..],
+        ),
+        (
+            rocky,
+            &[
+                "would run: dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo",
+                "would run: dnf -y install docker-ce docker-ce-cli containerd.io",
+            ],
+        ),
+    ] {
+        let f = Fixture::new();
+        f.os_release(os_release);
+        let path = f.path_without_docker();
+        let output = all_in_one(&f, &["--no-domain"], &[("PATH", &path)]);
+        let log = stderr(&output);
+        assert!(output.status.success(), "{log}");
+        assert!(
+            log.contains("Docker is not installed: installing it"),
+            "{log}"
+        );
+        for line in expected {
+            assert!(log.contains(line), "missing {line:?} in\n{log}");
+        }
+        assert!(
+            log.contains("would run: systemctl enable --now docker"),
+            "{log}"
+        );
+        // Docker comes before the download.
+        assert!(
+            log.find("Docker is not installed") < log.find("downloading"),
+            "{log}"
+        );
+    }
+
+    // Refused, or not installable here: nothing is downloaded.
+    for (args, os_release, error) in [
+        (
+            &["--no-domain", "--no-install-docker"][..],
+            UBUNTU,
+            "Docker is not installed: install it",
+        ),
+        (
+            &["--no-domain"],
+            "ID=gentoo\n",
+            "cannot be installed automatically on gentoo",
+        ),
+    ] {
+        let f = Fixture::new();
+        f.os_release(os_release);
+        let path = f.path_without_docker();
+        let output = all_in_one(&f, args, &[("PATH", &path)]);
+        let log = stderr(&output);
+        assert!(!output.status.success(), "{log}");
+        assert!(log.contains(error), "{args:?}: expected {error:?} in {log}");
+        assert!(!log.contains("downloading"), "{log}");
+        assert_eq!(fs::read_dir(f.root()).unwrap().count(), 0, "{log}");
+    }
+    let f = Fixture::new();
+    let output = all_in_one(
+        &f,
+        &["--no-domain"],
+        &[
+            ("PATH", &f.path_without_docker()),
+            ("ZEFIR_INSTALL_DOCKER", "0"),
+        ],
+    );
+    assert!(stderr(&output).contains("Docker is not installed: install it"));
 }

@@ -53,26 +53,82 @@ mode must already be at `/usr/local/bin/zefir-control` (all-in-one) or
 
 ### From a release: `install.sh`
 
-`deploy/install.sh` (POSIX `sh`, served by every Control Plane at
-`GET /install.sh`, see [multi-server](multi-server.md#install-script))
-downloads the binaries and verifies each one against the release's
-`SHA256SUMS` before installing anything. What it does depends on its
-standard input:
-
-| How it runs | What happens |
-|---|---|
-| `curl … \| sh` (stdin is not a terminal), or `ZEFIR_INTERACTIVE=0` | Non-interactive **agent** installation: downloads `zefir-agent`, creates the user, the directories and the unit, enrolls (with `--cp`) and starts the service. |
-| `sh install.sh` from a terminal (`ZEFIR_INTERACTIVE=auto`, the default), or `ZEFIR_INTERACTIVE=1` | **Hand-over**: installs `zefir`, `zefir-control` and `zefir-agent`, then `exec`s `zefir install`, passing `--cp` (as `--mode agent --cp …`), `--ca-sha256`, `--name`, `--tags` and `--force` along, and the token through `ZEFIR_ENROLL_TOKEN`. Without `--cp` the installer asks for the mode. |
+`deploy/install.sh` (POSIX `sh`, attached to every release and served by
+every Control Plane at `GET /install.sh`, see
+[multi-server](multi-server.md#install-script)) checks the distribution,
+installs Docker when it is missing, downloads the binaries and verifies each
+one against the release's `SHA256SUMS` before installing anything:
 
 ```bash
-# Interactive: download first, so stdin stays the terminal
-curl -fsSLO https://cp.example.com/install.sh && sudo sh install.sh
+# A new server, unattended (cloud-init, CI):
+curl -fsSL https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh \
+  | sudo sh -s -- --domain cp.example.com --acme-email ops@example.com
+
+# The same, asking for the domain and the email on the terminal:
+curl -fsSL https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh | sudo sh
 ```
 
-All-in-one is only reachable through the hand-over (or `zefir install`
-directly); the piped path always installs an agent. `install.sh --help`
-lists every option (`--version`, `--dry-run`, …) and variable
-(`ZEFIR_RELEASE_URL`, `ZEFIR_TARGET`, …).
+**Mode.** With `--cp` or `ZEFIR_ENROLL_TOKEN` it installs an **agent** (the
+command a Control Plane prints for a new node); otherwise **all-in-one**.
+`--mode all-in-one|agent` forces one.
+
+| Mode and input | What happens |
+|---|---|
+| all-in-one with `--domain` (or `ZEFIR_DOMAIN`) or `--no-domain` | Installs `zefir`, `zefir-control` and `zefir-agent`, then runs `zefir install --mode all-in-one --domain … [--acme-email …] --yes`: the [DNS check](#dns-check), the installation, the wait and the final message with the dashboard's address and the setup token. |
+| all-in-one without a domain, with a terminal | The same binaries, then the [interactive installer](#the-interactive-installer), which asks for the domain. Piped (`curl … \| sudo sh`), it reads the terminal through `/dev/tty`. |
+| all-in-one without a domain and without any terminal | Fails before changing anything, printing the command to run with `--domain` (or `--no-domain`). |
+| agent, piped (stdin is not a terminal) | Non-interactive: downloads `zefir-agent`, creates the user, the directories and the unit, enrolls (with `--cp`) and starts the service. |
+| agent, from a terminal (`sh install.sh`) | Hand-over to `zefir install --mode agent …`, the token through `ZEFIR_ENROLL_TOKEN`. |
+
+`ZEFIR_INTERACTIVE=0` never starts the interactive installer, `1` always
+does; a dry run or a staged install (`DESTDIR`) never does on its own.
+
+| Option | Variable | Meaning |
+|---|---|---|
+| `--domain HOST` | `ZEFIR_DOMAIN` | All-in-one: the dashboard's domain (passed to `zefir install`). |
+| `--acme-email EMAIL` | `ZEFIR_ACME_EMAIL` | Let's Encrypt account email. |
+| `--no-domain` | | All-in-one without a domain (dashboard on `127.0.0.1:8443`). |
+| `--skip-dns-check` | | Passed to `zefir install`. |
+| `--migrate all\|none\|NAMES` | | Passed to `zefir install` (default: nothing is migrated). |
+| `--mode all-in-one\|agent` | | Forces the mode. |
+| `--install-docker`, `--no-install-docker` | `ZEFIR_INSTALL_DOCKER=auto\|1\|0` | Install Docker when it is missing (default), or fail instead. |
+| `--cp`, `--ca-sha256`, `--token`, `--name`, `--tags`, `--force` | `ZEFIR_ENROLL_TOKEN` | Agent enrollment ([multi-server](multi-server.md#install-script)). |
+| `--version V` | `ZEFIR_VERSION` | The release to install (default: the script's own). |
+| `--dry-run` | | Download and verify, then print what would change. |
+| | `ZEFIR_RELEASE_URL`, `ZEFIR_TARGET` | A mirror; another target ([release assets](#release-assets)). |
+
+**`sudo` and variables.** `sudo` resets the environment, so
+`ZEFIR_DOMAIN=… curl … | sudo sh` loses the variable. Give it after `sudo`,
+or use the flags:
+
+```bash
+curl -fsSL https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh \
+  | sudo ZEFIR_DOMAIN=cp.example.com ZEFIR_ACME_EMAIL=ops@example.com sh
+```
+
+**Distributions.** systemd and root are required. Tested (tier 1): Ubuntu
+22.04 and 24.04, Debian 12 and 13. Best effort (tier 2): Rocky Linux and
+AlmaLinux 9, Fedora. Any other distribution (read from `/etc/os-release`) gets
+a warning and the installation continues: the binaries are static, but
+Docker's installation and the services are only tested on the ones above.
+
+**Docker.** When `docker` is missing, the script installs it before
+downloading anything else, unless `--no-install-docker`:
+
+| Distribution (`ID`) | Method |
+|---|---|
+| `ubuntu`, `debian`, `raspbian`, `fedora` | Docker's convenience script, `https://get.docker.com` (Docker CE and the Compose plugin) |
+| `centos`, `rocky`, `almalinux` | `dnf` with Docker's CentOS repository (`download.docker.com/linux/centos/docker-ce.repo`) |
+| `rhel` | `dnf` with Docker's RHEL repository |
+| others | Fails: install Docker yourself, then run the script again |
+
+Then `systemctl enable --now docker` and `docker info` must answer. The
+convenience script is a second remote script run as root, not pinned to a
+version: install Docker yourself first (and pass `--no-install-docker`) to
+avoid it.
+
+**Truncation.** The whole script runs from a function called on its last
+line: a download cut short while piping runs nothing.
 
 ### Release assets
 
