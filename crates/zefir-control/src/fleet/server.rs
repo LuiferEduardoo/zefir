@@ -14,7 +14,9 @@ use zefir_agent::monitor::{ControlLink, Heartbeat};
 use zefir_agent::wire::proto::agent_service_server::AgentService;
 use zefir_agent::wire::{AgentMessage, ControlMessage, Hello, Welcome, proto};
 use zefir_domain::ports::{Clock, NodeRepository, RepositoryError, SecretCipher};
-use zefir_domain::{EnrollClaim, NodeId, NodeName, NodeRecord, NodeTag, OutboxPayload};
+use zefir_domain::{
+    DesiredSnapshot, EnrollClaim, NodeId, NodeName, NodeRecord, NodeTag, OutboxPayload,
+};
 use zeroize::Zeroizing;
 
 use super::link::{NodeLink, Sessions};
@@ -87,6 +89,24 @@ impl FleetServer {
     pub fn with_enrollment(mut self, enrollment: Arc<dyn Enrollment>) -> Self {
         self.enrollment = Some(enrollment);
         self
+    }
+
+    /// Sends the desired state of `desired` after each `Welcome` (replaces
+    /// [`FleetPorts::desired`]).
+    #[must_use]
+    pub fn with_desired(mut self, desired: Arc<dyn DesiredSource>) -> Self {
+        self.ports.desired = Some(desired);
+        self
+    }
+
+    /// Sends `snapshot` to `node` now, if it holds a session (an offline node
+    /// gets a fresh one after its next `Welcome`). Returns whether it was
+    /// queued on a session.
+    #[must_use = "whether the snapshot was queued on a session"]
+    pub fn push_desired(&self, node: NodeId, snapshot: DesiredSnapshot) -> bool {
+        self.sessions
+            .get(node)
+            .is_some_and(|link| link.send(ControlMessage::DesiredSnapshot(snapshot)))
     }
 
     fn enrollment(&self) -> Result<&Arc<dyn Enrollment>, Status> {

@@ -640,10 +640,10 @@ struct RemoteAgents {
     ca: Arc<CertificateAuthority>,
 }
 
-/// Builds the fleet server (with enrollment), attaches the remote nodes to the
-/// fleet and serves it on the `[grpc]` listener until `shutdown`; if the
-/// listener fails, the Control Plane shuts down (no remote node could reach
-/// it).
+/// Builds the fleet server (with enrollment and the desired state of each
+/// node), attaches the remote nodes to the fleet and serves it on the
+/// `[grpc]` listener until `shutdown`; if the listener fails, the Control
+/// Plane shuts down (no remote node could reach it).
 async fn serve_remote_agents(
     app: &Arc<ControlPlane>,
     remote: RemoteAgents,
@@ -657,7 +657,11 @@ async fn serve_remote_agents(
         ca,
     } = remote;
     let tls = grpc_tls(&settings, files, &ca, tasks, shutdown)?;
-    let fleet = Arc::new(fleet.with_enrollment(app.enrollment_service()));
+    let fleet = Arc::new(
+        fleet
+            .with_enrollment(app.enrollment_service())
+            .with_desired(app.desired_source()),
+    );
     app.attach_remote_nodes(&fleet).await?;
     let listen = settings.listen;
     let listener = tokio::net::TcpListener::bind(listen)

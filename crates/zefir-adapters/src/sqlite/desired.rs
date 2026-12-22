@@ -215,6 +215,7 @@ fn spec_from(json: &str, revision: i64) -> Result<DesiredSpec, RepositoryError> 
         stop_grace: duration(s.stop_grace_ms)?,
         desired_state: field(&s.desired_state)?,
         shed: s.shed,
+        placement: None,
         created_at: Timestamp::from_millis(s.created_at),
         updated_at: Timestamp::from_millis(s.updated_at),
     };

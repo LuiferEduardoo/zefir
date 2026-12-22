@@ -1,14 +1,16 @@
 //! Priority Shedding use cases: the node's status, its policy and operator
 //! actions. The agent owns shedding; the Control Plane only relays.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use zefir_agent::shedding::ShedStatus;
-use zefir_domain::{Service, ServiceId};
+use zefir_domain::{NodeId, Service, ServiceId};
 
 pub use zefir_agent::node::{RecoveryInput, ShedPolicyInput, TriggerInput};
 
+use super::placement::placed_or_none;
 use super::{AppError, ControlPlane};
+use crate::fleet::DirectoryEntry;
 
 impl ControlPlane {
     /// The node's shedding state.
@@ -59,21 +61,30 @@ impl ControlPlane {
         Ok(self.agent()?.pause_shedding(paused).await?)
     }
 
-    /// Services the agent has shed (empty without an agent or shedding: the
-    /// agent owns this truth, `cp.db` does not track it).
-    pub(super) async fn shed_ids(&self) -> HashSet<ServiceId> {
-        let Some(agent) = self.agent_if_any() else {
-            return HashSet::new();
-        };
-        agent.shedding().await.map_or_else(
-            |_| HashSet::new(),
-            |status| status.state.shed.iter().map(|e| e.service.id).collect(),
-        )
+    /// Services the agents of `nodes` have shed (a node without shedding, or
+    /// unreachable, sheds nothing: the agents own this truth, `cp.db` does not
+    /// track it).
+    pub(super) async fn shed_ids(&self, nodes: &[DirectoryEntry]) -> HashSet<ServiceId> {
+        let mut shed = HashSet::new();
+        for node in nodes {
+            if let Ok(status) = node.agent.shedding().await {
+                shed.extend(status.state.shed.iter().map(|e| e.service.id));
+            }
+        }
+        shed
     }
 
-    /// Sets `shed` on `services` from the agent's view.
+    /// Sets `shed` on `services` from the view of the nodes they are placed
+    /// on.
     pub(super) async fn mark_shed(&self, services: &mut [Service]) {
-        let shed = self.shed_ids().await;
+        let nodes: BTreeSet<NodeId> = match self.node_views().await {
+            Ok(views) => services
+                .iter()
+                .flat_map(|service| placed_or_none(service, &views))
+                .collect(),
+            Err(_) => BTreeSet::new(),
+        };
+        let shed = self.shed_ids(&self.reachable(&nodes)).await;
         for service in services {
             service.shed = shed.contains(&service.id);
         }

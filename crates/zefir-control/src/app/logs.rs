@@ -88,7 +88,8 @@ struct LogState {
 }
 
 impl ControlPlane {
-    /// Streams the output of a service's live container, from its node's agent.
+    /// Streams the output of a service's live container, from the agent of the
+    /// first node it is placed on.
     ///
     /// # Errors
     ///
@@ -103,7 +104,7 @@ impl ControlPlane {
     ) -> Result<ServiceLogs, AppError> {
         let options = input.to_options()?;
         let (project, service) = self.find_service(project, service).await?;
-        let agent = self.agent()?;
+        let agent = self.primary_node(&service).await?.agent;
         let slot = Arc::clone(&self.log_slots)
             .try_acquire_owned()
             .map_err(|_| {

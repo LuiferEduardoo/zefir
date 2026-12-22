@@ -245,7 +245,8 @@ Service body:
              "healthy_threshold": 3, "unhealthy_threshold": 3 },
   "stop_grace_secs": 20,
   "migrate_cmd": ["./api", "migrate"],
-  "domains": ["api.example.com"]
+  "domains": ["api.example.com"],
+  "placement": "tags:prod"
 }
 ```
 
@@ -258,13 +259,24 @@ Service body:
 | `probe` | TCP on `port` | Readiness check for deployments: `kind` is `http` (2xx/3xx on `path`) or `tcp`. `healthy_threshold` consecutive successes are required. |
 | `migrate_cmd` | none | Run in an ephemeral container of the new image before each deployment; a non-zero exit aborts it. |
 | `domains` | `[]` | Hostnames, unique across the Control Plane, served with automatic HTTPS. |
+| `placement` | none | The nodes the service runs on: `node:<name>` or `tags:<tag>,<tag>` (every node carrying **all** the tags; returned sorted). `null` (or none on creation) means the default node: the local node with `serve --with-agent`, otherwise the only node. **Absent in a `PUT` keeps the current placement**; `null` removes it. See [multi-server](multi-server.md#placement). |
 
 The service response echoes these fields, plus `id`, `project_id`,
-`desired_state`, `shed` (whether the node's agent has it [shed](shedding.md)
-right now; `false` without an agent), `created_at` and `updated_at`. Plain `env` is returned as
+`desired_state`, `shed` (whether the agent of a node it is placed on has it
+[shed](shedding.md) right now; `false` without an agent), `created_at` and
+`updated_at`. Plain `env` is returned as
 variable **names** only; in a `PUT`, a variable set to `null` keeps its current
 value (so a client can edit a service without knowing every value; `400` if it
 has none).
+
+Deploys, rollbacks, start, stop, restart, logs, metrics and health of a service
+go to the nodes its placement selects (logs, metrics and health to the first
+one, by name). They answer `409` when the placement selects no node (an
+unknown or revoked node, tags no node carries, or no placement on a fleet of
+several remote nodes and no local node: "set a placement"), and a deploy or
+rollback also when it selects several nodes (fan-out deploys are not available
+yet). Changing a placement removes the service from the nodes that no longer
+match (best effort); nodes that start matching run it after the next deploy.
 
 ## Secrets
 
@@ -427,8 +439,8 @@ sealed at rest and **never returned**. `min_severity` is `info`, `warning`
 
 ## Nodes
 
-Remote nodes join by [enrollment](multi-server.md#enrollment). These routes
-answer `503` without the `[grpc]` listener.
+Remote nodes join by [enrollment](multi-server.md#enrollment). The enrollment
+token routes answer `503` without the `[grpc]` listener.
 
 | Method | Path | Scope | Body | Response |
 |---|---|---|---|---|
@@ -436,6 +448,7 @@ answer `503` without the `[grpc]` listener.
 | `POST` | `/nodes/enroll-tokens` | `admin` | `{"name"?: "edge-1", "tags"?: ["prod"], "ttl_secs"?: 900}` (or no body) | `201` token with `"token": "zfe_…"`, shown **once** |
 | `DELETE` | `/nodes/enroll-tokens/{id}` | `admin` | | `204`; `404` if no unused token has this id |
 | `DELETE` | `/nodes/{node}` | `admin` | | `200` the revoked node; `404` unknown, `409` the local node |
+| `PUT` | `/nodes/{node}/tags` | `admin` | `{"tags": ["prod", "arm64"]}` | `200` the node; `404` unknown, `409` revoked |
 
 An enrollment token: `{"id", "node_name", "tags", "created_by", "created_at",
 "expires_at", "used_at", "node_id"}`. `node_name` and `tags` are what the
@@ -469,6 +482,12 @@ refused from then on (terminal). The response is the node:
   "created_at": 1767225000000
 }
 ```
+
+`PUT /nodes/{node}/tags` replaces every tag of a node (the local node
+included) and answers the node. Services placed by tag follow at once: the
+services the node no longer matches are removed from it (best effort), and a
+remote node's cached desired state is updated; services it starts matching run
+there after their next deploy. Audited as `node.tags_set`.
 
 On the server: `zefir-control node token create [--name N] [--tag T]…
 [--ttl-mins M]` and `zefir-control node revoke --name N`.

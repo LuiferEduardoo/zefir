@@ -7,8 +7,8 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use crate::{
-    DomainId, EnvKey, Hostname, ImageRef, ProbeSpec, ProjectId, SecretRef, ServiceId, ServiceName,
-    Timestamp, ValidationError,
+    DomainId, EnvKey, Hostname, ImageRef, Placement, ProbeSpec, ProjectId, SecretRef, ServiceId,
+    ServiceName, Timestamp, ValidationError,
 };
 
 /// Priority of a service when the node runs out of resources (Priority Shedding, M4).
@@ -210,6 +210,10 @@ pub struct Service {
     /// Set by Priority Shedding (M4): the service is stopped to protect the node and
     /// its routes answer `503`. Reconcilers must not restart a shed service.
     pub shed: bool,
+    /// The nodes the service runs on; `None` for the fleet's default node
+    /// (see [`crate::resolve`]). Control Plane intent only: agents receive
+    /// services without it.
+    pub placement: Option<Placement>,
     /// Creation time.
     pub created_at: Timestamp,
     /// Last update time.
@@ -245,6 +249,7 @@ impl Service {
             stop_grace: Self::DEFAULT_STOP_GRACE,
             desired_state: DesiredState::default(),
             shed: false,
+            placement: None,
             created_at,
             updated_at: created_at,
         }

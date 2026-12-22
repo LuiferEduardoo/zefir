@@ -9,6 +9,7 @@ mod enroll;
 mod fleet;
 mod logs;
 mod monitoring;
+mod placement;
 mod secrets;
 mod shedding;
 
@@ -29,7 +30,7 @@ use zefir_domain::ports::{
     UserRepository, WebhookRepository,
 };
 use zefir_domain::{
-    LoginThrottle, Project, ProjectName, Release, SecretScope, Service, ServiceName,
+    LoginThrottle, NodeView, Project, ProjectName, Release, SecretScope, Service, ServiceName,
     ValidationError,
 };
 use zeroize::Zeroizing;
@@ -42,7 +43,7 @@ use crate::webhook::WebhookError;
 pub use accounts::{ClientInfo, SessionGrant};
 pub use audit::{AuditEvent, anonymous};
 pub use auth::{Credentials, NewToken, Principal};
-pub use catalog::{ProbeInput, ProjectInput, ServiceInput};
+pub use catalog::{PlacementInput, ProbeInput, ProjectInput, ServiceInput};
 pub use enroll::{CreatedEnrollToken, EnrollmentPorts, NewEnrollToken};
 pub use fleet::LocalAgent;
 pub use logs::{
@@ -223,6 +224,8 @@ pub struct ControlPlane {
     setup_token: Mutex<Option<Zeroizing<String>>>,
     /// Serializes first-run setups.
     setup_lock: tokio::sync::Mutex<()>,
+    /// Serializes desired-state pushes, so each node gets them in order.
+    desired_push: tokio::sync::Mutex<()>,
     /// A hash verified when a login names an unknown user, so the response time
     /// does not reveal which usernames exist.
     dummy_hash: OnceCell<String>,
@@ -270,6 +273,7 @@ impl ControlPlane {
             throttle: Mutex::new(LoginThrottle::new()),
             setup_token: Mutex::new(None),
             setup_lock: tokio::sync::Mutex::new(()),
+            desired_push: tokio::sync::Mutex::new(()),
             dummy_hash: OnceCell::new(),
             password_slots: Semaphore::new(PASSWORD_SLOTS),
             log_slots: Arc::new(Semaphore::new(MAX_LOG_STREAMS)),
@@ -305,8 +309,10 @@ impl ControlPlane {
             .ok_or_else(|| AppError::Unavailable("monitoring is not enabled".to_owned()))
     }
 
-    /// The node operations without a node are sent to
-    /// ([`AgentDirectory::default_node`]).
+    /// The node that node-level operations without a node (host metrics,
+    /// health, shedding) are sent to ([`AgentDirectory::default_node`]).
+    /// Service operations go to the service's placement instead
+    /// ([`Self::service_nodes`]).
     fn target(&self) -> Result<DirectoryEntry, AppError> {
         self.fleet.default_node().map_err(|err| match err {
             NoDefaultNode::Empty => AppError::Unavailable(
@@ -320,11 +326,6 @@ impl ControlPlane {
     /// The agent of [`Self::target`].
     fn agent(&self) -> Result<Arc<dyn NodeAgent>, AppError> {
         Ok(self.target()?.agent)
-    }
-
-    /// The agent of [`Self::target`] for best-effort work, `None` without one.
-    fn agent_if_any(&self) -> Option<Arc<dyn NodeAgent>> {
-        self.fleet.default_node().ok().map(|entry| entry.agent)
     }
 
     /// Runs `task` in the background, tracked so [`Self::shutdown`] can wait for it.
@@ -402,8 +403,11 @@ pub(crate) async fn definition(
     Ok(def)
 }
 
-/// The services of this Control Plane, as the embedded agent's
-/// [`WorkloadSource`]: in all-in-one mode every service runs on the local node.
+/// The services placed on the local node, as the embedded agent's
+/// [`WorkloadSource`] (in all-in-one mode with a single node, every service).
+///
+/// Before the local node's `nodes` row exists (startup), services without a
+/// placement are listed: they default to the local node.
 #[derive(Clone)]
 pub struct RepositoryWorkloads {
     repos: Repositories,
@@ -420,10 +424,25 @@ impl RepositoryWorkloads {
 #[async_trait::async_trait]
 impl WorkloadSource for RepositoryWorkloads {
     async fn services(&self) -> Result<Vec<ServiceDefinition>, AgentError> {
+        let views: Vec<NodeView> = self
+            .repos
+            .nodes
+            .list()
+            .await?
+            .iter()
+            .map(NodeView::from)
+            .collect();
+        let local = views.iter().find(|view| view.local).map(|view| view.id);
         let mut definitions = Vec::new();
         for project in self.repos.projects.list().await? {
             for service in self.repos.services.list_by_project(project.id).await? {
-                definitions.push(definition(&self.repos, project.clone(), service).await?);
+                let here = match local {
+                    Some(local) => placement::placed_or_none(&service, &views).contains(&local),
+                    None => service.placement.is_none(),
+                };
+                if here {
+                    definitions.push(definition(&self.repos, project.clone(), service).await?);
+                }
             }
         }
         Ok(definitions)

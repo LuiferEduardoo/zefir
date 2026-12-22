@@ -11,8 +11,9 @@ Zefir gives you the parts of a PaaS that actually matter on a $5–$40 VPS — *
 > progress: a remote node can run `zefir-agent` over mutual TLS
 > ([multi-server](docs/multi-server.md)); the Control Plane runs an internal CA,
 > issues one-time enrollment tokens and revokes nodes, and agents enroll with
-> `zefir-agent enroll` and renew their certificates on their own; placement
-> and per-node routes are not done yet.
+> `zefir-agent enroll` and renew their certificates on their own; services are
+> placed on nodes by name or tags; fan-out deploys and per-node routes are not
+> done yet.
 > See [Roadmap](#roadmap).
 
 ## Why Zefir?

@@ -64,6 +64,8 @@ pub struct ServiceDto {
     pub desired_state: &'static str,
     pub shed: bool,
     pub domains: Vec<String>,
+    /// `node:<name>` or `tags:<tag>,<tag>`; `null` for the default node.
+    pub placement: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -104,6 +106,7 @@ impl ServiceDto {
             desired_state: s.desired_state.as_str(),
             shed: s.shed,
             domains: domains.iter().map(|d| d.hostname.to_string()).collect(),
+            placement: s.placement.as_ref().map(ToString::to_string),
             created_at: s.created_at.as_millis(),
             updated_at: s.updated_at.as_millis(),
         }

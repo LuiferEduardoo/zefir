@@ -75,7 +75,8 @@ impl ControlPlane {
         Ok(self.agent()?.metrics(query).await?)
     }
 
-    /// Metrics of a service's live container.
+    /// Metrics of a service's live container, from the first node it is placed
+    /// on.
     ///
     /// # Errors
     ///
@@ -88,7 +89,8 @@ impl ControlPlane {
     ) -> Result<MetricSeries, AppError> {
         let (_, service) = self.find_service(project, service).await?;
         let query = self.query(MetricSubject::Service(service.id), range)?;
-        Ok(self.agent()?.metrics(query).await?)
+        let node = self.primary_node(&service).await?;
+        Ok(node.agent.metrics(query).await?)
     }
 
     /// The health of every monitored service.
@@ -112,7 +114,9 @@ impl ControlPlane {
         service: &str,
     ) -> Result<Option<ServiceHealth>, AppError> {
         let (_, service) = self.find_service(project, service).await?;
-        Ok(self
+        let node = self.primary_node(&service).await?;
+        Ok(node
+            .agent
             .health()
             .await?
             .into_iter()

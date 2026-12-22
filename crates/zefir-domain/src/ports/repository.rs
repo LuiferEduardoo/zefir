@@ -1,6 +1,8 @@
 //! Persistence ports for the Control Plane's intent (projects, services, domains,
 //! secrets) and history.
 
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use thiserror::Error;
 
@@ -9,9 +11,10 @@ use crate::shedding::{ShedPolicy, ShedSnapshot};
 use crate::{
     AlertChannel, AlertChannelId, AlertRecord, ApiToken, ApiTokenId, AuditEntry, Deployment,
     DeploymentEvent, DeploymentId, DomainId, EnrollToken, EnrollTokenId, EnvKey, Hostname,
-    ImageRef, Node, NodeCertificate, NodeId, NodeName, NodeRecord, NodeStatus, Project, ProjectId,
-    ProjectName, Release, ReleaseId, SealedSecret, Secret, SecretScope, Service, ServiceDomain,
-    ServiceId, ServiceInstance, ServiceName, Session, SessionId, Timestamp, User, UserId, Username,
+    ImageRef, Node, NodeCertificate, NodeId, NodeName, NodeRecord, NodeStatus, NodeTag, Project,
+    ProjectId, ProjectName, Release, ReleaseId, SealedSecret, Secret, SecretScope, Service,
+    ServiceDomain, ServiceId, ServiceInstance, ServiceName, Session, SessionId, Timestamp, User,
+    UserId, Username,
 };
 
 /// A persistence failure.
@@ -473,6 +476,16 @@ pub trait NodeRepository: Send + Sync {
         id: NodeId,
         certificate: &NodeCertificate,
     ) -> Result<(), RepositoryError>;
+    /// Replaces the tags of a node (the placement of tag-placed services
+    /// follows them) and returns its record.
+    ///
+    /// [`RepositoryError::NotFound`] for an unknown node,
+    /// [`RepositoryError::Conflict`] for a revoked node.
+    async fn set_tags(
+        &self,
+        id: NodeId,
+        tags: &BTreeSet<NodeTag>,
+    ) -> Result<NodeRecord, RepositoryError>;
     /// Registers the node the Control Plane runs on (the single
     /// [`NodeRecord::local`] node) as online at `at`, running `version`:
     /// creates it named `name` the first time, otherwise renames it to `name`.

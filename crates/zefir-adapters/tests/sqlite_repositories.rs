@@ -70,6 +70,7 @@ fn full_service(project: &Project) -> Service {
     svc.stop_grace = Duration::from_millis(12_500);
     svc.desired_state = DesiredState::Stopped;
     svc.shed = true;
+    svc.placement = Some("tags:arm64,prod".parse().unwrap());
     svc
 }
 
@@ -194,6 +195,36 @@ async fn service_updates_replace_the_probe() {
     api.probe = None;
     r.services.update(&api).await.unwrap();
     assert_eq!(r.services.get(api.id).await.unwrap().unwrap().probe, None);
+
+    // Placements are written and cleared.
+    api.placement = Some("node:edge-1".parse().unwrap());
+    r.services.update(&api).await.unwrap();
+    assert_eq!(r.services.get(api.id).await.unwrap(), Some(api.clone()));
+    api.placement = None;
+    r.services.update(&api).await.unwrap();
+    assert_eq!(
+        r.services.get(api.id).await.unwrap().unwrap().placement,
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_stored_placement_is_corrupt() {
+    let pool = sqlite::open_in_memory(Schema::Control).await.unwrap();
+    let projects = SqliteProjectRepository::new(pool.clone());
+    let services = SqliteServiceRepository::new(pool.clone());
+    let shop = project("shop");
+    projects.insert(&shop).await.unwrap();
+    let api = service(&shop, "api");
+    services.insert(&api).await.unwrap();
+    sqlx::query("UPDATE services SET placement = 'somewhere'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        services.get(api.id).await.unwrap_err(),
+        RepositoryError::Corrupt(_)
+    ));
 }
 
 #[tokio::test]

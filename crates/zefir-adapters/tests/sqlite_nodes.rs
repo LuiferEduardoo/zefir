@@ -233,6 +233,52 @@ async fn nodes_are_inserted_with_their_certificate_and_found_by_it() {
 }
 
 #[tokio::test]
+async fn tags_are_replaced_except_on_revoked_nodes() {
+    let (repo, _) = repo().await;
+    let edge = node("edge-1", &["prod", "arm64"]);
+    repo.insert(&edge).await.unwrap();
+    let wanted: BTreeSet<NodeTag> = ["eu", "prod"]
+        .into_iter()
+        .map(|t| NodeTag::new(t).unwrap())
+        .collect();
+    let record = repo.set_tags(edge.id, &wanted).await.unwrap();
+    assert_eq!(record.node.tags, wanted);
+    assert_eq!(repo.get(edge.id).await.unwrap().unwrap().node.tags, wanted);
+    let record = repo.set_tags(edge.id, &BTreeSet::new()).await.unwrap();
+    assert!(record.node.tags.is_empty());
+
+    // The local node has tags too.
+    let local = repo
+        .register_local(&NodeName::new("main").unwrap(), "1.0.0", Timestamp::EPOCH)
+        .await
+        .unwrap();
+    let record = repo.set_tags(local.node.id, &wanted).await.unwrap();
+    assert_eq!(record.node.tags, wanted);
+    assert!(record.local);
+
+    assert!(matches!(
+        repo.set_tags(NodeId::generate(), &wanted)
+            .await
+            .unwrap_err(),
+        RepositoryError::NotFound { .. }
+    ));
+    repo.revoke(edge.id).await.unwrap();
+    assert!(matches!(
+        repo.set_tags(edge.id, &wanted).await.unwrap_err(),
+        RepositoryError::Conflict(_)
+    ));
+    assert!(
+        repo.get(edge.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .node
+            .tags
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn revoking_is_terminal_and_spares_the_local_node() {
     let (repo, _) = repo().await;
     let edge = node("edge-1", &[]);

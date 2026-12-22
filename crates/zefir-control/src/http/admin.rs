@@ -70,6 +70,7 @@ pub fn action_for(method: &Method, route: &str) -> String {
         ("POST", "/nodes/enroll-tokens", _) => "enroll_token.create",
         ("DELETE", "/nodes/enroll-tokens/{id}", _) => "enroll_token.delete",
         ("DELETE", "/nodes/{node}", _) => "node.revoke",
+        ("PUT", "/nodes/{node}/tags", _) => "node.tags_set",
         (method, _, _) => return format!("request.{}", method.to_ascii_lowercase()),
     };
     action.to_owned()
@@ -287,6 +288,7 @@ mod tests {
                 "enroll_token.create",
             ),
             (Method::DELETE, "/api/v1/nodes/{node}", "node.revoke"),
+            (Method::PUT, "/api/v1/nodes/{node}/tags", "node.tags_set"),
             (Method::POST, "/api/v1/auth/logout", "auth.logout"),
             (Method::PATCH, "/api/v1/somewhere", "request.patch"),
         ] {

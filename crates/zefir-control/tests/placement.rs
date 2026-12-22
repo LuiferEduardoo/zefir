@@ -1,0 +1,480 @@
+//! Placement end to end: a Control Plane serving two remote nodes with the real
+//! agent session (and, for the embedded agent's workloads, a local node). The
+//! desired state each node caches follows the services placed on it: after
+//! `Welcome`, on service, secret and tag changes; nodes that lose a service
+//! have it removed.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
+
+mod support;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use zefir_adapters::crypto::Argon2idHasher;
+use zefir_adapters::sqlite::{
+    SqliteApiTokenRepository, SqliteAuditRepository, SqliteDomainRepository,
+    SqliteProjectRepository, SqliteSecretRepository, SqliteServiceRepository,
+    SqliteSessionRepository, SqliteUserRepository, SqliteWebhookRepository,
+};
+use zefir_agent::monitor::WorkloadSource as _;
+use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
+use zefir_control::agent::NodeAgent;
+use zefir_control::app::{
+    AppError, ControlOptions, ControlPlane, LocalAgent, ProjectInput, Repositories,
+    RepositoryWorkloads, SecretTarget,
+};
+use zefir_domain::ports::{DesiredStateRepository as _, ManualClock, NodeRepository as _};
+use zefir_domain::{
+    DeployTrigger, Deployment, DeploymentStatus, Node, NodeId, NodeName, NodeTag, SecretValue,
+    ServiceId, Timestamp,
+};
+
+use support::{Cp, CpDb, Network, RemoteNode, eventually, fleet_config};
+
+/// The embedded agent of the local node: accepts everything, runs nothing.
+struct Idle;
+
+#[async_trait]
+impl NodeAgent for Idle {
+    async fn deploy(&self, request: DeployRequest) -> Result<Deployment, AgentError> {
+        Ok(request.deployment)
+    }
+    async fn recover(
+        &self,
+        deployment: Deployment,
+        _definition: ServiceDefinition,
+    ) -> Result<Deployment, AgentError> {
+        Ok(deployment)
+    }
+    async fn start(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+    async fn stop(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+    async fn restart(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+    async fn remove(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+    async fn sync_route(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+}
+
+fn tags(list: &[&str]) -> BTreeSet<NodeTag> {
+    list.iter().map(|t| NodeTag::new(*t).unwrap()).collect()
+}
+
+/// A Control Plane, its fleet server and two remote nodes: `edge-1`
+/// (`prod`) and `edge-2` (`prod`, `arm64`), not started.
+struct Harness {
+    app: Arc<ControlPlane>,
+    db: CpDb,
+    network: Arc<Network>,
+    edge1: Node,
+    edge2: Node,
+    _cp: Cp,
+    _dir: TempDir,
+}
+
+async fn harness(local: bool) -> Harness {
+    let dir = TempDir::new().unwrap();
+    let db = CpDb::open(&dir).await;
+    let network = Arc::new(Network::default());
+    let pool = db.pool.clone();
+    let repos = Repositories {
+        projects: Arc::new(SqliteProjectRepository::new(pool.clone())),
+        services: Arc::new(SqliteServiceRepository::new(pool.clone())),
+        domains: Arc::new(SqliteDomainRepository::new(pool.clone())),
+        secrets: Arc::new(SqliteSecretRepository::new(pool.clone())),
+        releases: db.releases.clone(),
+        deployments: db.deployments.clone(),
+        tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),
+        webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
+        users: Arc::new(SqliteUserRepository::new(pool.clone())),
+        sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
+        audit: Arc::new(SqliteAuditRepository::new(pool.clone())),
+        nodes: db.nodes.clone(),
+    };
+    let app = Arc::new(ControlPlane::new(
+        repos,
+        db.cipher.clone(),
+        Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
+        Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000))),
+        ControlOptions::default(),
+    ));
+    let mut nodes = Vec::new();
+    for (name, list) in [
+        ("edge-1", &["prod"][..]),
+        ("edge-2", &["prod", "arm64"][..]),
+    ] {
+        let node = Node {
+            id: NodeId::generate(),
+            name: NodeName::new(name).unwrap(),
+            tags: tags(list),
+            created_at: Timestamp::EPOCH,
+        };
+        db.nodes.insert(&node).await.unwrap();
+        nodes.push(node);
+    }
+    let local = local.then(|| LocalAgent {
+        name: NodeName::new("main").unwrap(),
+        agent: Arc::new(Idle),
+    });
+    app.start_fleet(local).await.unwrap();
+    let cp = Cp::start(&db, &network, fleet_config(), Some(app.desired_source()));
+    app.attach_remote_nodes(&cp.fleet).await.unwrap();
+    app.create_project(ProjectInput {
+        name: "shop".to_owned(),
+        internal_network: false,
+    })
+    .await
+    .unwrap();
+    let edge2 = nodes.pop().unwrap();
+    let edge1 = nodes.pop().unwrap();
+    Harness {
+        app,
+        db,
+        network,
+        edge1,
+        edge2,
+        _cp: cp,
+        _dir: dir,
+    }
+}
+
+impl Harness {
+    /// Starts the agent of `node` and waits until it holds a session.
+    async fn connect(&self, node: &Node) -> RemoteNode {
+        let remote = RemoteNode::start(node.id, &self.network).await;
+        eventually("the node to connect", || async {
+            self.db
+                .nodes
+                .get(node.id)
+                .await
+                .unwrap()
+                .is_some_and(|r| r.status.is_online())
+        })
+        .await;
+        remote
+    }
+
+    /// Creates `shop/<name>` (public, port 8080) with `placement`.
+    async fn service(&self, name: &str, placement: Value) -> ServiceId {
+        let (service, _) = self
+            .app
+            .create_service(
+                "shop",
+                serde_json::from_value(json!({
+                    "name": name,
+                    "image": "acme/api:1",
+                    "port": 8080,
+                    "placement": placement,
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        service.id
+    }
+
+    /// Replaces the placement of `shop/<name>`.
+    async fn place(&self, name: &str, placement: Value) {
+        self.app
+            .update_service(
+                "shop",
+                name,
+                serde_json::from_value(json!({
+                    "image": "acme/api:1",
+                    "port": 8080,
+                    "placement": placement,
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// Whether `node` caches `service` in its desired state.
+async fn caches(node: &RemoteNode, service: ServiceId) -> bool {
+    node.desired.get(service).await.unwrap().is_some()
+}
+
+#[tokio::test]
+async fn services_without_a_placement_need_one_on_a_fleet_of_remote_nodes() {
+    let h = harness(false).await;
+    h.service("api", Value::Null).await;
+    let err = h
+        .app
+        .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AppError::Conflict(message) if message.contains("set a placement")),
+        "{err}"
+    );
+    let err = h.app.start_service("shop", "api").await.unwrap_err();
+    assert!(matches!(err, AppError::Conflict(_)), "{err}");
+}
+
+#[tokio::test]
+async fn a_node_receives_its_services_after_welcome() {
+    let h = harness(false).await;
+    let arm = h.service("arm", json!("tags:arm64")).await;
+    let prod = h.service("prod", json!("tags:prod")).await;
+    let edge1 = h.connect(&h.edge1).await;
+    let edge2 = h.connect(&h.edge2).await;
+    eventually("edge-2 to cache both services", || async {
+        caches(&edge2, arm).await && caches(&edge2, prod).await
+    })
+    .await;
+    eventually("edge-1 to cache the prod service", || async {
+        caches(&edge1, prod).await
+    })
+    .await;
+    assert!(!caches(&edge1, arm).await, "edge-1 has no arm64 tag");
+}
+
+#[tokio::test]
+async fn intent_changes_push_the_desired_state_to_the_affected_nodes() {
+    let h = harness(false).await;
+    let edge1 = h.connect(&h.edge1).await;
+    let edge2 = h.connect(&h.edge2).await;
+
+    // A new service reaches the node it is placed on.
+    let api = h.service("api", json!("node:edge-2")).await;
+    eventually("edge-2 to cache the new service", || async {
+        caches(&edge2, api).await
+    })
+    .await;
+    assert!(!caches(&edge1, api).await);
+
+    // A secret change does not move the revision, but is pushed too.
+    let referencing = json!({
+        "image": "acme/api:1",
+        "port": 8080,
+        "secrets": ["TOKEN"],
+    });
+    h.app
+        .update_service("shop", "api", serde_json::from_value(referencing).unwrap())
+        .await
+        .unwrap();
+    let secret_keys = || async {
+        edge2
+            .desired
+            .get(api)
+            .await
+            .unwrap()
+            .map(|cached| {
+                cached
+                    .secrets
+                    .iter()
+                    .map(|s| s.key.to_string())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    eventually("edge-2 to cache the new definition", || async {
+        edge2
+            .desired
+            .get(api)
+            .await
+            .unwrap()
+            .is_some_and(|cached| !cached.spec.service.secrets.is_empty())
+    })
+    .await;
+    assert!(secret_keys().await.is_empty(), "no secret set yet");
+    h.app
+        .set_secret(
+            SecretTarget::Project("shop"),
+            "TOKEN",
+            SecretValue::new("s3cr3t"),
+        )
+        .await
+        .unwrap();
+    eventually("edge-2 to cache the secret", || async {
+        secret_keys().await == ["TOKEN"]
+    })
+    .await;
+    h.app
+        .delete_secret(SecretTarget::Project("shop"), "TOKEN")
+        .await
+        .unwrap();
+    eventually("edge-2 to drop the deleted secret", || async {
+        secret_keys().await.is_empty()
+    })
+    .await;
+    // No placement in the body keeps it.
+    h.app
+        .update_service(
+            "shop",
+            "api",
+            serde_json::from_value(json!({ "image": "acme/api:1", "port": 8080 })).unwrap(),
+        )
+        .await
+        .unwrap();
+
+    // Deployed there, then moved: edge-2 removes its container and forgets
+    // the service, edge-1 caches it (it runs after the next deployment).
+    let deployment = h
+        .app
+        .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap();
+    assert_eq!(deployment.node_id, Some(h.edge2.id));
+    h.db.wait_status(deployment.id, DeploymentStatus::Succeeded)
+        .await;
+    assert_eq!(edge2.fakes.running().len(), 1);
+    h.place("api", json!("node:edge-1")).await;
+    eventually("edge-2 to remove the service", || async {
+        !caches(&edge2, api).await && edge2.fakes.running().is_empty()
+    })
+    .await;
+    eventually("edge-1 to cache the moved service", || async {
+        caches(&edge1, api).await
+    })
+    .await;
+    assert!(edge1.fakes.running().is_empty(), "nothing deployed yet");
+
+    // Deleting the service drops it everywhere.
+    h.app.delete_service("shop", "api").await.unwrap();
+    eventually("edge-1 to forget the deleted service", || async {
+        !caches(&edge1, api).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn tag_changes_move_tag_placed_services() {
+    let h = harness(false).await;
+    let edge1 = h.connect(&h.edge1).await;
+    let edge2 = h.connect(&h.edge2).await;
+    let arm = h.service("arm", json!("tags:arm64")).await;
+    eventually("edge-2 to cache the arm64 service", || async {
+        caches(&edge2, arm).await
+    })
+    .await;
+
+    let record = h
+        .app
+        .set_node_tags("edge-1", &["arm64".to_owned(), "prod".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(record.node.tags, tags(&["arm64", "prod"]));
+    eventually("edge-1 to cache the arm64 service", || async {
+        caches(&edge1, arm).await
+    })
+    .await;
+
+    h.app
+        .set_node_tags("edge-2", &["prod".to_owned()])
+        .await
+        .unwrap();
+    eventually("edge-2 to drop the arm64 service", || async {
+        !caches(&edge2, arm).await
+    })
+    .await;
+    assert_eq!(
+        h.db.nodes.get(h.edge2.id).await.unwrap().unwrap().node.tags,
+        tags(&["prod"])
+    );
+
+    // Unknown and revoked nodes, bad tags.
+    assert!(matches!(
+        h.app.set_node_tags("ghost", &[]).await.unwrap_err(),
+        AppError::NotFound(_)
+    ));
+    assert!(matches!(
+        h.app
+            .set_node_tags("edge-1", &["Bad".to_owned()])
+            .await
+            .unwrap_err(),
+        AppError::Invalid(_)
+    ));
+    h.app.revoke_node("edge-2").await.unwrap();
+    assert!(matches!(
+        h.app.set_node_tags("edge-2", &[]).await.unwrap_err(),
+        AppError::Conflict(_)
+    ));
+}
+
+#[tokio::test]
+async fn the_embedded_agent_only_runs_services_placed_on_the_local_node() {
+    let h = harness(true).await;
+    for (name, placement) in [
+        ("default", Value::Null),
+        ("local", json!("node:main")),
+        ("edge", json!("node:edge-1")),
+        ("arm", json!("tags:arm64")),
+    ] {
+        h.service(name, placement).await;
+    }
+    let repos = Repositories {
+        projects: Arc::new(SqliteProjectRepository::new(h.db.pool.clone())),
+        services: Arc::new(SqliteServiceRepository::new(h.db.pool.clone())),
+        domains: Arc::new(SqliteDomainRepository::new(h.db.pool.clone())),
+        secrets: Arc::new(SqliteSecretRepository::new(h.db.pool.clone())),
+        releases: h.db.releases.clone(),
+        deployments: h.db.deployments.clone(),
+        tokens: Arc::new(SqliteApiTokenRepository::new(h.db.pool.clone())),
+        webhooks: Arc::new(SqliteWebhookRepository::new(h.db.pool.clone())),
+        users: Arc::new(SqliteUserRepository::new(h.db.pool.clone())),
+        sessions: Arc::new(SqliteSessionRepository::new(h.db.pool.clone())),
+        audit: Arc::new(SqliteAuditRepository::new(h.db.pool.clone())),
+        nodes: h.db.nodes.clone(),
+    };
+    let names = |definitions: Vec<ServiceDefinition>| {
+        definitions
+            .into_iter()
+            .map(|d| d.service.name.to_string())
+            .collect::<Vec<_>>()
+    };
+    let workloads = RepositoryWorkloads::new(repos);
+    assert_eq!(
+        names(workloads.services().await.unwrap()),
+        ["default", "local"]
+    );
+
+    // Tag the local node: the arm64 service follows.
+    h.app
+        .set_node_tags("main", &["arm64".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(
+        names(workloads.services().await.unwrap()),
+        ["arm", "default", "local"]
+    );
+
+    // The default service deploys to the local node, the others where placed.
+    let deployment = h
+        .app
+        .deploy("shop", "default", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap();
+    let local = h.app.fleet().local().unwrap().id;
+    assert_eq!(deployment.node_id, Some(local));
+    let err = h
+        .app
+        .deploy("shop", "arm", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AppError::Conflict(message) if message.contains("several nodes")),
+        "{err}"
+    );
+    // edge-1 is attached but has no session: the deployment is recorded on
+    // it and cannot run (it fails at once with fan-out, decision 3).
+    let queued = h
+        .app
+        .deploy("shop", "edge", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap();
+    assert_eq!(queued.node_id, Some(h.edge1.id));
+    h.app.shutdown().await;
+}

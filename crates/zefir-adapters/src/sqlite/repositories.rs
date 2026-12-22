@@ -153,7 +153,7 @@ macro_rules! select_services {
         concat!(
             "SELECT s.id, s.project_id, s.name, s.image, s.tier, s.public_port, s.env, ",
             "s.secret_keys, s.stop_grace_ms, s.desired_state, s.shed, s.created_at, ",
-            "s.updated_at, s.migrate_cmd, p.kind AS probe_kind, p.http_path AS probe_path, ",
+            "s.updated_at, s.migrate_cmd, s.placement, p.kind AS probe_kind, p.http_path AS probe_path, ",
             "p.port AS probe_port, p.interval_ms AS probe_interval_ms, ",
             "p.timeout_ms AS probe_timeout_ms, p.healthy_threshold AS probe_healthy, ",
             "p.unhealthy_threshold AS probe_unhealthy ",
@@ -242,6 +242,9 @@ fn service_from_row(row: &SqliteRow) -> Result<Service, RepositoryError> {
         stop_grace: duration(row, "stop_grace_ms")?,
         desired_state: parse::<DesiredState>(row, "desired_state")?,
         shed: get(row, "shed")?,
+        placement: get::<Option<String>>(row, "placement")?
+            .map(|raw| raw.parse().map_err(|e| corrupt("placement", e)))
+            .transpose()?,
         created_at: timestamp(row, "created_at")?,
         updated_at: timestamp(row, "updated_at")?,
     })
@@ -288,7 +291,7 @@ impl ServiceRepository for SqliteServiceRepository {
         sqlx::query(
             "INSERT INTO services (id, project_id, name, image, tier, public_port, env, \
              secret_keys, stop_grace_ms, desired_state, shed, created_at, updated_at, \
-             migrate_cmd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             migrate_cmd, placement) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(service.id.to_string())
         .bind(service.project_id.to_string())
@@ -304,6 +307,7 @@ impl ServiceRepository for SqliteServiceRepository {
         .bind(service.created_at.as_millis())
         .bind(service.updated_at.as_millis())
         .bind(encode_migrate_cmd(service.migrate_cmd.as_ref())?)
+        .bind(service.placement.as_ref().map(ToString::to_string))
         .execute(&mut *tx)
         .await
         .map_err(map_err)?;
@@ -316,7 +320,7 @@ impl ServiceRepository for SqliteServiceRepository {
         let result = sqlx::query(
             "UPDATE services SET name = ?, image = ?, tier = ?, public_port = ?, env = ?, \
              secret_keys = ?, stop_grace_ms = ?, desired_state = ?, shed = ?, updated_at = ?, \
-             migrate_cmd = ? WHERE id = ? AND project_id = ?",
+             migrate_cmd = ?, placement = ? WHERE id = ? AND project_id = ?",
         )
         .bind(service.name.as_str())
         .bind(service.image.as_str())
@@ -329,6 +333,7 @@ impl ServiceRepository for SqliteServiceRepository {
         .bind(service.shed)
         .bind(service.updated_at.as_millis())
         .bind(encode_migrate_cmd(service.migrate_cmd.as_ref())?)
+        .bind(service.placement.as_ref().map(ToString::to_string))
         .bind(service.id.to_string())
         .bind(service.project_id.to_string())
         .execute(&mut *tx)

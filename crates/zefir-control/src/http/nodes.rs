@@ -1,10 +1,11 @@
-//! Fleet administration endpoints (scope `admin`): node enrollment tokens and
-//! node revocation. Payloads are documented in `docs/api.md#nodes`.
+//! Fleet administration endpoints (scope `admin`): node enrollment tokens,
+//! node tags and node revocation. Payloads are documented in `docs/api.md#nodes`.
 //!
 //! - `GET /nodes/enroll-tokens`, `POST /nodes/enroll-tokens` (the response
 //!   carries the token and the install command, shown only once),
 //!   `DELETE /nodes/enroll-tokens/{id}` (withdraws an unused token).
 //! - `DELETE /nodes/{node}`: revokes a remote node.
+//! - `PUT /nodes/{node}/tags`: replaces a node's tags (tag placements follow).
 
 use std::time::Duration;
 
@@ -96,4 +97,20 @@ pub(super) async fn revoke_node(
     Path(node): Path<String>,
 ) -> ApiResult<Json<NodeDto>> {
     Ok(Json((&app.revoke_node(&node).await?).into()))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TagsBody {
+    /// The node's new tags (replacing every current one).
+    tags: Vec<String>,
+}
+
+/// `PUT /nodes/{node}/tags`: replaces the node's tags and returns it.
+pub(super) async fn set_node_tags(
+    State(app): State<AppState>,
+    Path(node): Path<String>,
+    Json(body): Json<TagsBody>,
+) -> ApiResult<Json<NodeDto>> {
+    Ok(Json((&app.set_node_tags(&node, &body.tags).await?).into()))
 }

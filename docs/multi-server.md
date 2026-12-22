@@ -8,9 +8,10 @@ Plane over **mutual TLS** and manages its node from its own database
 Nodes join through **enrollment** (the default): the Control Plane runs an
 internal certificate authority, an administrator creates a one-time token, and
 the new node trades it for a certificate. Operators who run their own CA can
-register nodes by certificate instead ([manual PKI](#manual-pki)). Routes
-without a node target the default node (the local node, otherwise the only
-node); placement across nodes is not available yet.
+register nodes by certificate instead ([manual PKI](#manual-pki)). Services
+run where their [placement](#placement) puts them; node-level routes (host
+metrics, health, shedding) target the default node (the local node, otherwise
+the only node).
 
 ```text
    remote node                                  Control Plane
@@ -186,6 +187,37 @@ The node is marked `revoked` (terminal): it leaves the fleet, its open session
 is closed at once (by the API; by the command line, at the node's next
 heartbeat, within 5 s) and every later connection or renewal is refused. The
 name stays taken by the revoked node. The local node cannot be revoked.
+
+## Placement
+
+A service's `placement` ([API](api.md#services)) picks its nodes:
+
+| Placement | Nodes |
+|---|---|
+| none | The default node: the local node with `serve --with-agent`, otherwise the only node. With several remote nodes and no local node, operations answer `409` "set a placement". |
+| `node:edge-1` | That node. |
+| `tags:prod,arm64` | Every node carrying **all** of these tags. |
+
+Revoked nodes are never selected, and a placement that selects no node is an
+error (`409`), never a silent no-op. Tags are set at enrollment or replaced
+with `PUT /api/v1/nodes/{node}/tags`.
+
+Every remote node caches the services placed on it (definition and secrets,
+re-sealed with its node key) in `agent.db`, so it keeps running them while the
+Control Plane is away. The Control Plane sends the complete set:
+
+- right after each `Welcome` (every reconnect);
+- when a service placed on the node is created, changed or deleted, when one of
+  its secrets (or a secret of its project) is set or deleted, and when the
+  node's tags change.
+
+A node that stops matching a placement (the placement or the node's tags
+changed) gets a `Remove` for the service: its containers and route go away.
+This is best effort: a node that is offline at that moment keeps the
+containers until it is told again (the service still leaves its cached desired
+state on its next session). A node that starts matching runs the service after
+its next deploy. Deploying to several nodes at once (fan-out) is not available
+yet: a deploy or rollback of a service placed on several nodes answers `409`.
 
 ## Manual PKI
 

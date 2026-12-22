@@ -12,6 +12,7 @@ use zefir_domain::{
 };
 
 use super::{AppError, ControlPlane};
+use crate::fleet::DirectoryEntry;
 
 impl ControlPlane {
     /// Queues a deployment of `image` and returns it (`queued`). The deployment runs
@@ -21,7 +22,9 @@ impl ControlPlane {
     /// # Errors
     ///
     /// `NotFound` service, `Invalid` image or definition (for example a referenced
-    /// secret that is not set), `Conflict` if a deployment is already running,
+    /// secret that is not set), `Conflict` if a deployment is already running or
+    /// the placement does not select exactly one node (`409` "set a placement"
+    /// for an unplaced service on a fleet without a default node),
     /// `Unavailable` without an agent.
     pub async fn deploy(
         &self,
@@ -91,15 +94,7 @@ impl ControlPlane {
         new_release: bool,
         trigger: DeployTrigger,
     ) -> Result<Deployment, AppError> {
-        let target = self.target()?;
-        // The agent owns the shed list: deploying a shed service would either
-        // resurrect it behind shedding's back or silently not run it.
-        if self.shed_ids().await.contains(&service.id) {
-            return Err(AppError::Conflict(format!(
-                "service `{}` is shed to protect the node; start it or release shedding first",
-                service.name
-            )));
-        }
+        let target = self.deploy_target(&service).await?;
         if let Some(active) = self
             .repos
             .deployments
@@ -187,6 +182,35 @@ impl ControlPlane {
             }
         });
         Ok(deployment)
+    }
+
+    /// The node a deployment of `service` runs on: the single node it is
+    /// placed on, which must not have shed it.
+    async fn deploy_target(&self, service: &Service) -> Result<DirectoryEntry, AppError> {
+        let target = match self.service_nodes(service).await?.as_slice() {
+            [only] => only.clone(),
+            several => {
+                return Err(AppError::Conflict(format!(
+                    "service `{}` is placed on {} nodes; deploying to several nodes is not \
+                     supported yet",
+                    service.name,
+                    several.len()
+                )));
+            }
+        };
+        // The agent owns the shed list: deploying a shed service would either
+        // resurrect it behind shedding's back or silently not run it.
+        if self
+            .shed_ids(std::slice::from_ref(&target))
+            .await
+            .contains(&service.id)
+        {
+            return Err(AppError::Conflict(format!(
+                "service `{}` is shed to protect the node; start it or release shedding first",
+                service.name
+            )));
+        }
+        Ok(target)
     }
 
     /// The last `limit` deployments of a service, most recent first.

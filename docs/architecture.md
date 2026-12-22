@@ -102,7 +102,8 @@ heartbeat and cleanup loops (pure policies live in `zefir_domain::monitor` and
 `zefir_domain::alert`). It depends on two traits that keep it transport-neutral:
 
 - `WorkloadSource`: the services assigned to the node (in all-in-one mode
-  `zefir_control::app::RepositoryWorkloads` reads `cp.db`; remote agents read
+  `zefir_control::app::RepositoryWorkloads` reads the services placed on the
+  local node from `cp.db`; remote agents read
   their `desired_services` through `zefir_agent::remote::LocalWorkloads`);
 - `ControlLink`: heartbeats, events and metric snapshots sent upward
   (`zefir_control::monitoring::MonitoringHub` in-process; on a remote node
@@ -186,7 +187,8 @@ session.
    revoked nodes (`PERMISSION_DENIED`) and agents of another major version
    (`FAILED_PRECONDITION`, before `Welcome`), and the local node (its agent is
    embedded), records the agent version from `Hello` (`nodes.agent_version`),
-   then answers `Welcome` and, when a `DesiredSource` is configured, a complete
+   then answers `Welcome` and, when a `DesiredSource` is configured (the
+   Control Plane's: every service placed on the node), a complete
    `DesiredSnapshot`.
 2. Liveness goes to `cp.db` through `NodeRepository`: `online` and
    `last_seen_at` (Control Plane clock) on `Hello` and every heartbeat,
@@ -233,9 +235,18 @@ local). Every node is a `nodes` row:
   the fleet server also ends the session of a node it finds revoked at a
   heartbeat (a revocation by another process).
 
-Operations without a node (every route today) target the default node: the
-local node, otherwise the only node; with several remote nodes and no local one
-they answer `409` until per-node routes exist. Each deployment records its node
+Service operations go to the nodes of the service's placement
+(`services.placement`: `node:<name>` or `tags:<tag>,…`), resolved by the pure
+`zefir_domain::resolve` over the `nodes` rows (the local row only while the
+embedded agent runs): without a placement, the default node (the local node,
+otherwise the only node; `409` "set a placement" with several remote nodes and
+no local one). Node-level operations (host metrics, health, shedding) target the
+default node until per-node routes exist. `ControlPlane::desired_source` is the
+fleet server's `DesiredSource`, and `ControlPlane::push_desired` sends a remote
+node a fresh complete `DesiredSnapshot` (`FleetServer::push_desired`) when a
+service placed on it, a secret of such a service, or its tags change; nodes a
+service leaves get a `Remove`. The embedded agent's `RepositoryWorkloads` lists
+only the services placed on the local node. Each deployment records its node
 (`deployments.node_id`) and the deploy lock is one active deployment per
 service and node. The local node's deploy outcome comes back from
 `NodeAgent::deploy` and raises its alert there; a remote node's comes through

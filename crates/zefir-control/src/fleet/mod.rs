@@ -59,7 +59,7 @@ use zefir_domain::{DesiredSnapshot, EnrollClaim, Node, NodeId, NodeRecord};
 use zeroize::Zeroizing;
 
 pub use directory::{AgentDirectory, DirectoryEntry, NoDefaultNode};
-pub use remote::RemoteAgent;
+pub use remote::{RemoteAgent, open_definition};
 pub use server::{FleetPorts, FleetServer};
 pub use sink::{ProgressPorts, ProgressSink, SnapshotOutcome};
 
@@ -187,7 +187,8 @@ pub trait Enrollment: Send + Sync {
 }
 
 /// The desired state the Control Plane wants a node to cache, sent as a
-/// complete `DesiredSnapshot` right after each `Welcome`.
+/// complete `DesiredSnapshot` right after each `Welcome` (pushes on intent
+/// changes go through [`FleetServer::push_desired`]).
 #[async_trait]
 pub trait DesiredSource: Send + Sync {
     /// The services `node` should know about, with plaintext secrets; `None`

@@ -984,6 +984,129 @@ async fn null_env_values_keep_the_current_value() {
 }
 
 #[tokio::test]
+async fn placements_are_part_of_the_service_api() {
+    let h = harness().await;
+    h.shop().await;
+    let (_, body) = h.api("GET", "/projects/shop/services/api", None).await;
+    assert_eq!(body["placement"], Value::Null);
+    let service = |placement: Option<Value>| {
+        let mut body = json!({ "image": "ghcr.io/acme/api:1", "port": 8080 });
+        if let Some(placement) = placement {
+            body["placement"] = placement;
+        }
+        body
+    };
+    let put = |body: Value| h.api("PUT", "/projects/shop/services/api", Some(body));
+
+    // A tag no node carries: the service is unplaceable until a node has it.
+    let (status, body) = put(service(Some(json!("tags:prod,eu")))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["placement"], "tags:eu,prod");
+    let (status, body) = h
+        .api(
+            "POST",
+            "/projects/shop/services/api/deployments",
+            Some(json!({ "image": "ghcr.io/acme/api:2" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("tags:eu,prod"),
+        "{body}"
+    );
+    let (status, _) = h
+        .api("POST", "/projects/shop/services/api/stop", None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Tagging the local node places the service there.
+    let (status, body) = h
+        .api(
+            "PUT",
+            "/nodes/local/tags",
+            Some(json!({ "tags": ["prod", "eu", "prod"] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["tags"], json!(["eu", "prod"]));
+    assert_eq!(body["local"], true);
+    h.deployed().await;
+
+    // Absent keeps the placement, `null` removes it.
+    let (_, body) = put(service(None)).await;
+    assert_eq!(body["placement"], "tags:eu,prod");
+    let (_, body) = put(service(Some(Value::Null))).await;
+    assert_eq!(body["placement"], Value::Null);
+    let (status, body) = put(service(Some(json!("node:local")))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["placement"], "node:local");
+
+    for bad in ["local", "node:", "tags:", "tags:Prod", "zone:eu"] {
+        let (status, body) = put(service(Some(json!(bad)))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+    let (status, body) = h
+        .api(
+            "POST",
+            "/projects/shop/services",
+            Some(json!({ "name": "web", "image": "web:1", "placement": "node:ghost" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["placement"], "node:ghost");
+    let (status, body) = h
+        .api("POST", "/projects/shop/services/web/start", None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("ghost"), "{body}");
+
+    // A service placed by tag leaves the node that loses the tag.
+    put(service(Some(json!("tags:prod")))).await;
+    h.agent.calls.lock().unwrap().clear();
+    let (status, _) = h
+        .api("PUT", "/nodes/local/tags", Some(json!({ "tags": [] })))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(*h.agent.calls.lock().unwrap(), ["remove api"]);
+}
+
+#[tokio::test]
+async fn node_tags_are_validated() {
+    let h = harness().await;
+    let (status, _) = h
+        .api("PUT", "/nodes/ghost/tags", Some(json!({ "tags": [] })))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = h
+        .api("PUT", "/nodes/local/tags", Some(json!({ "tags": ["Bad"] })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = h
+        .api("PUT", "/nodes/local/tags", Some(json!({ "labels": [] })))
+        .await;
+    assert!(status.is_client_error(), "{status}");
+    let token = h.token_with(Scope::Deploy).await;
+    let (status, _, _) = h
+        .call(
+            "PUT",
+            "/api/v1/nodes/local/tags",
+            Some(json!({ "tags": [] })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, audit) = h.api("GET", "/audit", None).await;
+    assert!(
+        audit
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["action"] == "node.tags_set"),
+        "{audit}"
+    );
+}
+
+#[tokio::test]
 async fn recent_deployments_span_every_service() {
     let h = harness().await;
     h.shop().await;

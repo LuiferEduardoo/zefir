@@ -152,6 +152,8 @@ impl FromProto<pb::Service> for Service {
             stop_grace: Duration::from_millis(proto.stop_grace_ms),
             desired_state: decode_desired_state("service.desired_state", proto.desired_state)?,
             shed: proto.shed,
+            // Control Plane intent: agents run what they are sent.
+            placement: None,
             created_at: at(proto.created_at),
             updated_at: at(proto.updated_at),
         })

@@ -112,27 +112,7 @@ impl RemoteAgent {
 
     /// Opens the sealed secrets of `definition` for the wire.
     fn plain(&self, definition: ServiceDefinition) -> Result<PlainDefinition, AgentError> {
-        let mut secrets = Vec::with_capacity(definition.secrets.len());
-        for (key, secret) in definition.secrets {
-            let value = self
-                .cipher
-                .open(&secret.sealed, &secret.scope.associated_data(&key))
-                .map_err(|source| AgentError::Secret {
-                    key: key.clone(),
-                    source,
-                })?;
-            secrets.push(DesiredSecret {
-                scope: secret.scope,
-                key,
-                value,
-            });
-        }
-        Ok(PlainDefinition {
-            project: definition.project,
-            service: definition.service,
-            domains: definition.domains,
-            secrets,
-        })
+        open_definition(self.cipher.as_ref(), definition)
     }
 
     fn deadline(&self, timeout: Duration) -> Timestamp {
@@ -433,6 +413,38 @@ fn dropped_marker(dropped: u64) -> LogLine {
         message: format!("[zefir] {dropped} log lines dropped: the reader fell behind"),
         at: None,
     }
+}
+
+/// Opens the sealed secrets of `definition` with the Control Plane key, for the
+/// wire (commands and desired-state snapshots).
+///
+/// # Errors
+///
+/// [`AgentError::Secret`] if a secret does not open.
+pub fn open_definition(
+    cipher: &dyn SecretCipher,
+    definition: ServiceDefinition,
+) -> Result<PlainDefinition, AgentError> {
+    let mut secrets = Vec::with_capacity(definition.secrets.len());
+    for (key, secret) in definition.secrets {
+        let value = cipher
+            .open(&secret.sealed, &secret.scope.associated_data(&key))
+            .map_err(|source| AgentError::Secret {
+                key: key.clone(),
+                source,
+            })?;
+        secrets.push(DesiredSecret {
+            scope: secret.scope,
+            key,
+            value,
+        });
+    }
+    Ok(PlainDefinition {
+        project: definition.project,
+        service: definition.service,
+        domains: definition.domains,
+        secrets,
+    })
 }
 
 #[cfg(test)]

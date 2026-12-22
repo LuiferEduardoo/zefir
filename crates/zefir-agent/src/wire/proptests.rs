@@ -140,6 +140,7 @@ fn service() -> impl Strategy<Value = Service> {
             stop_grace,
             desired_state,
             shed,
+            placement: None,
             created_at,
             updated_at,
         },

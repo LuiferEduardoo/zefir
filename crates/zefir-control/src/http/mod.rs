@@ -12,7 +12,7 @@
 //!   endpoints ([`monitoring`]), the live event stream `GET /api/v1/events`
 //!   and service logs (Server-Sent Events), and Priority Shedding ([`shedding`]:
 //!   `/api/v1/shedding/{status,policy,release-all,pause,resume}`), and node
-//!   enrollment tokens and revocation ([`nodes`]).
+//!   enrollment tokens, tags and revocation ([`nodes`]).
 //!
 //! - Every other path serves the embedded [`dashboard`] (an SPA: unknown paths
 //!   get its `index.html`; unknown `/api/…` paths answer `404`).
@@ -64,7 +64,7 @@ type ApiResult<T> = Result<T, ApiError>;
 /// the caller's own session (`/auth/*`, `/users/me/password`), `deploy` for
 /// deployments, rollbacks and start/stop/restart, and `admin` for everything
 /// else (catalog, secrets, webhook secrets, alert channels, shedding, users,
-/// tokens, node enrollment and revocation, and the audit log). Mutating requests are recorded in the audit log.
+/// tokens, node enrollment, tags and revocation, and the audit log). Mutating requests are recorded in the audit log.
 pub fn router(app: Arc<ControlPlane>) -> Router {
     const SVC: &str = "/projects/{project}/services/{service}";
     let read = Router::new()
@@ -106,7 +106,33 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route(&format!("{SVC}/restart"), post(restart_service))
         .route_layer(middleware::from_fn_with_state(Scope::Deploy, require_scope));
 
-    let admin = Router::new()
+    let admin = admin_routes(SVC);
+
+    let authenticated = read
+        .merge(deploy)
+        .merge(admin)
+        // Layers run outermost (last) first: authenticate, audit, then scope.
+        .route_layer(middleware::from_fn_with_state(app.clone(), admin::audit))
+        .route_layer(middleware::from_fn_with_state(app.clone(), authenticate));
+
+    let api = Router::new()
+        .route("/hooks/deploy/{project}/{service}", post(webhook_deploy))
+        .route("/auth/status", get(auth::status))
+        .route("/auth/setup", post(auth::setup))
+        .route("/auth/login", post(auth::login))
+        .merge(authenticated);
+
+    let dashboard = dashboard::Dashboard::embedded();
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .nest("/api/v1", api)
+        .fallback(move |request: Request| std::future::ready(dashboard.handle(&request)))
+        .with_state(app)
+}
+
+/// The routes that need the `admin` scope; `svc` is the service path.
+fn admin_routes(svc: &str) -> Router<AppState> {
+    Router::new()
         .route("/projects", post(create_project))
         .route("/projects/{project}", delete(delete_project))
         .route(
@@ -114,13 +140,13 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
             put(set_project_secret).delete(delete_project_secret),
         )
         .route("/projects/{project}/services", post(create_service))
-        .route(SVC, put(update_service).delete(delete_service))
+        .route(svc, put(update_service).delete(delete_service))
         .route(
-            &format!("{SVC}/secrets/{{key}}"),
+            &format!("{svc}/secrets/{{key}}"),
             put(set_service_secret).delete(delete_service_secret),
         )
         .route(
-            &format!("{SVC}/webhook-secret"),
+            &format!("{svc}/webhook-secret"),
             post(rotate_webhook_secret),
         )
         .route("/alert-channels", post(mon::create_channel))
@@ -149,29 +175,9 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
             delete(nodes::delete_enroll_token),
         )
         .route("/nodes/{node}", delete(nodes::revoke_node))
+        .route("/nodes/{node}/tags", put(nodes::set_node_tags))
         .route("/audit", get(admin::audit_log))
-        .route_layer(middleware::from_fn_with_state(Scope::Admin, require_scope));
-
-    let authenticated = read
-        .merge(deploy)
-        .merge(admin)
-        // Layers run outermost (last) first: authenticate, audit, then scope.
-        .route_layer(middleware::from_fn_with_state(app.clone(), admin::audit))
-        .route_layer(middleware::from_fn_with_state(app.clone(), authenticate));
-
-    let api = Router::new()
-        .route("/hooks/deploy/{project}/{service}", post(webhook_deploy))
-        .route("/auth/status", get(auth::status))
-        .route("/auth/setup", post(auth::setup))
-        .route("/auth/login", post(auth::login))
-        .merge(authenticated);
-
-    let dashboard = dashboard::Dashboard::embedded();
-    Router::new()
-        .route("/healthz", get(|| async { "ok" }))
-        .nest("/api/v1", api)
-        .fallback(move |request: Request| std::future::ready(dashboard.handle(&request)))
-        .with_state(app)
+        .route_layer(middleware::from_fn_with_state(Scope::Admin, require_scope))
 }
 
 /// Authenticates the request (`401` otherwise) by its bearer token or, without

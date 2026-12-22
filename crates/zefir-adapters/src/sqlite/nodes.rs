@@ -311,6 +311,46 @@ impl NodeRepository for SqliteNodeRepository {
         }
     }
 
+    async fn set_tags(
+        &self,
+        id: NodeId,
+        tags: &BTreeSet<NodeTag>,
+    ) -> Result<NodeRecord, RepositoryError> {
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        // A write first: the transaction holds the write lock before it reads.
+        let writable =
+            sqlx::query("UPDATE nodes SET status = status WHERE id = ? AND status <> 'revoked'")
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(map_err)?
+                .rows_affected();
+        if writable == 0 {
+            drop(tx);
+            return match self.get(id).await? {
+                None => Err(not_found("node", &id)),
+                Some(_) => Err(RepositoryError::Conflict(
+                    "the tags of a revoked node cannot change".to_owned(),
+                )),
+            };
+        }
+        sqlx::query("DELETE FROM node_tags WHERE node_id = ?")
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+        for tag in tags {
+            sqlx::query("INSERT INTO node_tags (node_id, tag) VALUES (?, ?)")
+                .bind(id.to_string())
+                .bind(tag.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(map_err)?;
+        }
+        tx.commit().await.map_err(map_err)?;
+        self.get(id).await?.ok_or_else(|| not_found("node", &id))
+    }
+
     async fn register_local(
         &self,
         name: &NodeName,

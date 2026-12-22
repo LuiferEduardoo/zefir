@@ -13,7 +13,9 @@ that never becomes ready never receives a single request.
   authenticated with an HMAC-SHA256 signature instead of a token (below).
 
 Both return `202 Accepted` with the deployment id immediately; the deployment runs
-in the background. Follow it with `GET /api/v1/deployments/{id}` and
+in the background, on the node the service's
+[placement](multi-server.md#placement) selects (the local node in all-in-one
+mode). Follow it with `GET /api/v1/deployments/{id}` and
 `GET /api/v1/deployments/{id}/events`.
 
 ### CI: GitHub Actions

@@ -1,18 +1,21 @@
 //! Projects, services and their domains.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU16, NonZeroU32};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use tracing::{info, warn};
+use zefir_agent::ServiceDefinition;
 use zefir_domain::{
-    DesiredState, DomainId, EnvKey, Exposure, Hostname, ImageRef, ProbeKind, ProbeSpec, Project,
-    ProjectId, ProjectName, SecretRef, Service, ServiceDomain, ServiceId, ServiceName, Tier,
-    ValidationError,
+    DesiredState, DomainId, EnvKey, Exposure, Hostname, ImageRef, NodeId, Placement, ProbeKind,
+    ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service, ServiceDomain, ServiceId,
+    ServiceName, Tier, ValidationError,
 };
 
+use super::placement::placed_or_none;
 use super::{AppError, ControlPlane};
+use crate::fleet::DirectoryEntry;
 
 /// Body of `POST /projects`.
 #[derive(Debug, Clone, Deserialize)]
@@ -75,6 +78,27 @@ pub struct ServiceInput {
     /// Hostnames routed to the service (public services only).
     #[serde(default)]
     pub domains: Vec<String>,
+    /// The nodes the service runs on.
+    #[serde(default)]
+    pub placement: PlacementInput,
+}
+
+/// The `placement` field of a service body.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PlacementInput {
+    /// Absent: the current placement stays (none on creation).
+    #[default]
+    Keep,
+    /// `null`: no placement, the fleet's default node.
+    Unset,
+    /// `node:<name>` or `tags:<tag>,<tag>`.
+    Set(String),
+}
+
+impl<'de> Deserialize<'de> for PlacementInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Option::<String>::deserialize(deserializer)?.map_or(Self::Unset, Self::Set))
+    }
 }
 
 fn non_zero_port(port: u16, what: &'static str) -> Result<NonZeroU16, ValidationError> {
@@ -184,6 +208,13 @@ impl ServiceInput {
             .stop_grace_secs
             .map_or(Service::DEFAULT_STOP_GRACE, Duration::from_secs);
         service.migrate_cmd.clone_from(&self.migrate_cmd);
+        match &self.placement {
+            PlacementInput::Keep => {}
+            PlacementInput::Unset => service.placement = None,
+            PlacementInput::Set(placement) => {
+                service.placement = Some(placement.parse::<Placement>()?);
+            }
+        }
         service.validate()?;
         let hostnames = self
             .domains
@@ -244,16 +275,19 @@ impl ControlPlane {
     /// `NotFound`, or agent/persistence failures.
     pub async fn delete_project(&self, name: &str) -> Result<(), AppError> {
         let project = self.find_project(name).await?;
+        let mut nodes = BTreeSet::new();
         for service in self.repos.services.list_by_project(project.id).await? {
-            self.remove_from_node(&project, service).await?;
+            nodes.extend(self.remove_from_nodes(&project, service).await?);
         }
         self.repos.projects.delete(project.id).await?;
         info!(project = %project.name, "project deleted");
+        self.push_desired(nodes).await;
         Ok(())
     }
 
     /// Creates a service. It runs nothing until its first deployment; its domains
-    /// answer `503` until then.
+    /// answer `503` until then. The remote nodes it is placed on cache it in
+    /// their desired state at once.
     ///
     /// # Errors
     ///
@@ -286,7 +320,8 @@ impl ControlPlane {
                 return Err(err);
             }
         };
-        self.sync_route(&project, &service).await;
+        let nodes = self.sync_route(&project, &service).await;
+        self.push_desired(nodes).await;
         info!(service = %service.name, project = %project.name, "service created");
         Ok((service, domains))
     }
@@ -324,6 +359,11 @@ impl ControlPlane {
     /// its maintenance route), and a tier change applies to the next shedding
     /// decision.
     ///
+    /// The desired state of every remote node that runs the service, before or
+    /// after the change, is pushed. When the placement changes, nodes that no
+    /// longer run the service have it removed (best effort); nodes that gain it
+    /// run it after its next deployment.
+    ///
     /// # Errors
     ///
     /// `NotFound`, `Invalid` input, `Conflict` for hostnames used elsewhere.
@@ -346,17 +386,24 @@ impl ControlPlane {
             )
             .into());
         }
+        let views = self.node_views().await?;
+        let before = placed_or_none(&service, &views);
         let hostnames = input.apply(&mut service)?;
         self.check_hostnames_free(service.id, &hostnames).await?;
         service.updated_at = self.clock.now();
         self.repos.services.update(&service).await?;
         let domains = self.replace_domains(&service, hostnames).await?;
-        self.sync_route(&project, &service).await;
+        let after = self.sync_route(&project, &service).await;
+        let lost: BTreeSet<NodeId> = before.difference(&after).copied().collect();
+        for node in self.reachable(&lost) {
+            self.remove_from(&node, &project, service.clone()).await;
+        }
+        self.push_desired(before.union(&after).copied()).await;
         self.mark_shed(std::slice::from_mut(&mut service)).await;
         Ok((service, domains))
     }
 
-    /// Removes a service from the node and deletes it.
+    /// Removes a service from the nodes it runs on and deletes it.
     ///
     /// # Errors
     ///
@@ -364,22 +411,30 @@ impl ControlPlane {
     pub async fn delete_service(&self, project: &str, name: &str) -> Result<(), AppError> {
         let (project, service) = self.find_service(project, name).await?;
         let id = service.id;
-        self.remove_from_node(&project, service).await?;
+        let nodes = self.remove_from_nodes(&project, service).await?;
         self.repos.services.delete(id).await?;
+        self.push_desired(nodes).await;
         Ok(())
     }
 
-    /// Starts a deployed service.
+    /// Starts a deployed service on every node it is placed on.
     ///
     /// # Errors
     ///
-    /// `Unavailable` without an agent, `Conflict` if never deployed.
+    /// `Unavailable` without an agent or when a node is offline, `Conflict` if
+    /// never deployed or without a placement the fleet can resolve.
     pub async fn start_service(&self, project: &str, name: &str) -> Result<(), AppError> {
-        let def = self
+        let (def, nodes) = self
             .set_desired_state(project, name, DesiredState::Running)
             .await?;
-        self.agent()?.start(def).await?;
-        Ok(())
+        let mut first_error = None;
+        for node in nodes {
+            if let Err(err) = node.agent.start(def.clone()).await {
+                warn!(service = %def.service.name, node = %node.name, error = %err, "start failed on a node");
+                first_error.get_or_insert(err);
+            }
+        }
+        first_error.map_or(Ok(()), |err| Err(err.into()))
     }
 
     /// Stops a deployed service; its domains answer `503`.
@@ -388,11 +443,17 @@ impl ControlPlane {
     ///
     /// `Unavailable` without an agent, `Conflict` if never deployed.
     pub async fn stop_service(&self, project: &str, name: &str) -> Result<(), AppError> {
-        let def = self
+        let (def, nodes) = self
             .set_desired_state(project, name, DesiredState::Stopped)
             .await?;
-        self.agent()?.stop(def).await?;
-        Ok(())
+        let mut first_error = None;
+        for node in nodes {
+            if let Err(err) = node.agent.stop(def.clone()).await {
+                warn!(service = %def.service.name, node = %node.name, error = %err, "stop failed on a node");
+                first_error.get_or_insert(err);
+            }
+        }
+        first_error.map_or(Ok(()), |err| Err(err.into()))
     }
 
     /// Restarts a deployed service.
@@ -401,27 +462,36 @@ impl ControlPlane {
     ///
     /// `Unavailable` without an agent, `Conflict` if never deployed.
     pub async fn restart_service(&self, project: &str, name: &str) -> Result<(), AppError> {
-        let def = self
+        let (def, nodes) = self
             .set_desired_state(project, name, DesiredState::Running)
             .await?;
-        self.agent()?.restart(def).await?;
-        Ok(())
+        let mut first_error = None;
+        for node in nodes {
+            if let Err(err) = node.agent.restart(def.clone()).await {
+                warn!(service = %def.service.name, node = %node.name, error = %err, "restart failed on a node");
+                first_error.get_or_insert(err);
+            }
+        }
+        first_error.map_or(Ok(()), |err| Err(err.into()))
     }
 
+    /// Records `state` as the service's intent and returns its definition and
+    /// the nodes to send it to (resolved first: nothing changes when they
+    /// cannot be reached).
     async fn set_desired_state(
         &self,
         project: &str,
         name: &str,
         state: DesiredState,
-    ) -> Result<zefir_agent::ServiceDefinition, AppError> {
-        self.agent()?;
+    ) -> Result<(ServiceDefinition, Vec<DirectoryEntry>), AppError> {
         let (project, mut service) = self.find_service(project, name).await?;
+        let nodes = self.service_nodes(&service).await?;
         if service.desired_state != state {
             service.desired_state = state;
             service.updated_at = self.clock.now();
             self.repos.services.update(&service).await?;
         }
-        self.definition(project, service).await
+        Ok((self.definition(project, service).await?, nodes))
     }
 
     async fn check_hostnames_free(
@@ -469,25 +539,52 @@ impl ControlPlane {
         Ok(self.repos.domains.list_by_service(service.id).await?)
     }
 
-    /// Best effort: a route that fails to sync is fixed by the next deployment.
-    async fn sync_route(&self, project: &Project, service: &Service) {
-        let Some(agent) = self.agent_if_any() else {
-            return;
+    /// Syncs the service's route on every reachable node it is placed on and
+    /// returns those nodes (by id, reachable or not). Best effort: a route
+    /// that fails to sync is fixed by the next deployment.
+    async fn sync_route(&self, project: &Project, service: &Service) -> BTreeSet<NodeId> {
+        let nodes = match self.node_views().await {
+            Ok(views) => placed_or_none(service, &views),
+            Err(err) => {
+                warn!(service = %service.name, error = %err, "could not sync the route");
+                return BTreeSet::new();
+            }
         };
-        let result = match self.definition(project.clone(), service.clone()).await {
-            Ok(def) => agent.sync_route(def).await.map_err(AppError::from),
-            Err(err) => Err(err),
-        };
-        if let Err(err) = result {
-            warn!(service = %service.name, error = %err, "could not sync the route");
+        let reachable = self.reachable(&nodes);
+        if reachable.is_empty() {
+            return nodes;
         }
+        let def = match self.definition(project.clone(), service.clone()).await {
+            Ok(def) => def,
+            Err(err) => {
+                warn!(service = %service.name, error = %err, "could not sync the route");
+                return nodes;
+            }
+        };
+        for node in reachable {
+            if let Err(err) = node.agent.sync_route(def.clone()).await {
+                warn!(service = %service.name, node = %node.name, error = %err, "could not sync the route");
+            }
+        }
+        nodes
     }
 
-    async fn remove_from_node(&self, project: &Project, service: Service) -> Result<(), AppError> {
-        if let Some(agent) = self.agent_if_any() {
+    /// Removes the service from every reachable node it is placed on (a
+    /// placement that selects no node removes nothing) and returns those
+    /// nodes.
+    async fn remove_from_nodes(
+        &self,
+        project: &Project,
+        service: Service,
+    ) -> Result<BTreeSet<NodeId>, AppError> {
+        let nodes = placed_or_none(&service, &self.node_views().await?);
+        let reachable = self.reachable(&nodes);
+        if !reachable.is_empty() {
             let def = self.definition(project.clone(), service).await?;
-            agent.remove(def).await?;
+            for node in reachable {
+                node.agent.remove(def.clone()).await?;
+            }
         }
-        Ok(())
+        Ok(nodes)
     }
 }

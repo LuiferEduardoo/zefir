@@ -1,8 +1,11 @@
 //! Secrets: sealed at rest, write-only through the API.
 
-use tracing::info;
-use zefir_domain::{EnvKey, Secret, SecretId, SecretScope, SecretValue};
+use std::collections::BTreeSet;
 
+use tracing::{info, warn};
+use zefir_domain::{EnvKey, NodeId, Secret, SecretId, SecretScope, SecretValue};
+
+use super::placement::placed_or_none;
 use super::{AppError, ControlPlane};
 
 /// Who a secret belongs to, by name.
@@ -27,7 +30,8 @@ impl ControlPlane {
     }
 
     /// Seals and stores a secret value (replacing any previous value). The value
-    /// is used by the next deployment.
+    /// is used by the next deployment; remote nodes running an affected service
+    /// get it in their desired state at once.
     ///
     /// # Errors
     ///
@@ -59,6 +63,7 @@ impl ControlPlane {
         };
         self.repos.secrets.upsert(&secret).await?;
         info!(scope = %secret.scope, key = %secret.key, "secret set");
+        self.push_secret_change(scope).await;
         Ok(secret)
     }
 
@@ -84,6 +89,40 @@ impl ControlPlane {
             return Err(AppError::NotFound(format!("secret `{key}`")));
         }
         info!(scope = %scope, key = %key, "secret deleted");
+        self.push_secret_change(scope).await;
         Ok(())
+    }
+
+    /// Pushes the desired state of the remote nodes running a service the
+    /// secret belongs to (every service of its project, for a project
+    /// secret): a rotation does not move the services' revision, so the
+    /// nodes would not see it otherwise. Best effort.
+    async fn push_secret_change(&self, scope: SecretScope) {
+        let affected = async {
+            let services = match scope {
+                SecretScope::Project(project) => {
+                    self.repos.services.list_by_project(project).await?
+                }
+                SecretScope::Service(service) => self
+                    .repos
+                    .services
+                    .get(service)
+                    .await?
+                    .into_iter()
+                    .collect(),
+            };
+            let views = self.node_views().await?;
+            Ok::<BTreeSet<NodeId>, AppError>(
+                services
+                    .iter()
+                    .flat_map(|service| placed_or_none(service, &views))
+                    .collect(),
+            )
+        }
+        .await;
+        match affected {
+            Ok(nodes) => self.push_desired(nodes).await,
+            Err(err) => warn!(scope = %scope, error = %err, "cannot push the secret change"),
+        }
     }
 }
