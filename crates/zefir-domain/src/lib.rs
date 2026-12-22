@@ -13,7 +13,9 @@
 
 mod alert;
 mod auth;
+mod command;
 mod deploy;
+mod desired;
 mod error;
 mod hostname;
 mod id;
@@ -22,6 +24,7 @@ mod instance;
 mod name;
 pub mod naming;
 mod node;
+mod outbox;
 mod probe;
 mod project;
 mod release;
@@ -41,17 +44,22 @@ pub use auth::{
     Actor, ActorKind, ApiToken, AuditEntry, LoginThrottle, MAX_PASSWORD_LEN, MIN_PASSWORD_LEN,
     Scope, Session, User, Username, scopes_allow, validate_password,
 };
+pub use command::AppliedCommand;
 pub use deploy::{DeployMachine, InvalidTransition};
+pub use desired::{CachedService, DesiredSecret, DesiredService, DesiredSnapshot, DesiredSpec};
 pub use error::ValidationError;
 pub use hostname::Hostname;
 pub use id::{
-    AlertChannelId, AlertId, ApiTokenId, DeploymentId, DomainId, NodeId, ProjectId, ReleaseId,
-    SecretId, ServiceId, SessionId, UserId,
+    AlertChannelId, AlertId, ApiTokenId, CommandId, DeploymentId, DomainId, NodeId, ProjectId,
+    ReleaseId, SecretId, ServiceId, SessionId, UserId,
 };
 pub use image::ImageRef;
 pub use instance::ServiceInstance;
 pub use name::{MAX_SLUG_LEN, NodeName, NodeTag, ProjectName, ServiceName};
-pub use node::Node;
+pub use node::{Node, NodeStatus};
+pub use outbox::{
+    DeploymentSnapshot, OutboxBound, OutboxEntry, OutboxKind, OutboxPayload, OutboxSeq,
+};
 pub use probe::{ProbeKind, ProbeSpec};
 pub use project::Project;
 pub use release::{DeployTrigger, Deployment, DeploymentEvent, DeploymentStatus, Release};

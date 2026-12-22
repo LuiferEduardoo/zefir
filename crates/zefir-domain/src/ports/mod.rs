@@ -13,6 +13,7 @@
 //! With the `mocks` feature enabled, `mockall` generates a `Mock*` type for every port
 //! (for example `MockContainerRuntime`).
 
+mod agent_state;
 mod clock;
 mod metrics;
 mod notify;
@@ -26,6 +27,7 @@ use std::pin::Pin;
 
 use futures_core::Stream;
 
+pub use agent_state::{AppliedCommandRepository, DesiredStateRepository, OutboxRepository};
 pub use clock::{Clock, ManualClock};
 pub use metrics::{DiskUsage, HostMetrics, MetricsError, MetricsSource};
 pub use notify::{HeartbeatPinger, Notifier, NotifyError};
@@ -49,6 +51,7 @@ pub use secrets::{CipherError, PasswordHasher, SecretCipher};
 
 #[cfg(feature = "mocks")]
 pub use {
+    agent_state::{MockAppliedCommandRepository, MockDesiredStateRepository, MockOutboxRepository},
     clock::MockClock,
     metrics::MockMetricsSource,
     notify::{MockHeartbeatPinger, MockNotifier},

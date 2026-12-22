@@ -1,8 +1,10 @@
 //! Nodes: servers running a Zefir agent.
 
 use std::collections::BTreeSet;
+use std::fmt;
+use std::str::FromStr;
 
-use crate::{NodeId, NodeName, NodeTag, Timestamp};
+use crate::{NodeId, NodeName, NodeTag, Timestamp, ValidationError};
 
 /// A server managed by Zefir.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,4 +17,132 @@ pub struct Node {
     pub tags: BTreeSet<NodeTag>,
     /// Enrollment time.
     pub created_at: Timestamp,
+}
+
+/// The lifecycle and liveness of a node, as the Control Plane sees it.
+///
+/// `Pending → Online ⇄ Offline`, and any state `→ Revoked`, which is terminal: a
+/// revoked node never comes back (it must enroll again as a new node).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum NodeStatus {
+    /// Enrolled, but its agent has never connected.
+    #[default]
+    Pending,
+    /// Its agent holds an open session with the Control Plane.
+    Online,
+    /// Its agent connected before but has no open session now.
+    Offline,
+    /// Its certificate was revoked; connections are refused.
+    Revoked,
+}
+
+impl NodeStatus {
+    /// Every status, in lifecycle order.
+    pub const ALL: [Self; 4] = [Self::Pending, Self::Online, Self::Offline, Self::Revoked];
+
+    /// Stable string form, used for persistence (`nodes.status`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Online => "online",
+            Self::Offline => "offline",
+            Self::Revoked => "revoked",
+        }
+    }
+
+    /// Returns `true` if the node was revoked.
+    #[must_use]
+    pub const fn is_revoked(self) -> bool {
+        matches!(self, Self::Revoked)
+    }
+
+    /// Returns `true` if the node can receive commands right now.
+    #[must_use]
+    pub const fn is_online(self) -> bool {
+        matches!(self, Self::Online)
+    }
+
+    /// The status after the node's agent opened a session. A revoked node stays
+    /// revoked (its session is refused).
+    #[must_use]
+    pub const fn connected(self) -> Self {
+        match self {
+            Self::Revoked => Self::Revoked,
+            Self::Pending | Self::Online | Self::Offline => Self::Online,
+        }
+    }
+
+    /// The status after the node's session closed. A node that never connected
+    /// stays pending; a revoked node stays revoked.
+    #[must_use]
+    pub const fn disconnected(self) -> Self {
+        match self {
+            Self::Pending => Self::Pending,
+            Self::Revoked => Self::Revoked,
+            Self::Online | Self::Offline => Self::Offline,
+        }
+    }
+}
+
+impl fmt::Display for NodeStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for NodeStatus {
+    type Err = ValidationError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == s)
+            .ok_or_else(|| {
+                ValidationError::new(
+                    "node status",
+                    s,
+                    "expected pending, online, offline or revoked",
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_round_trips_through_strings() {
+        for status in NodeStatus::ALL {
+            assert_eq!(status.as_str().parse::<NodeStatus>().unwrap(), status);
+            assert_eq!(status.to_string(), status.as_str());
+        }
+        assert!("gone".parse::<NodeStatus>().is_err());
+    }
+
+    #[test]
+    fn new_nodes_are_pending() {
+        assert_eq!(NodeStatus::default(), NodeStatus::Pending);
+    }
+
+    #[test]
+    fn sessions_toggle_liveness() {
+        let online = NodeStatus::Pending.connected();
+        assert_eq!(online, NodeStatus::Online);
+        assert!(online.is_online());
+        let offline = online.disconnected();
+        assert_eq!(offline, NodeStatus::Offline);
+        assert_eq!(offline.connected(), NodeStatus::Online);
+        assert_eq!(NodeStatus::Pending.disconnected(), NodeStatus::Pending);
+    }
+
+    #[test]
+    fn revocation_is_terminal() {
+        let revoked = NodeStatus::Revoked;
+        assert!(revoked.is_revoked());
+        assert_eq!(revoked.connected(), NodeStatus::Revoked);
+        assert_eq!(revoked.disconnected(), NodeStatus::Revoked);
+        assert!(!revoked.is_online());
+    }
 }

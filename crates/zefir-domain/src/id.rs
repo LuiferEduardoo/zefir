@@ -107,6 +107,13 @@ define_id!(
 );
 
 define_id!(
+    /// Identifies a command sent by the Control Plane to an agent, so a replayed
+    /// command is applied at most once (see [`crate::AppliedCommand`]).
+    CommandId,
+    "command id"
+);
+
+define_id!(
     /// Identifies a [`crate::User`].
     UserId,
     "user id"

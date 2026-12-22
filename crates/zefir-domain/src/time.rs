@@ -32,6 +32,13 @@ impl Timestamp {
         Self(self.0.saturating_add(millis))
     }
 
+    /// Returns this timestamp moved back by `duration`, saturating on overflow.
+    #[must_use]
+    pub fn saturating_sub(self, duration: Duration) -> Self {
+        let millis = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
+        Self(self.0.saturating_sub(millis))
+    }
+
     /// Returns the time elapsed since `earlier`, or zero if `earlier` is later.
     #[must_use]
     pub fn duration_since(self, earlier: Self) -> Duration {
@@ -53,6 +60,13 @@ mod tests {
                 .saturating_add(Duration::MAX)
                 .as_millis(),
             i64::MAX
+        );
+        assert_eq!(t.saturating_sub(Duration::from_secs(2)).as_millis(), -1_000);
+        assert_eq!(
+            Timestamp::from_millis(i64::MIN)
+                .saturating_sub(Duration::MAX)
+                .as_millis(),
+            i64::MIN
         );
         assert_eq!(t.duration_since(Timestamp::EPOCH), Duration::from_secs(1));
         assert_eq!(Timestamp::EPOCH.duration_since(t), Duration::ZERO);
