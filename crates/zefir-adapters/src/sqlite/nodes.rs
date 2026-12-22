@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
-use sqlx::sqlite::{SqlitePool, SqliteRow};
+use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
 use zefir_domain::ports::{NodeRepository, RepositoryError};
 use zefir_domain::{
     Node, NodeCertificate, NodeId, NodeName, NodeRecord, NodeStatus, NodeTag, Timestamp,
@@ -106,29 +106,41 @@ impl SqliteNodeRepository {
         certificate: Option<&NodeCertificate>,
     ) -> Result<(), RepositoryError> {
         let mut tx = self.pool.begin().await.map_err(map_err)?;
-        sqlx::query(
-            "INSERT INTO nodes (id, name, status, cert_fingerprint, cert_not_after, \
-             last_seen_at, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)",
-        )
-        .bind(node.id.to_string())
-        .bind(node.name.as_str())
-        .bind(NodeStatus::Pending.as_str())
-        .bind(certificate.map(|c| c.fingerprint.as_str()))
-        .bind(certificate.map(|c| c.not_after.as_millis()))
-        .bind(node.created_at.as_millis())
-        .execute(&mut *tx)
-        .await
-        .map_err(map_err)?;
-        for tag in &node.tags {
-            sqlx::query("INSERT INTO node_tags (node_id, tag) VALUES (?, ?)")
-                .bind(node.id.to_string())
-                .bind(tag.as_str())
-                .execute(&mut *tx)
-                .await
-                .map_err(map_err)?;
-        }
+        insert_node_in(&mut tx, node, certificate).await?;
         tx.commit().await.map_err(map_err)
     }
+}
+
+/// Inserts a pending remote node and its tags, with an optional certificate,
+/// on `conn` (inside the caller's transaction: the enrollment repository
+/// records the node with the token's redemption).
+pub(super) async fn insert_node_in(
+    conn: &mut SqliteConnection,
+    node: &Node,
+    certificate: Option<&NodeCertificate>,
+) -> Result<(), RepositoryError> {
+    sqlx::query(
+        "INSERT INTO nodes (id, name, status, cert_fingerprint, cert_not_after, \
+         last_seen_at, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)",
+    )
+    .bind(node.id.to_string())
+    .bind(node.name.as_str())
+    .bind(NodeStatus::Pending.as_str())
+    .bind(certificate.map(|c| c.fingerprint.as_str()))
+    .bind(certificate.map(|c| c.not_after.as_millis()))
+    .bind(node.created_at.as_millis())
+    .execute(&mut *conn)
+    .await
+    .map_err(map_err)?;
+    for tag in &node.tags {
+        sqlx::query("INSERT INTO node_tags (node_id, tag) VALUES (?, ?)")
+            .bind(node.id.to_string())
+            .bind(tag.as_str())
+            .execute(&mut *conn)
+            .await
+            .map_err(map_err)?;
+    }
+    Ok(())
 }
 
 #[async_trait]

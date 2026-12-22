@@ -43,6 +43,7 @@ async fn control_schema_has_every_planned_table() {
         "webhook_nonces",
         "enroll_tokens",
         "service_webhooks",
+        "pki",
     ];
     expected.sort_unstable();
     assert_eq!(tables(&pool).await, expected);

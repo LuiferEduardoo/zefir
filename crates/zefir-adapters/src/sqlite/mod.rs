@@ -26,10 +26,13 @@ mod alerts;
 mod auth;
 mod deploys;
 mod desired;
+mod enroll;
 mod identity;
 mod instances;
 mod nodes;
 mod outbox;
+#[cfg(feature = "pki")]
+mod pki;
 mod repositories;
 mod rollups;
 mod rows;
@@ -41,10 +44,13 @@ pub use alerts::{SqliteAlertChannelRepository, SqliteAlertRepository};
 pub use auth::{SqliteApiTokenRepository, SqliteWebhookRepository};
 pub use deploys::{SqliteDeploymentRepository, SqliteReleaseRepository};
 pub use desired::SqliteDesiredStateRepository;
+pub use enroll::SqliteEnrollTokenRepository;
 pub use identity::{AgentIdentity, SqliteIdentityStore};
 pub use instances::SqliteInstanceRepository;
 pub use nodes::SqliteNodeRepository;
 pub use outbox::{SqliteAppliedCommandRepository, SqliteOutboxRepository};
+#[cfg(feature = "pki")]
+pub use pki::{PkiStoreError, SqlitePkiStore};
 pub use repositories::{SqliteDomainRepository, SqliteProjectRepository, SqliteServiceRepository};
 pub use rollups::SqliteMetricRollupRepository;
 pub use secrets::SqliteSecretRepository;

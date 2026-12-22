@@ -24,7 +24,7 @@ use rustls::server::WebPkiClientVerifier;
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
-use zefir_domain::Timestamp;
+use zefir_domain::{Timestamp, Validity};
 use zeroize::Zeroizing;
 
 pub use rustls;
@@ -84,10 +84,24 @@ pub fn fingerprint(certificate: &CertificateDer<'_>) -> String {
 ///
 /// [`TlsError::Certificate`] if it is not a valid X.509 certificate.
 pub fn not_after(certificate: &CertificateDer<'_>) -> Result<Timestamp, TlsError> {
+    validity(certificate).map(|validity| validity.not_after)
+}
+
+/// The validity period of a DER certificate.
+///
+/// # Errors
+///
+/// [`TlsError::Certificate`] if it is not a valid X.509 certificate.
+pub fn validity(certificate: &CertificateDer<'_>) -> Result<Validity, TlsError> {
     let (_, parsed) = x509_parser::parse_x509_certificate(certificate.as_ref())
         .map_err(|e| TlsError::Certificate(e.to_string()))?;
-    let seconds = parsed.validity().not_after.timestamp();
-    Ok(Timestamp::from_millis(seconds.saturating_mul(1_000)))
+    let at = |time: x509_parser::time::ASN1Time| {
+        Timestamp::from_millis(time.timestamp().saturating_mul(1_000))
+    };
+    Ok(Validity {
+        not_before: at(parsed.validity().not_before),
+        not_after: at(parsed.validity().not_after),
+    })
 }
 
 /// Reads every certificate of a PEM file, in order (a chain: leaf first).

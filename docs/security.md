@@ -123,6 +123,35 @@ configured; absent otherwise), see [multi-server](multi-server.md):
 - Secrets travel in plaintext **only** inside this mTLS stream and are
   re-sealed with the node key before the agent stores them.
 
+### Internal CA and enrollment (M6b, storage only)
+
+The building blocks of automatic enrollment exist; the API, the `Enroll` RPC and
+the agent's `enroll` command come with the next units, and until then nodes use
+the manual PKI above.
+
+- **Internal CA** (`zefir_adapters::pki`): ECDSA P-256, self-signed, valid 10
+  years, may sign end-entity certificates only (path length 0). Generated on
+  first use and stored in `cp.db` (`pki`, a single row): the certificate in
+  clear, the private key **sealed with the master key** (XChaCha20-Poly1305,
+  associated data `zefir:pki:ca-key`, with its `key_id`). A backup of `cp.db`
+  plus the master key restores the CA; a wrong master key or a tampered row is
+  refused, never replaced by a new CA.
+- **Node certificates**: issued from a CSR whose signature is verified (proof
+  of possession); only its **public key** is used, and only ECDSA P-256 keys
+  are accepted. The subject comes from the Control Plane: common name = node
+  name, SAN `urn:zefir:node:<id>`, client authentication only, not a CA, a
+  random 128-bit serial. 30-day lifetime (start backdated 5 minutes for clock
+  skew), renewed at two thirds, never beyond the CA's expiry. The node's
+  private key is generated on the node and never leaves it.
+- **Enrollment tokens**: only the **SHA-256** of a token is stored
+  (`enroll_tokens.token_hash`, 32 bytes), never the token. A token lives 15
+  minutes by default (1 minute to 24 hours) and enrolls **one** node: it is
+  marked used in the same transaction that inserts the node, by a conditional
+  update that also re-checks expiry, so concurrent redemptions enroll a single
+  node. The token's name and tags win over what the agent asks for.
+- `Debug` output of the CA, of issued server keys and of node CSRs never
+  prints a private key; errors never carry key material.
+
 `auth.cookie_secure` (default `true`) marks the session cookie `Secure` with the
 `__Host-` prefix, so browsers only send it over HTTPS, or to `http://localhost`.
 Keep it on with built-in TLS (a warning is logged otherwise) and behind an HTTPS
@@ -231,6 +260,8 @@ must only be reachable by the agent:
 
 - No rate limiting on the API or webhook beyond login throttling (put a reverse
   proxy in front).
-- Remote nodes use operator-managed certificates (manual PKI): there is no
-  enrollment, automatic renewal or revocation API yet (M6b), and a revoked
+- Remote nodes use operator-managed certificates (manual PKI): the internal
+  CA and enrollment tokens are stored but not served yet (no enrollment,
+  automatic renewal or revocation API until the rest of M6b), and a revoked
   node's open session lasts until the Control Plane restarts.
+- The internal CA certificate (10 years) has no rotation procedure yet.

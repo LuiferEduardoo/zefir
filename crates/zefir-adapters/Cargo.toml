@@ -12,7 +12,7 @@ authors.workspace = true
 workspace = true
 
 [features]
-default = ["caddy", "crypto", "docker", "host", "notify", "probe", "sqlite", "tls"]
+default = ["caddy", "crypto", "docker", "host", "notify", "pki", "probe", "sqlite", "tls"]
 ## Caddy Admin API proxy gateway (reqwest).
 caddy = ["dep:reqwest", "dep:serde_json"]
 ## XChaCha20-Poly1305 secret cipher and master key handling.
@@ -23,6 +23,9 @@ docker = ["dep:bollard", "dep:futures-util"]
 host = ["dep:rustix", "dep:tokio"]
 ## Telegram, Discord and Slack notifiers and the external heartbeat (reqwest, rustls).
 notify = ["dep:reqwest", "dep:serde_json", "reqwest/rustls"]
+## The fleet's internal CA: CA generation, node CSR signing, server
+## certificates and node CSRs (rcgen with aws-lc-rs). Implies `tls`.
+pki = ["tls", "dep:rcgen", "dep:time", "dep:getrandom", "dep:zeroize"]
 ## TCP and HTTP readiness prober (reqwest, tokio).
 probe = ["dep:reqwest", "dep:tokio"]
 ## SQLite repositories and migrations (sqlx).
@@ -48,7 +51,9 @@ sha2 = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
+rcgen = { workspace = true, optional = true, features = ["x509-parser"] }
 rustls = { workspace = true, optional = true }
+time = { workspace = true, optional = true }
 x509-parser = { workspace = true, optional = true }
 rustix = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
