@@ -109,6 +109,31 @@ ZEFIR_REQUIRE_DASHBOARD=1 cargo build --release --locked -p zefir-control
 
 The `web` CI job checks the same guard after `npm run build`.
 
+## Cutting a release
+
+`.github/workflows/release.yml` builds and publishes a release from a tag:
+
+1. Set the version in `[workspace.package]` of `Cargo.toml` and in
+   `DEFAULT_VERSION` of `deploy/install.sh` (a test keeps them equal), commit.
+2. Rehearse: run the workflow by hand (**Actions → Release → Run workflow**). A
+   `workflow_dispatch` run builds and checks everything and keeps the assets as
+   the `release-<version>` workflow artifact, publishing nothing.
+3. Tag and push: `git tag v<version> && git push origin v<version>`.
+
+| Job | What it does |
+|---|---|
+| `check` | The tag is `v<workspace version>` and `DEFAULT_VERSION` of `install.sh` equals it. |
+| `web` | `npm ci`, `check`, `test` and `build` of the dashboard. |
+| `build` | `x86_64-unknown-linux-musl` on `ubuntu-24.04` and `aarch64-unknown-linux-musl` on `ubuntu-24.04-arm` (native runners, `musl-tools`): `cargo build --release --locked` of the three binaries with `ZEFIR_REQUIRE_DASHBOARD=1`; each must be statically linked and print the version with `--version`, and `zefir-control` must embed the dashboard. |
+| `assemble` | Adds `install.sh` and writes `SHA256SUMS` over the six binaries and the script. |
+| `publish` (tags only) | Attests every asset (`actions/attest-build-provenance`), creates the release as a **draft** with every asset, then publishes it, so `releases/latest/download/…` never points at a half-uploaded release. |
+
+Only `publish` has write permissions (`contents`, `id-token` and
+`attestations`), and every action is pinned by commit SHA. Because the
+`install.sh` attached to release `v<version>` defaults to `<version>`,
+`releases/latest/download/install.sh` installs the latest release without
+asking the GitHub API.
+
 ## Commits
 
 Conventional, atomic commits (see [`CLAUDE.md`](../CLAUDE.md)): one logical change

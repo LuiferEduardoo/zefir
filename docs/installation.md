@@ -76,16 +76,30 @@ lists every option (`--version`, `--dry-run`, …) and variable
 
 ### Release assets
 
-A release `<version>` is expected under
+Releases are built by `.github/workflows/release.yml` from a tag
+`v<version>` (see [development](development.md#cutting-a-release)) and
+published under
 `https://github.com/LuiferEduardoo/zefir/releases/download/v<version>/`
 (`ZEFIR_RELEASE_URL` replaces the base for a mirror; `https://` or `file://`
 only):
 
 ```text
-zefir-agent-<version>-<arch>-unknown-linux-<gnu|musl>     # every node
-zefir-<version>-<arch>-unknown-linux-<gnu|musl>           # the CLI and installer (hand-over)
-zefir-control-<version>-<arch>-unknown-linux-<gnu|musl>   # the Control Plane (hand-over)
-SHA256SUMS                                                # sha256sum output for every file above
+zefir-agent-<version>-<arch>-unknown-linux-musl     # every node
+zefir-<version>-<arch>-unknown-linux-musl           # the CLI and installer (hand-over)
+zefir-control-<version>-<arch>-unknown-linux-musl   # the Control Plane, dashboard embedded (hand-over)
+install.sh                                          # this script, defaulting to <version>
+SHA256SUMS                                          # sha256sum output for every file above
+```
+
+The binaries are static (musl), so they run on any Linux distribution with
+glibc or musl. `install.sh` verifies each download against `SHA256SUMS`, which
+proves the files match each other but not who built them. Every asset also has
+a GitHub artifact attestation (keyless build provenance) that ties it to the
+release workflow of this repository:
+
+```bash
+gh attestation verify zefir-control-<version>-x86_64-unknown-linux-musl \
+  --repo LuiferEduardoo/zefir
 ```
 
 `<arch>` is `x86_64` or `aarch64`; `musl` is chosen when `/lib/ld-musl-*`
