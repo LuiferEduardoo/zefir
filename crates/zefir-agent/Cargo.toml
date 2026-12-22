@@ -11,8 +11,15 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[features]
+## In-memory doubles of the runtime-facing ports (`zefir_agent::testing`) for
+## tests. Never enable this in production builds.
+test-support = []
+
 [dependencies]
 zefir-domain.workspace = true
+zefir-adapters.workspace = true
+serde.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 thiserror.workspace = true
@@ -24,6 +31,10 @@ tracing.workspace = true
 [dev-dependencies]
 zefir-domain = { workspace = true, features = ["mocks"] }
 zefir-adapters = { workspace = true, features = ["test-support"] }
+# Enables `test-support` for this crate's own integration tests.
+zefir-agent = { path = ".", features = ["test-support"] }
 mockall.workspace = true
+serde_json.workspace = true
+toml.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

@@ -1,7 +1,16 @@
 //! In-memory test doubles for the agent's runtime-facing ports, sharing one
 //! operation log so tests can assert the order of side effects across Docker and
-//! Caddy.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! Caddy, plus recording doubles of the Control Plane-facing ports
+//! ([`FakeLink`], [`FakeWorkloads`]).
+//!
+//! Compiled for this crate's tests and, behind the `test-support` feature, for
+//! dependents. Lock poisoning panics: these doubles only run inside tests.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::missing_panics_doc,
+    clippy::must_use_candidate
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -11,13 +20,17 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
 use zefir_domain::ImageRef;
+use zefir_domain::monitor::MonitorEvent;
 use zefir_domain::ports::{
     BoxStream, ContainerEvent, ContainerId, ContainerInfo, ContainerRuntime, ContainerSpec,
     ContainerState, ContainerStats, ImagePruneFilter, Labels, LogLine, LogOptions, NetworkSpec,
     ProbeOutcome, ProbeTarget, Prober, ProxyError, ProxyGateway, ProxyRoute, PruneReport, RouteId,
     RouteTarget, RuntimeError, Upstream,
 };
-use zefir_domain::{ProbeSpec, ValidationError};
+use zefir_domain::{NodeName, ProbeSpec, ValidationError};
+
+use crate::monitor::{ControlLink, Heartbeat, MetricsSnapshot, WorkloadSource};
+use crate::{AgentError, ServiceDefinition};
 
 /// A shared, ordered log of side effects (`"create <name>"`, `"switch <upstream>"`).
 pub type OpLog = Arc<Mutex<Vec<String>>>;
@@ -29,18 +42,26 @@ fn log(ops: &OpLog, entry: String) {
 /// A container known to [`FakeRuntime`].
 #[derive(Debug, Clone)]
 pub struct FakeContainer {
+    /// What the container was created from.
     pub spec: ContainerSpec,
+    /// Its current state.
     pub state: ContainerState,
+    /// Its address on the service network.
     pub address: IpAddr,
+    /// The exit code once it exited.
     pub exit_code: Option<i64>,
 }
 
 /// Behavior knobs and observable state of [`FakeRuntime`].
 #[derive(Debug, Default)]
 pub struct RuntimeState {
+    /// Containers by name.
     pub containers: BTreeMap<String, FakeContainer>,
+    /// Images present locally.
     pub images: BTreeSet<String>,
+    /// Digest of each local image.
     pub digests: BTreeMap<String, String>,
+    /// Networks created so far.
     pub networks: Vec<NetworkSpec>,
     /// Exit code of migration containers (containers with a command).
     pub migration_exit: i64,
@@ -56,11 +77,14 @@ pub struct RuntimeState {
 /// An in-memory [`ContainerRuntime`].
 #[derive(Debug, Default)]
 pub struct FakeRuntime {
+    /// Behavior knobs and observable state.
     pub state: Mutex<RuntimeState>,
+    /// The shared side-effect log.
     pub ops: OpLog,
 }
 
 impl FakeRuntime {
+    /// An empty runtime logging to `ops`.
     pub fn new(ops: OpLog) -> Self {
         Self {
             state: Mutex::default(),
@@ -84,10 +108,12 @@ impl FakeRuntime {
         );
     }
 
+    /// The container named `name`, if any.
     pub fn container(&self, name: &str) -> Option<FakeContainer> {
         self.state.lock().unwrap().containers.get(name).cloned()
     }
 
+    /// The names of every container.
     pub fn names(&self) -> Vec<String> {
         self.state
             .lock()
@@ -303,13 +329,16 @@ impl ContainerRuntime for FakeRuntime {
 /// An in-memory [`ProxyGateway`].
 #[derive(Debug, Default)]
 pub struct FakeProxy {
+    /// Published routes.
     pub routes: Mutex<BTreeMap<RouteId, ProxyRoute>>,
     /// Makes `switch_upstreams` fail as if Caddy were down.
     pub fail_switch: Mutex<bool>,
+    /// The shared side-effect log.
     pub ops: OpLog,
 }
 
 impl FakeProxy {
+    /// An empty gateway logging to `ops`.
     pub fn new(ops: OpLog) -> Self {
         Self {
             ops,
@@ -317,6 +346,7 @@ impl FakeProxy {
         }
     }
 
+    /// The route `id`, if published.
     pub fn route(&self, id: &str) -> Option<ProxyRoute> {
         self.routes
             .lock()
@@ -400,13 +430,16 @@ impl ProxyGateway for FakeProxy {
 /// A [`Prober`] that asks the [`FakeRuntime`] which image answers on an address.
 #[derive(Debug)]
 pub struct FakeProber {
+    /// The runtime whose containers answer probes.
     pub runtime: Arc<FakeRuntime>,
     /// Images that never pass a probe.
     pub unhealthy_images: Mutex<BTreeSet<String>>,
+    /// Probes run so far.
     pub probes: Mutex<u32>,
 }
 
 impl FakeProber {
+    /// A prober over `runtime`.
     pub fn new(runtime: Arc<FakeRuntime>) -> Self {
         Self {
             runtime,
@@ -438,5 +471,47 @@ impl Prober for FakeProber {
             Some(_) => ProbeOutcome::Unhealthy("503 from /health".into()),
             None => ProbeOutcome::Unhealthy("connection refused".into()),
         }
+    }
+}
+
+/// A [`ControlLink`] that records everything reported to it.
+#[derive(Debug, Default)]
+pub struct FakeLink {
+    /// Heartbeats, in order.
+    pub beats: Mutex<Vec<Heartbeat>>,
+    /// Monitor events, in order.
+    pub events: Mutex<Vec<MonitorEvent>>,
+    /// Metric snapshots, in order.
+    pub snapshots: Mutex<Vec<MetricsSnapshot>>,
+}
+
+impl FakeLink {
+    /// Drains the recorded events.
+    pub fn take_events(&self) -> Vec<MonitorEvent> {
+        std::mem::take(&mut *self.events.lock().unwrap())
+    }
+}
+
+#[async_trait]
+impl ControlLink for FakeLink {
+    async fn heartbeat(&self, beat: Heartbeat) {
+        self.beats.lock().unwrap().push(beat);
+    }
+    async fn event(&self, _node: &NodeName, event: MonitorEvent) {
+        self.events.lock().unwrap().push(event);
+    }
+    async fn metrics(&self, snapshot: MetricsSnapshot) {
+        self.snapshots.lock().unwrap().push(snapshot);
+    }
+}
+
+/// A [`WorkloadSource`] serving a mutable list of definitions.
+#[derive(Debug, Default)]
+pub struct FakeWorkloads(pub Mutex<Vec<ServiceDefinition>>);
+
+#[async_trait]
+impl WorkloadSource for FakeWorkloads {
+    async fn services(&self) -> Result<Vec<ServiceDefinition>, AgentError> {
+        Ok(self.0.lock().unwrap().clone())
     }
 }

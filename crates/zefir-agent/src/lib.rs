@@ -16,17 +16,24 @@
 //!   heartbeats, reported to the Control Plane through [`monitor::ControlLink`].
 //! - [`Shedder`]: Priority Shedding, stopping low-tier services under sustained
 //!   memory or CPU pressure and restoring them once the node is calm.
+//! - [`node`]: a node's configuration ([`node::NodeConfig`]), its wiring to the
+//!   real adapters ([`node::NodeRuntime`]) and the shed-aware operations it serves
+//!   ([`node::NodeOps`]).
+//!
+//! The `test-support` feature exports [`testing`]: in-memory doubles of the
+//! runtime-facing ports for tests of this crate and its dependents.
 
 mod definition;
 pub mod deploy;
 mod error;
 pub mod monitor;
+pub mod node;
 pub mod services;
 pub mod shedding;
 mod spec;
 
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
 pub use definition::ServiceDefinition;
 pub use deploy::{DeployOptions, DeployPorts, DeployRequest, Deployer, PullPolicy};

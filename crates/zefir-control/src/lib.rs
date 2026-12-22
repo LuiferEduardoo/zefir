@@ -7,7 +7,8 @@
 //!   rollbacks, tokens, webhooks, crash recovery).
 //! - [`http`]: the axum API, a thin layer over the use cases.
 //! - [`agent::NodeAgent`]: the seam to a node's agent; [`agent::InProcessAgent`]
-//!   embeds it (`--with-agent`, all-in-one mode).
+//!   embeds it (`--with-agent`, all-in-one mode) as a thin wrapper over
+//!   [`zefir_agent::node::NodeOps`].
 //! - [`monitoring::MonitoringHub`]: alert routing (dedupe, cooldown, rate limits,
 //!   Telegram/Discord/Slack), node liveness and the live event bus; it is the
 //!   in-process [`zefir_agent::monitor::ControlLink`].

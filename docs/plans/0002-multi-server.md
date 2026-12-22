@@ -155,3 +155,15 @@ Approved defaults:
 3. **Deploys to an offline node:** that node's deployment fails immediately with "node offline"; other nodes proceed and the rollout reports `partial`.
 4. **Protobuf codegen:** `build.rs` with `tonic-prost-build` + `protoc-bin-vendored` (hermetic, no `protoc` in CI).
 5. **CA key storage:** sealed with the master key in `cp.db.pki`; 30-day node certificates renewed at 2/3. Backup stays "`cp.db` + master key".
+
+## Deviations
+
+Recorded while implementing M6.
+
+| # | Plan | Implemented | Why |
+|---|---|---|---|
+| 1 | Unit 2: embed `NodeConfig` with `#[serde(flatten)]`. | `Config` deserializes through a private flat `ConfigFile` with `#[serde(from)]`; `NodeConfig` has `deny_unknown_fields` itself. | `flatten` loses toml error positions (every error reported line 1, column 1) and the list of expected keys. Files, `ZEFIR_*` variables and error messages are unchanged. |
+| 2 | Layering table does not list it. | `zefir-agent` depends on `zefir-adapters` and `serde` as regular dependencies. | `NodeRuntime::build` wires the concrete adapters. |
+| 3 | Not mentioned. | `ShedPolicyInput`, `TriggerInput` and `RecoveryInput` moved from `zefir_control::app` to `zefir_agent::node`, re-exported at the old paths. | They are node configuration inputs used by `NodeConfig`. |
+| 4 | "No behavior change." | With several invalid values at once, the alerts checks run after the shedding check and `ZEFIR_SHEDDING_*` is parsed before `ZEFIR_HEARTBEAT_INTERVAL_SECS`. | Validation is split per section; only the first reported error can differ. |
+| 5 | Not mentioned. | `InProcessAgent::new` takes a `NodeOps`; `with_monitor`/`with_shedder` moved to `NodeOps`. | `InProcessAgent` is a thin wrapper over `NodeOps`. |

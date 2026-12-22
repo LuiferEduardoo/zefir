@@ -19,24 +19,18 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
-use zefir_adapters::caddy::{CaddyConfig, CaddyGateway};
 use zefir_adapters::clock::SystemClock;
 use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
-use zefir_adapters::docker::DockerRuntime;
-use zefir_adapters::host::ProcHostMetrics;
 use zefir_adapters::notify::{HttpHeartbeatPinger, HttpNotifier};
-use zefir_adapters::probe::NetworkProber;
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
-    SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository,
-    SqliteInstanceRepository, SqliteMetricRollupRepository, SqlitePool, SqliteProjectRepository,
-    SqliteReleaseRepository, SqliteSecretRepository, SqliteServiceRepository,
-    SqliteSessionRepository, SqliteShedStateRepository, SqliteUserRepository,
+    SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository, SqlitePool,
+    SqliteProjectRepository, SqliteReleaseRepository, SqliteSecretRepository,
+    SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
     SqliteWebhookRepository,
 };
-use zefir_agent::monitor::{ExternalHeartbeat, Monitor, MonitorPorts};
-use zefir_agent::shedding::ShedderPorts;
-use zefir_agent::{DeployPorts, Deployer, ServiceManager, Shedder};
+use zefir_agent::monitor::ExternalHeartbeat;
+use zefir_agent::node::{NodeLinks, NodeRuntime};
 use zefir_control::agent::{InProcessAgent, NodeAgent};
 use zefir_control::app::{
     AuditEvent, ControlOptions, ControlPlane, NewToken, Repositories, RepositoryWorkloads,
@@ -44,8 +38,6 @@ use zefir_control::app::{
 use zefir_control::config::Config;
 use zefir_control::monitoring::{HubPorts, MonitoringHub};
 use zefir_control::server::TlsConfig;
-use zefir_domain::naming::ResourceNaming;
-use zefir_domain::ports::ProxyGateway;
 use zefir_domain::{Actor, Scope, SecretValue, ValidationError};
 use zeroize::Zeroizing;
 
@@ -291,7 +283,7 @@ fn control_plane(
         Arc::new(SystemClock),
         agent,
         ControlOptions {
-            retained_releases: config.deploy.retained_releases,
+            retained_releases: config.node.deploy.retained_releases,
             auth: config.auth_options()?,
         },
     ))
@@ -315,14 +307,7 @@ async fn purge_sessions(app: Arc<ControlPlane>, shutdown: CancellationToken) {
     }
 }
 
-/// The embedded agent and its background parts.
-struct EmbeddedAgent {
-    agent: Arc<dyn NodeAgent>,
-    monitor: Arc<Monitor>,
-    shedder: Arc<Shedder>,
-}
-
-/// Builds the embedded agent: Docker, Caddy, prober and the agent database. The
+/// Builds the embedded agent of this node (see [`NodeRuntime::build`]). The
 /// deployer shares the Control Plane's release and deployment history; the
 /// monitor and the shedder report to `hub` in-process.
 async fn embedded_agent(
@@ -330,82 +315,15 @@ async fn embedded_agent(
     control: SqlitePool,
     key: MasterKey,
     hub: Arc<MonitoringHub>,
-) -> Result<EmbeddedAgent> {
-    let naming = ResourceNaming::new(config.naming_prefix.as_str())?;
-    let runtime = DockerRuntime::connect_local()?;
-    runtime
-        .ping()
-        .await
-        .context("cannot reach the Docker daemon")?;
-
-    let mut caddy = CaddyConfig::new(config.admin_endpoint(), naming.route_prefix());
-    caddy.server.tls = config.tls_issuer();
-    let gateway = CaddyGateway::new(caddy)?;
-    gateway
-        .bootstrap()
-        .await
-        .context("cannot reach the Caddy Admin API")?;
-
-    let agent_db = sqlite::open(&config.agent_db(), Schema::Agent, 4).await?;
-    let manager = ServiceManager::new(
-        Arc::new(runtime),
-        Arc::new(gateway),
-        Arc::new(SqliteInstanceRepository::new(agent_db.clone())),
-        naming,
-    );
-    let prober = Arc::new(NetworkProber::new()?);
-    let deployer = Deployer::new(
-        manager.clone(),
-        DeployPorts {
-            prober: prober.clone(),
-            cipher: Arc::new(XChaChaCipher::new(key)),
-            releases: Arc::new(SqliteReleaseRepository::new(control.clone())),
-            deployments: Arc::new(SqliteDeploymentRepository::new(control.clone())),
-            clock: Arc::new(SystemClock),
-        },
-        config.deploy_options(),
-    );
-    let workloads = Arc::new(RepositoryWorkloads::new(repositories(&control)));
-    let shedder = Arc::new(
-        Shedder::load(
-            manager.clone(),
-            ShedderPorts {
-                workloads: workloads.clone(),
-                link: hub.clone(),
-                store: Arc::new(SqliteShedStateRepository::new(agent_db.clone())),
-                clock: Arc::new(SystemClock),
-            },
-            config.node()?,
-            config.shed_policy(),
-        )
-        .await
-        .context("cannot load the shedding state")?,
-    );
-    let monitor = Arc::new(Monitor::new(
-        manager.clone(),
-        MonitorPorts {
-            metrics: Arc::new(ProcHostMetrics::new(
-                config.monitoring.proc_root.clone(),
-                config.monitoring.disk_mounts.clone(),
-                Arc::new(SystemClock),
-            )),
-            prober,
-            rollups: Arc::new(SqliteMetricRollupRepository::new(agent_db)),
-            clock: Arc::new(SystemClock),
-            // Shed services are hidden from health checks and auto-restart.
-            workloads: shedder.workloads(workloads),
-            link: hub,
-        },
-        config.monitor_options()?,
-    ));
-    let agent = InProcessAgent::new(deployer, manager)
-        .with_monitor(Arc::clone(&monitor))
-        .with_shedder(Arc::clone(&shedder));
-    Ok(EmbeddedAgent {
-        agent: Arc::new(agent),
-        monitor,
-        shedder,
-    })
+) -> Result<NodeRuntime> {
+    let links = NodeLinks {
+        workloads: Arc::new(RepositoryWorkloads::new(repositories(&control))),
+        link: hub,
+        cipher: Arc::new(XChaChaCipher::new(key)),
+        releases: Arc::new(SqliteReleaseRepository::new(control.clone())),
+        deployments: Arc::new(SqliteDeploymentRepository::new(control)),
+    };
+    Ok(NodeRuntime::build(&config.node, &config.agent_db(), links).await?)
 }
 
 /// The alerting hub over the Control Plane database.
@@ -453,15 +371,10 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     hub.spawn(&mut tasks, &shutdown);
 
     let agent = if with_agent {
-        let embedded = embedded_agent(config, pool.clone(), key.clone(), Arc::clone(&hub)).await?;
-        embedded.monitor.spawn(&mut tasks, &shutdown);
-        tasks
-            .spawn(Arc::clone(&embedded.shedder).run(embedded.monitor.samples(), shutdown.clone()));
-        info!(
-            enabled = embedded.shedder.status().policy.enabled,
-            "priority shedding started"
-        );
-        Some(embedded.agent)
+        let node = embedded_agent(config, pool.clone(), key.clone(), Arc::clone(&hub)).await?;
+        node.spawn(&mut tasks, &shutdown);
+        let agent: Arc<dyn NodeAgent> = Arc::new(InProcessAgent::new(node.ops().clone()));
+        Some(agent)
     } else {
         warn!("no agent attached: deploys and start/stop return 503 (use --with-agent)");
         None
@@ -470,7 +383,7 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         let pinger = HttpHeartbeatPinger::new(
             url,
             method,
-            format!("zefir {}", config.node_name),
+            format!("zefir {}", config.node.node_name),
             Duration::from_secs(config.heartbeat.timeout_secs),
         )?;
         let heartbeat = ExternalHeartbeat::new(

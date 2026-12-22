@@ -48,6 +48,10 @@
 //! sustain_secs = 60
 //! ```
 //!
+//! The node-scoped keys (`naming_prefix`, `node_name`, `[caddy]`, `[deploy]`,
+//! `[monitoring]`, `[shedding]`) belong to [`NodeConfig`] ([`Config::node`]);
+//! the file layout and the variables are those of a single flat document.
+//!
 //! See `docs/configuration.md` for every option and its environment variable.
 
 use std::net::SocketAddr;
@@ -58,21 +62,20 @@ use std::num::NonZeroU32;
 
 use serde::Deserialize;
 use thiserror::Error;
-use zefir_adapters::caddy::{AdminEndpoint, TlsIssuer};
 use zefir_adapters::notify::PingMethod;
-use zefir_agent::monitor::MonitorOptions;
-use zefir_agent::{DeployOptions, PullPolicy};
-use zefir_domain::monitor::CrashLoopPolicy;
-use zefir_domain::shedding::ShedPolicy;
-use zefir_domain::{AlertPolicy, NodeName};
+use zefir_agent::node::{NodeConfigError, is_loopback_http};
+use zefir_domain::AlertPolicy;
 
-use crate::app::{AuthOptions, ShedPolicyInput};
+use crate::app::AuthOptions;
 use crate::monitoring::HubOptions;
+
+pub use zefir_agent::node::{
+    CaddySection, DEFAULT_ADMIN_SOCKET, DeploySection, MonitoringSection, NodeConfig,
+    ShedPolicyInput,
+};
 
 /// Path read when no `--config` is given (if it exists).
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/zefir/zefir.toml";
-/// Default Caddy Admin API socket.
-pub const DEFAULT_ADMIN_SOCKET: &str = "/run/zefir/caddy/caddy-admin.sock";
 
 /// An invalid configuration.
 #[derive(Debug, Error)]
@@ -99,6 +102,14 @@ pub enum ConfigError {
     },
 }
 
+impl From<NodeConfigError> for ConfigError {
+    fn from(err: NodeConfigError) -> Self {
+        match err {
+            NodeConfigError::Invalid { key, reason } => Self::Invalid { key, reason },
+        }
+    }
+}
+
 fn invalid(key: &'static str, reason: impl Into<String>) -> ConfigError {
     ConfigError::Invalid {
         key,
@@ -107,8 +118,12 @@ fn invalid(key: &'static str, reason: impl Into<String>) -> ConfigError {
 }
 
 /// Top-level configuration.
+///
+/// Deserialized through [`ConfigFile`], the flat on-disk layout, rather than
+/// with `#[serde(flatten)]`: flattening buffers the document and loses the line
+/// and column of parse errors.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
+#[serde(from = "ConfigFile")]
 pub struct Config {
     /// Address of the HTTP API (`ZEFIR_LISTEN`).
     pub listen: SocketAddr,
@@ -117,26 +132,97 @@ pub struct Config {
     /// Master key file, mode `0600` (`ZEFIR_MASTER_KEY_FILE`). `ZEFIR_MASTER_KEY`
     /// (base64) takes precedence when set.
     pub master_key_file: PathBuf,
-    /// Prefix of every Docker resource and Caddy route (`ZEFIR_NAMING_PREFIX`).
-    pub naming_prefix: String,
-    /// Caddy settings.
-    pub caddy: CaddySection,
-    /// Deploy pipeline settings.
-    pub deploy: DeploySection,
-    /// Name of this node (`ZEFIR_NODE_NAME`), used in alerts and metrics.
-    pub node_name: String,
-    /// Metrics, health checks and crash-loop detection.
-    pub monitoring: MonitoringSection,
+    /// The node-scoped settings of the embedded agent (naming, Caddy, deploy,
+    /// monitoring, shedding), at the top level and in their own sections.
+    pub node: NodeConfig,
     /// Alert notification throttling.
     pub alerts: AlertsSection,
     /// External heartbeat (dead man's switch).
     pub heartbeat: HeartbeatSection,
-    /// Priority Shedding policy of this node (overridable through the API).
-    pub shedding: ShedPolicyInput,
     /// Dashboard sessions.
     pub auth: AuthSection,
     /// HTTPS for the API and dashboard listener.
     pub tls: TlsSection,
+}
+
+/// The on-disk layout of [`Config`]: node-scoped keys mixed with the Control
+/// Plane's own, in the order unknown-key errors list them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct ConfigFile {
+    listen: SocketAddr,
+    data_dir: PathBuf,
+    master_key_file: PathBuf,
+    naming_prefix: String,
+    caddy: CaddySection,
+    deploy: DeploySection,
+    node_name: String,
+    monitoring: MonitoringSection,
+    alerts: AlertsSection,
+    heartbeat: HeartbeatSection,
+    shedding: ShedPolicyInput,
+    auth: AuthSection,
+    tls: TlsSection,
+}
+
+impl Default for ConfigFile {
+    fn default() -> Self {
+        let Config {
+            listen,
+            data_dir,
+            master_key_file,
+            node:
+                NodeConfig {
+                    naming_prefix,
+                    node_name,
+                    caddy,
+                    deploy,
+                    monitoring,
+                    shedding,
+                },
+            alerts,
+            heartbeat,
+            auth,
+            tls,
+        } = Config::default();
+        Self {
+            listen,
+            data_dir,
+            master_key_file,
+            naming_prefix,
+            caddy,
+            deploy,
+            node_name,
+            monitoring,
+            alerts,
+            heartbeat,
+            shedding,
+            auth,
+            tls,
+        }
+    }
+}
+
+impl From<ConfigFile> for Config {
+    fn from(file: ConfigFile) -> Self {
+        Self {
+            listen: file.listen,
+            data_dir: file.data_dir,
+            master_key_file: file.master_key_file,
+            node: NodeConfig {
+                naming_prefix: file.naming_prefix,
+                node_name: file.node_name,
+                caddy: file.caddy,
+                deploy: file.deploy,
+                monitoring: file.monitoring,
+                shedding: file.shedding,
+            },
+            alerts: file.alerts,
+            heartbeat: file.heartbeat,
+            auth: file.auth,
+            tls: file.tls,
+        }
+    }
 }
 
 /// `[tls]`: HTTPS for the API and dashboard listener.
@@ -183,65 +269,6 @@ impl Default for AuthSection {
             session_ttl_secs: defaults.session_ttl.as_secs(),
             cookie_secure: defaults.cookie_secure,
             public_url: None,
-        }
-    }
-}
-
-/// `[monitoring]`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct MonitoringSection {
-    /// Where `/proc` is mounted (`ZEFIR_PROC_ROOT`); `/host/proc` when Zefir runs
-    /// in a container.
-    pub proc_root: PathBuf,
-    /// Mount points watched for disk usage (`ZEFIR_DISK_MOUNTS`, comma-separated).
-    pub disk_mounts: Vec<String>,
-    /// Time between metric samples.
-    pub sample_interval_secs: u64,
-    /// Raw samples kept in memory.
-    pub ring_buffer_secs: u64,
-    /// Days of 1-minute rollups kept on disk.
-    pub rollup_retention_days: u64,
-    /// Time between rollup cleanups.
-    pub cleanup_interval_secs: u64,
-    /// Disk usage that raises an alert, percent.
-    pub disk_threshold_percent: u8,
-    /// Disk usage at which the alert resolves, percent.
-    pub disk_clear_percent: u8,
-    /// Restart services that become unhealthy (`ZEFIR_AUTO_RESTART`).
-    pub auto_restart: bool,
-    /// First wait between automatic restarts.
-    pub restart_backoff_secs: u64,
-    /// Longest wait between automatic restarts.
-    pub restart_backoff_max_secs: u64,
-    /// Crashes within the window that make a crash loop.
-    pub crash_loop_restarts: u32,
-    /// The crash-loop window.
-    pub crash_loop_window_secs: u64,
-    /// Time between agent heartbeats.
-    pub heartbeat_interval_secs: u64,
-    /// Missed heartbeats before a node is lost.
-    pub heartbeat_missed: u32,
-}
-
-impl Default for MonitoringSection {
-    fn default() -> Self {
-        Self {
-            proc_root: PathBuf::from("/proc"),
-            disk_mounts: vec!["/".to_owned()],
-            sample_interval_secs: 5,
-            ring_buffer_secs: 3_600,
-            rollup_retention_days: 7,
-            cleanup_interval_secs: 3_600,
-            disk_threshold_percent: 85,
-            disk_clear_percent: 80,
-            auto_restart: false,
-            restart_backoff_secs: 30,
-            restart_backoff_max_secs: 600,
-            crash_loop_restarts: 5,
-            crash_loop_window_secs: 600,
-            heartbeat_interval_secs: 5,
-            heartbeat_missed: 3,
         }
     }
 }
@@ -310,63 +337,11 @@ impl Default for Config {
             listen: SocketAddr::from(([127, 0, 0, 1], 8443)),
             data_dir: PathBuf::from("/var/lib/zefir"),
             master_key_file: PathBuf::from("/etc/zefir/master.key"),
-            naming_prefix: "zefir".to_owned(),
-            caddy: CaddySection::default(),
-            deploy: DeploySection::default(),
-            node_name: "local".to_owned(),
-            monitoring: MonitoringSection::default(),
+            node: NodeConfig::default(),
             alerts: AlertsSection::default(),
             heartbeat: HeartbeatSection::default(),
-            shedding: ShedPolicyInput::default(),
             auth: AuthSection::default(),
             tls: TlsSection::default(),
-        }
-    }
-}
-
-/// `[caddy]`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct CaddySection {
-    /// Admin API Unix socket (`ZEFIR_CADDY_ADMIN_SOCKET`). Default
-    /// [`DEFAULT_ADMIN_SOCKET`].
-    pub admin_socket: Option<PathBuf>,
-    /// Admin API TCP URL, loopback only (`ZEFIR_CADDY_ADMIN_URL`). Mutually
-    /// exclusive with `admin_socket`.
-    pub admin_url: Option<String>,
-    /// ACME account email (`ZEFIR_ACME_EMAIL`).
-    pub acme_email: Option<String>,
-    /// ACME directory URL; default Let's Encrypt (`ZEFIR_ACME_CA`).
-    pub acme_ca: Option<String>,
-    /// Use Caddy's internal CA instead of ACME (tests and private networks).
-    pub internal_tls: bool,
-}
-
-/// `[deploy]`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct DeploySection {
-    /// `always`, `if-missing` or `never` (`ZEFIR_PULL_POLICY`).
-    pub pull_policy: String,
-    /// Time a candidate has to become ready (`ZEFIR_READINESS_TIMEOUT_SECS`).
-    pub readiness_timeout_secs: u64,
-    /// Time between readiness probes.
-    pub probe_interval_ms: u64,
-    /// Delay between cutover and stopping the old container.
-    pub drain_delay_secs: u64,
-    /// Deployed releases kept per service (`ZEFIR_RETAINED_RELEASES`).
-    pub retained_releases: usize,
-}
-
-impl Default for DeploySection {
-    fn default() -> Self {
-        let defaults = DeployOptions::default();
-        Self {
-            pull_policy: "always".to_owned(),
-            readiness_timeout_secs: defaults.readiness_timeout.as_secs(),
-            probe_interval_ms: u64::try_from(defaults.probe_interval.as_millis()).unwrap_or(1_000),
-            drain_delay_secs: defaults.drain_delay.as_secs(),
-            retained_releases: defaults.retained_releases,
         }
     }
 }
@@ -422,55 +397,7 @@ impl Config {
         if let Some(v) = env("ZEFIR_MASTER_KEY_FILE") {
             self.master_key_file = v.into();
         }
-        if let Some(v) = env("ZEFIR_NAMING_PREFIX") {
-            self.naming_prefix = v;
-        }
-        if let Some(v) = env("ZEFIR_CADDY_ADMIN_SOCKET") {
-            self.caddy.admin_socket = Some(v.into());
-            self.caddy.admin_url = None;
-        }
-        if let Some(v) = env("ZEFIR_CADDY_ADMIN_URL") {
-            self.caddy.admin_url = Some(v);
-            self.caddy.admin_socket = None;
-        }
-        if let Some(v) = env("ZEFIR_ACME_EMAIL") {
-            self.caddy.acme_email = Some(v);
-        }
-        if let Some(v) = env("ZEFIR_ACME_CA") {
-            self.caddy.acme_ca = Some(v);
-        }
-        if let Some(v) = env("ZEFIR_PULL_POLICY") {
-            self.deploy.pull_policy = v;
-        }
-        if let Some(v) = env("ZEFIR_READINESS_TIMEOUT_SECS") {
-            self.deploy.readiness_timeout_secs = v
-                .parse()
-                .map_err(|e| invalid("ZEFIR_READINESS_TIMEOUT_SECS", format!("{e}")))?;
-        }
-        if let Some(v) = env("ZEFIR_RETAINED_RELEASES") {
-            self.deploy.retained_releases = v
-                .parse()
-                .map_err(|e| invalid("ZEFIR_RETAINED_RELEASES", format!("{e}")))?;
-        }
-        if let Some(v) = env("ZEFIR_NODE_NAME") {
-            self.node_name = v;
-        }
-        if let Some(v) = env("ZEFIR_PROC_ROOT") {
-            self.monitoring.proc_root = v.into();
-        }
-        if let Some(v) = env("ZEFIR_DISK_MOUNTS") {
-            self.monitoring.disk_mounts = v
-                .split(',')
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(str::to_owned)
-                .collect();
-        }
-        if let Some(v) = env("ZEFIR_AUTO_RESTART") {
-            self.monitoring.auto_restart = v
-                .parse()
-                .map_err(|e| invalid("ZEFIR_AUTO_RESTART", format!("{e}")))?;
-        }
+        self.node.apply_env(&env)?;
         if let Some(v) = env("ZEFIR_HEARTBEAT_URL") {
             self.heartbeat.url = Some(v).filter(|u| !u.is_empty());
         }
@@ -482,7 +409,6 @@ impl Config {
                 .parse()
                 .map_err(|e| invalid("ZEFIR_HEARTBEAT_INTERVAL_SECS", format!("{e}")))?;
         }
-        self.apply_shedding_env(&env)?;
         self.apply_auth_env(&env)?;
         self.apply_tls_env(&env)
     }
@@ -526,35 +452,6 @@ impl Config {
         Ok(())
     }
 
-    fn apply_shedding_env(
-        &mut self,
-        env: &impl Fn(&str) -> Option<String>,
-    ) -> Result<(), ConfigError> {
-        fn parse<T: std::str::FromStr>(key: &'static str, value: &str) -> Result<T, ConfigError>
-        where
-            T::Err: std::fmt::Display,
-        {
-            value.parse().map_err(|e| invalid(key, format!("{e}")))
-        }
-        let s = &mut self.shedding;
-        if let Some(v) = env("ZEFIR_SHEDDING_ENABLED") {
-            s.enabled = parse("ZEFIR_SHEDDING_ENABLED", &v)?;
-        }
-        if let Some(v) = env("ZEFIR_SHEDDING_EXPENDABLE_MEMORY_PERCENT") {
-            s.expendable.memory_percent = parse("ZEFIR_SHEDDING_EXPENDABLE_MEMORY_PERCENT", &v)?;
-        }
-        if let Some(v) = env("ZEFIR_SHEDDING_NORMAL_MEMORY_PERCENT") {
-            s.normal.memory_percent = parse("ZEFIR_SHEDDING_NORMAL_MEMORY_PERCENT", &v)?;
-        }
-        if let Some(v) = env("ZEFIR_SHEDDING_RECOVERY_MEMORY_PERCENT") {
-            s.recovery.memory_percent = parse("ZEFIR_SHEDDING_RECOVERY_MEMORY_PERCENT", &v)?;
-        }
-        if let Some(v) = env("ZEFIR_SHEDDING_COOLDOWN_SECS") {
-            s.cooldown_secs = parse("ZEFIR_SHEDDING_COOLDOWN_SECS", &v)?;
-        }
-        Ok(())
-    }
-
     /// Checks cross-field rules.
     ///
     /// # Errors
@@ -564,44 +461,16 @@ impl Config {
     /// - the admin URL is not plain HTTP on a loopback address (a TCP admin API
     ///   reachable from containers can reconfigure all routing);
     /// - the pull policy is unknown, or a deploy duration or retention is zero;
-    /// - the shedding policy is incoherent (see [`ShedPolicy::validate`]);
+    /// - the naming prefix or the node name is invalid, or a monitoring value is
+    ///   out of range;
+    /// - the shedding policy is incoherent (see
+    ///   [`ShedPolicy::validate`](zefir_domain::shedding::ShedPolicy::validate));
+    /// - an alerts or heartbeat value is out of range;
     /// - a session lifetime is zero, or `auth.public_url` is not an
     ///   `http(s)://host[:port]` URL.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.caddy.admin_socket.is_some() && self.caddy.admin_url.is_some() {
-            return Err(invalid(
-                "caddy.admin_url",
-                "set either caddy.admin_socket or caddy.admin_url, not both",
-            ));
-        }
-        if let Some(url) = &self.caddy.admin_url
-            && !is_loopback_http(url)
-        {
-            return Err(invalid(
-                "caddy.admin_url",
-                "the Caddy Admin API must be a Unix socket or http:// on 127.0.0.1, [::1] or localhost",
-            ));
-        }
-        self.pull_policy()?;
-        if self.deploy.readiness_timeout_secs == 0 || self.deploy.probe_interval_ms == 0 {
-            return Err(invalid(
-                "deploy",
-                "readiness_timeout_secs and probe_interval_ms must be positive",
-            ));
-        }
-        if self.deploy.retained_releases == 0 {
-            return Err(invalid(
-                "deploy.retained_releases",
-                "keep at least one release (the live one)",
-            ));
-        }
-        zefir_domain::naming::ResourceNaming::new(self.naming_prefix.as_str())
-            .map_err(|e| invalid("naming_prefix", e.to_string()))?;
-        self.node()?;
-        self.validate_monitoring()?;
-        self.shed_policy()
-            .validate()
-            .map_err(|e| invalid("shedding", e.to_string()))?;
+        self.node.validate()?;
+        self.validate_alerts()?;
         self.validate_heartbeat()?;
         self.validate_tls()?;
         self.auth_options().map(|_| ())
@@ -661,45 +530,12 @@ impl Config {
         })
     }
 
-    /// This node's default shedding policy.
-    #[must_use]
-    pub fn shed_policy(&self) -> ShedPolicy {
-        self.shedding.to_policy()
-    }
-
-    fn validate_monitoring(&self) -> Result<(), ConfigError> {
-        let m = &self.monitoring;
-        if [
-            m.sample_interval_secs,
-            m.ring_buffer_secs,
-            m.rollup_retention_days,
-            m.cleanup_interval_secs,
-            m.restart_backoff_secs,
-            m.crash_loop_window_secs,
-            m.heartbeat_interval_secs,
-            self.alerts.rate_window_secs,
-            self.alerts.timeout_secs,
-        ]
-        .contains(&0)
-            || m.crash_loop_restarts == 0
-            || m.heartbeat_missed == 0
-            || self.alerts.rate_limit == 0
-        {
+    fn validate_alerts(&self) -> Result<(), ConfigError> {
+        let a = &self.alerts;
+        if a.rate_window_secs == 0 || a.timeout_secs == 0 || a.rate_limit == 0 {
             return Err(invalid(
                 "monitoring",
                 "intervals, windows, retention and thresholds must be positive",
-            ));
-        }
-        if m.disk_threshold_percent > 100 || m.disk_clear_percent >= m.disk_threshold_percent {
-            return Err(invalid(
-                "monitoring.disk_threshold_percent",
-                "expected disk_clear_percent < disk_threshold_percent <= 100",
-            ));
-        }
-        if m.disk_mounts.iter().any(|p| !p.starts_with('/')) {
-            return Err(invalid(
-                "monitoring.disk_mounts",
-                "mount points must be absolute paths",
             ));
         }
         Ok(())
@@ -737,40 +573,6 @@ impl Config {
         }
     }
 
-    /// This node's name.
-    ///
-    /// # Errors
-    ///
-    /// [`ConfigError::Invalid`] if `node_name` is not a valid slug.
-    pub fn node(&self) -> Result<NodeName, ConfigError> {
-        NodeName::new(self.node_name.as_str()).map_err(|e| invalid("node_name", e.to_string()))
-    }
-
-    /// The monitoring loop options.
-    ///
-    /// # Errors
-    ///
-    /// [`ConfigError::Invalid`] for an invalid node name.
-    pub fn monitor_options(&self) -> Result<MonitorOptions, ConfigError> {
-        let m = &self.monitoring;
-        let mut options = MonitorOptions::new(self.node()?);
-        options.sample_interval = Duration::from_secs(m.sample_interval_secs);
-        options.ring_retention = Duration::from_secs(m.ring_buffer_secs);
-        options.rollup_retention = Duration::from_hours(m.rollup_retention_days.saturating_mul(24));
-        options.cleanup_interval = Duration::from_secs(m.cleanup_interval_secs);
-        options.disk_threshold_percent = f64::from(m.disk_threshold_percent);
-        options.disk_clear_percent = f64::from(m.disk_clear_percent);
-        options.auto_restart = m.auto_restart;
-        options.restart_backoff = Duration::from_secs(m.restart_backoff_secs);
-        options.restart_backoff_max = Duration::from_secs(m.restart_backoff_max_secs);
-        options.crash_loop = CrashLoopPolicy {
-            max_crashes: NonZeroU32::new(m.crash_loop_restarts).unwrap_or(NonZeroU32::MIN),
-            window: Duration::from_secs(m.crash_loop_window_secs),
-        };
-        options.heartbeat_interval = Duration::from_secs(m.heartbeat_interval_secs);
-        Ok(options)
-    }
-
     /// The alerting hub options. `with_agent` names this node in deploy alerts.
     ///
     /// # Errors
@@ -783,10 +585,14 @@ impl Config {
                 rate_limit: self.alerts.rate_limit,
                 rate_window: Duration::from_secs(self.alerts.rate_window_secs),
             },
-            heartbeat_interval: Duration::from_secs(self.monitoring.heartbeat_interval_secs),
-            heartbeat_missed: NonZeroU32::new(self.monitoring.heartbeat_missed)
+            heartbeat_interval: Duration::from_secs(self.node.monitoring.heartbeat_interval_secs),
+            heartbeat_missed: NonZeroU32::new(self.node.monitoring.heartbeat_missed)
                 .unwrap_or(NonZeroU32::MIN),
-            local_node: if with_agent { Some(self.node()?) } else { None },
+            local_node: if with_agent {
+                Some(self.node.name()?)
+            } else {
+                None
+            },
         })
     }
 
@@ -796,54 +602,6 @@ impl Config {
         let url = self.heartbeat.url.as_deref()?;
         // `validate` rejected unknown methods.
         Some((url, self.ping_method().unwrap_or_default()))
-    }
-
-    fn pull_policy(&self) -> Result<PullPolicy, ConfigError> {
-        match self.deploy.pull_policy.as_str() {
-            "always" => Ok(PullPolicy::Always),
-            "if-missing" => Ok(PullPolicy::IfMissing),
-            "never" => Ok(PullPolicy::Never),
-            other => Err(invalid(
-                "deploy.pull_policy",
-                format!("`{other}`: expected always, if-missing or never"),
-            )),
-        }
-    }
-
-    /// Where the Caddy Admin API listens.
-    #[must_use]
-    pub fn admin_endpoint(&self) -> AdminEndpoint {
-        match (&self.caddy.admin_url, &self.caddy.admin_socket) {
-            (Some(url), _) => AdminEndpoint::Http(url.clone()),
-            (None, Some(socket)) => AdminEndpoint::Unix(socket.clone()),
-            (None, None) => AdminEndpoint::Unix(PathBuf::from(DEFAULT_ADMIN_SOCKET)),
-        }
-    }
-
-    /// The certificate issuer for routed hostnames.
-    #[must_use]
-    pub fn tls_issuer(&self) -> TlsIssuer {
-        if self.caddy.internal_tls {
-            TlsIssuer::Internal
-        } else {
-            TlsIssuer::Acme {
-                email: self.caddy.acme_email.clone(),
-                ca: self.caddy.acme_ca.clone(),
-            }
-        }
-    }
-
-    /// The deploy pipeline options.
-    #[must_use]
-    pub fn deploy_options(&self) -> DeployOptions {
-        DeployOptions {
-            // `validate` rejected unknown policies.
-            pull_policy: self.pull_policy().unwrap_or_default(),
-            readiness_timeout: Duration::from_secs(self.deploy.readiness_timeout_secs),
-            probe_interval: Duration::from_millis(self.deploy.probe_interval_ms),
-            drain_delay: Duration::from_secs(self.deploy.drain_delay_secs),
-            retained_releases: self.deploy.retained_releases,
-        }
     }
 
     /// Path of the Control Plane database.
@@ -857,22 +615,6 @@ impl Config {
     pub fn agent_db(&self) -> PathBuf {
         self.data_dir.join("agent.db")
     }
-}
-
-fn is_loopback_http(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else {
-        return false;
-    };
-    let authority = rest.split('/').next().unwrap_or_default();
-    let host = if let Some(v6) = authority.strip_prefix('[') {
-        v6.split(']').next().unwrap_or_default()
-    } else {
-        authority.split(':').next().unwrap_or_default()
-    };
-    host == "localhost"
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// The origin (`scheme://host[:port]`, lowercase) of an `http(s)` URL without a
@@ -900,6 +642,10 @@ fn origin_of(url: &str) -> Result<String, ConfigError> {
 mod tests {
     use std::collections::HashMap;
 
+    use zefir_adapters::caddy::AdminEndpoint;
+    use zefir_agent::{DeployOptions, PullPolicy};
+    use zefir_domain::shedding::ShedPolicy;
+
     use super::*;
 
     #[test]
@@ -908,10 +654,10 @@ mod tests {
         config.validate().unwrap();
         assert!(config.listen.ip().is_loopback());
         assert_eq!(
-            config.admin_endpoint(),
+            config.node.admin_endpoint(),
             AdminEndpoint::Unix(DEFAULT_ADMIN_SOCKET.into())
         );
-        assert_eq!(config.deploy_options(), DeployOptions::default());
+        assert_eq!(config.node.deploy_options(), DeployOptions::default());
     }
 
     #[test]
@@ -936,10 +682,10 @@ mod tests {
         config.validate().unwrap();
         assert_eq!(config.control_db(), PathBuf::from("/srv/zefir/cp.db"));
         assert_eq!(
-            config.admin_endpoint(),
+            config.node.admin_endpoint(),
             AdminEndpoint::Http("http://127.0.0.1:2019".into())
         );
-        let options = config.deploy_options();
+        let options = config.node.deploy_options();
         assert_eq!(options.pull_policy, PullPolicy::IfMissing);
         assert_eq!(options.readiness_timeout, Duration::from_secs(30));
         assert_eq!(options.retained_releases, 3);
@@ -959,8 +705,8 @@ mod tests {
             .unwrap();
         config.validate().unwrap();
         assert_eq!(config.listen.port(), 7000);
-        assert_eq!(config.caddy.admin_socket, None);
-        assert_eq!(config.deploy.retained_releases, 9);
+        assert_eq!(config.node.caddy.admin_socket, None);
+        assert_eq!(config.node.deploy.retained_releases, 9);
         assert!(
             config
                 .apply_env(|k| (k == "ZEFIR_LISTEN").then(|| "nope".to_owned()))
@@ -986,7 +732,7 @@ mod tests {
         ] {
             assert!(!is_loopback_http(url), "{url}");
             let mut config = Config::default();
-            config.caddy.admin_url = Some(url.to_owned());
+            config.node.caddy.admin_url = Some(url.to_owned());
             assert!(config.validate().is_err(), "{url}");
         }
     }
@@ -1008,13 +754,13 @@ mod tests {
             .apply_env(|k| env.get(k).map(|v| (*v).to_owned()))
             .unwrap();
         config.validate().unwrap();
-        let options = config.monitor_options().unwrap();
+        let options = config.node.monitor_options().unwrap();
         assert_eq!(options.node.as_str(), "prod-1");
         assert!(options.auto_restart);
         assert_eq!(options.crash_loop.max_crashes.get(), 4);
         assert!((options.disk_threshold_percent - 90.0).abs() < f64::EPSILON);
         assert_eq!(options.rollup_retention, Duration::from_hours(7 * 24));
-        assert_eq!(config.monitoring.disk_mounts, ["/", "/var/lib/docker"]);
+        assert_eq!(config.node.monitoring.disk_mounts, ["/", "/var/lib/docker"]);
         let hub = config.hub_options(true).unwrap();
         assert_eq!(hub.policy.cooldown, Duration::from_mins(1));
         assert_eq!(hub.local_node.unwrap().as_str(), "prod-1");
@@ -1052,7 +798,7 @@ mod tests {
 
     #[test]
     fn shedding_settings_map_to_the_policy() {
-        assert_eq!(Config::default().shed_policy(), ShedPolicy::default());
+        assert_eq!(Config::default().node.shed_policy(), ShedPolicy::default());
         let env: HashMap<&str, &str> = HashMap::from([
             ("ZEFIR_SHEDDING_ENABLED", "false"),
             ("ZEFIR_SHEDDING_NORMAL_MEMORY_PERCENT", "97.5"),
@@ -1068,7 +814,7 @@ mod tests {
             .apply_env(|k| env.get(k).map(|v| (*v).to_owned()))
             .unwrap();
         config.validate().unwrap();
-        let policy = config.shed_policy();
+        let policy = config.node.shed_policy();
         assert!(!policy.enabled);
         assert!((policy.expendable.memory_percent - 80.0).abs() < f64::EPSILON);
         assert_eq!(policy.expendable.sustain, Duration::from_secs(90));
@@ -1091,6 +837,59 @@ mod tests {
                 .apply_env(|k| (k == "ZEFIR_SHEDDING_ENABLED").then(|| "maybe".to_owned()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn node_sections_keep_their_file_layout() {
+        let config = Config::from_toml(
+            r#"
+            listen = "127.0.0.1:9000"
+            naming_prefix = "edge"
+            node_name = "edge-1"
+            [caddy]
+            internal_tls = true
+            [deploy]
+            pull_policy = "never"
+            [monitoring]
+            auto_restart = true
+            [shedding]
+            enabled = false
+            [alerts]
+            cooldown_secs = 60
+            "#,
+        )
+        .unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.listen.port(), 9000);
+        assert_eq!(config.node.naming_prefix, "edge");
+        assert_eq!(config.node.name().unwrap().as_str(), "edge-1");
+        assert!(config.node.caddy.internal_tls);
+        assert_eq!(config.node.deploy_options().pull_policy, PullPolicy::Never);
+        assert!(config.node.monitoring.auto_restart);
+        assert!(!config.node.shed_policy().enabled);
+        assert_eq!(config.alerts.cooldown_secs, 60);
+        // Unknown keys are still refused, at the top level and in node
+        // sections, and parse errors still point at the offending line.
+        for (toml, line, fragment) in [
+            (
+                "unknown = 1",
+                "line 1",
+                "unknown field `unknown`, expected one of `listen`",
+            ),
+            ("[caddy]\nbogus = 1", "line 2", "unknown field `bogus`"),
+            ("[monitoring]\nbogus = 1", "line 2", "unknown field `bogus`"),
+            (
+                "[deploy]\nretained_releases = \"many\"",
+                "line 2",
+                "\"many\"",
+            ),
+        ] {
+            let err = Config::from_toml(toml).unwrap_err().to_string();
+            assert!(
+                err.contains(line) && err.contains(fragment),
+                "{toml}: {err}"
+            );
+        }
     }
 
     #[test]

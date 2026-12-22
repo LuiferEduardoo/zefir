@@ -40,6 +40,7 @@ use zefir_adapters::sqlite::{
 };
 use zefir_adapters::test_support::{TestScope, WHOAMI, https_get, wait_for_https};
 use zefir_agent::monitor::{Monitor, MonitorOptions, MonitorPorts};
+use zefir_agent::node::NodeOps;
 use zefir_agent::shedding::ShedderPorts;
 use zefir_agent::{DeployOptions, DeployPorts, Deployer, PullPolicy, ServiceManager, Shedder};
 use zefir_control::agent::InProcessAgent;
@@ -272,9 +273,11 @@ async fn pressure_sheds_tier_3_behind_a_503_and_relief_restores_it() {
                 },
                 options,
             ));
-            let agent = InProcessAgent::new(deployer, manager)
-                .with_monitor(Arc::clone(&monitor))
-                .with_shedder(Arc::clone(&shedder));
+            let agent = InProcessAgent::new(
+                NodeOps::new(deployer, manager)
+                    .with_monitor(Arc::clone(&monitor))
+                    .with_shedder(Arc::clone(&shedder)),
+            );
             let app = Arc::new(
                 ControlPlane::new(
                     repos,

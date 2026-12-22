@@ -23,6 +23,7 @@ use zefir_adapters::sqlite::{
     SqliteSessionRepository, SqliteUserRepository, SqliteWebhookRepository,
 };
 use zefir_adapters::test_support::{TestScope, WHOAMI, wait_for_https};
+use zefir_agent::node::NodeOps;
 use zefir_agent::{DeployOptions, DeployPorts, Deployer, PullPolicy, ServiceManager};
 use zefir_control::agent::InProcessAgent;
 use zefir_control::app::{ControlOptions, ControlPlane, NewToken, Repositories};
@@ -115,7 +116,9 @@ async fn signed_webhook_deploys_behind_caddy() {
                 Arc::new(XChaChaCipher::new(key)),
                 Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
                 Arc::new(SystemClock),
-                Some(Arc::new(InProcessAgent::new(deployer, manager))),
+                Some(Arc::new(InProcessAgent::new(NodeOps::new(
+                    deployer, manager,
+                )))),
                 ControlOptions::default(),
             ));
             let (_, token) = app.create_token(NewToken::admin("e2e")).await.unwrap();

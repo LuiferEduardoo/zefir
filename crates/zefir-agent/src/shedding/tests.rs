@@ -29,9 +29,9 @@ use zefir_domain::{
 
 use super::{PolicySource, Shedder, ShedderPorts};
 use crate::monitor::{
-    ControlLink, Heartbeat, MetricsSnapshot, Monitor, MonitorOptions, MonitorPorts, WorkloadSource,
+    ControlLink, Heartbeat, MetricsSnapshot, Monitor, MonitorOptions, MonitorPorts,
 };
-use crate::testing::{FakeProber, FakeProxy, FakeRuntime, OpLog};
+use crate::testing::{FakeProber, FakeProxy, FakeRuntime, FakeWorkloads as Workloads, OpLog};
 use crate::{AgentError, ServiceDefinition, ServiceManager};
 
 const START: i64 = 1_800_000_000_000;
@@ -65,16 +65,6 @@ impl ControlLink for Link {
         self.0.lock().unwrap().push(event);
     }
     async fn metrics(&self, _snapshot: MetricsSnapshot) {}
-}
-
-#[derive(Default)]
-struct Workloads(Mutex<Vec<ServiceDefinition>>);
-
-#[async_trait]
-impl WorkloadSource for Workloads {
-    async fn services(&self) -> Result<Vec<ServiceDefinition>, AgentError> {
-        Ok(self.0.lock().unwrap().clone())
-    }
 }
 
 /// Short durations: trigger after 10 s, recover after 20 s calm, 30 s cooldown,

@@ -5,32 +5,17 @@
 //! embedded in-process, [`InProcessAgent`]) and remote agents over gRPC (M6) are
 //! interchangeable.
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
-use futures_util::{StreamExt as _, TryStreamExt as _};
-use zefir_agent::monitor::{Monitor, ServiceHealth};
+use zefir_agent::monitor::ServiceHealth;
+use zefir_agent::node::{NodeOps, monitoring_disabled, shedding_disabled};
 use zefir_agent::shedding::ShedStatus;
-use zefir_agent::{
-    AgentError, DeployRequest, Deployer, ServiceDefinition, ServiceManager, Shedder,
-};
+use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
 use zefir_domain::Deployment;
 use zefir_domain::monitor::{MetricSeries, MetricsQuery};
-use zefir_domain::ports::{BoxStream, LogLine, LogOptions};
+use zefir_domain::ports::LogOptions;
 use zefir_domain::shedding::ShedPolicy;
 
-fn monitoring_disabled() -> AgentError {
-    AgentError::Unavailable("monitoring is not running on this node".to_owned())
-}
-
-/// The output of a service's live container, as streamed by its agent. The
-/// stream ends when the output does (immediately without `follow`); dropping it
-/// stops reading from the container runtime.
-pub type LogLines = BoxStream<'static, Result<LogLine, AgentError>>;
-
-fn shedding_disabled() -> AgentError {
-    AgentError::Unavailable("priority shedding is not running on this node".to_owned())
-}
+pub use zefir_agent::node::LogLines;
 
 /// What the Control Plane can ask of a node's agent.
 #[async_trait]
@@ -95,75 +80,30 @@ pub trait NodeAgent: Send + Sync {
     }
 }
 
-/// The agent embedded in the Control Plane process (`--with-agent`).
+/// The agent embedded in the Control Plane process (`--with-agent`): a thin
+/// wrapper over the node's [`NodeOps`], which hold the shed-aware logic shared
+/// with remote agents.
 #[derive(Debug, Clone)]
-pub struct InProcessAgent {
-    deployer: Deployer,
-    manager: ServiceManager,
-    monitor: Option<Arc<Monitor>>,
-    shedder: Option<Arc<Shedder>>,
-}
+pub struct InProcessAgent(NodeOps);
 
 impl InProcessAgent {
-    /// Wraps the agent use cases.
+    /// Serves the Control Plane's requests with `ops`.
     #[must_use]
-    pub fn new(deployer: Deployer, manager: ServiceManager) -> Self {
-        Self {
-            deployer,
-            manager,
-            monitor: None,
-            shedder: None,
-        }
+    pub fn new(ops: NodeOps) -> Self {
+        Self(ops)
     }
+}
 
-    /// Serves metrics and health from the node's monitor.
-    #[must_use]
-    pub fn with_monitor(mut self, monitor: Arc<Monitor>) -> Self {
-        self.monitor = Some(monitor);
-        self
-    }
-
-    /// Coordinates operations with the node's shedder (see
-    /// [`zefir_agent::shedding`]): definitions get the agent's `shed` flag, a
-    /// manual start/restart releases a shed service (pinned until shedding ends)
-    /// and a manual stop or removal forgets it.
-    #[must_use]
-    pub fn with_shedder(mut self, shedder: Arc<Shedder>) -> Self {
-        self.shedder = Some(shedder);
-        self
-    }
-
-    fn overlay(&self, mut definition: ServiceDefinition) -> ServiceDefinition {
-        if let Some(shedder) = &self.shedder {
-            shedder.overlay(&mut definition);
-        }
-        definition
-    }
-
-    async fn release(&self, definition: &ServiceDefinition) {
-        if let Some(shedder) = &self.shedder {
-            shedder.release(definition.service.id).await;
-        }
-    }
-
-    async fn forget(&self, definition: &ServiceDefinition) {
-        if let Some(shedder) = &self.shedder {
-            shedder.forget(definition.service.id).await;
-        }
-    }
-
-    fn shedder(&self) -> Result<&Arc<Shedder>, AgentError> {
-        self.shedder.as_ref().ok_or_else(shedding_disabled)
+impl From<NodeOps> for InProcessAgent {
+    fn from(ops: NodeOps) -> Self {
+        Self::new(ops)
     }
 }
 
 #[async_trait]
 impl NodeAgent for InProcessAgent {
-    async fn deploy(&self, mut request: DeployRequest) -> Result<Deployment, AgentError> {
-        // A shed service fails validation without touching the node (the
-        // Control Plane already refuses it with 409; this closes the race).
-        request.definition = self.overlay(request.definition);
-        self.deployer.run(request).await
+    async fn deploy(&self, request: DeployRequest) -> Result<Deployment, AgentError> {
+        self.0.deploy(request).await
     }
 
     async fn recover(
@@ -171,34 +111,27 @@ impl NodeAgent for InProcessAgent {
         deployment: Deployment,
         definition: ServiceDefinition,
     ) -> Result<Deployment, AgentError> {
-        self.deployer.recover(deployment, &definition).await
+        self.0.recover(deployment, definition).await
     }
 
     async fn start(&self, definition: ServiceDefinition) -> Result<(), AgentError> {
-        self.release(&definition).await;
-        let definition = self.overlay(definition);
-        self.manager.start_service(&definition).await
+        self.0.start(definition).await
     }
 
     async fn stop(&self, definition: ServiceDefinition) -> Result<(), AgentError> {
-        self.forget(&definition).await;
-        self.manager.stop_service(&definition).await
+        self.0.stop(definition).await
     }
 
     async fn restart(&self, definition: ServiceDefinition) -> Result<(), AgentError> {
-        self.release(&definition).await;
-        let definition = self.overlay(definition);
-        self.manager.restart_service(&definition).await
+        self.0.restart(definition).await
     }
 
     async fn remove(&self, definition: ServiceDefinition) -> Result<(), AgentError> {
-        self.forget(&definition).await;
-        self.manager.remove_service(&definition).await
+        self.0.remove(definition).await
     }
 
     async fn sync_route(&self, definition: ServiceDefinition) -> Result<(), AgentError> {
-        let definition = self.overlay(definition);
-        self.manager.sync_route(&definition).await
+        self.0.sync_route(definition).await
     }
 
     async fn logs(
@@ -206,47 +139,34 @@ impl NodeAgent for InProcessAgent {
         definition: ServiceDefinition,
         options: LogOptions,
     ) -> Result<LogLines, AgentError> {
-        Ok(self
-            .manager
-            .logs(&definition, options)
-            .await?
-            .map_err(AgentError::from)
-            .boxed())
+        self.0.logs(definition, options).await
     }
 
     async fn metrics(&self, query: MetricsQuery) -> Result<MetricSeries, AgentError> {
-        self.monitor
-            .as_ref()
-            .ok_or_else(monitoring_disabled)?
-            .metrics(query)
-            .await
+        self.0.metrics(query).await
     }
 
     async fn health(&self) -> Result<Vec<ServiceHealth>, AgentError> {
-        Ok(self
-            .monitor
-            .as_ref()
-            .ok_or_else(monitoring_disabled)?
-            .health())
+        self.0.health()
     }
 
     async fn shedding(&self) -> Result<ShedStatus, AgentError> {
-        Ok(self.shedder()?.status())
+        self.0.shedding()
     }
 
     async fn set_shed_policy(&self, policy: ShedPolicy) -> Result<ShedStatus, AgentError> {
-        self.shedder()?.set_policy(policy).await
+        self.0.set_shed_policy(policy).await
     }
 
     async fn reset_shed_policy(&self) -> Result<ShedStatus, AgentError> {
-        self.shedder()?.reset_policy().await
+        self.0.reset_shed_policy().await
     }
 
     async fn release_all_shed(&self) -> Result<ShedStatus, AgentError> {
-        self.shedder()?.release_all().await
+        self.0.release_all_shed().await
     }
 
     async fn pause_shedding(&self, paused: bool) -> Result<ShedStatus, AgentError> {
-        Ok(self.shedder()?.set_paused(paused).await)
+        self.0.pause_shedding(paused).await
     }
 }

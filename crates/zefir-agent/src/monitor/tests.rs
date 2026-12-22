@@ -25,50 +25,13 @@ use zefir_domain::{
 };
 
 use super::heartbeat::jittered;
-use super::{
-    ControlLink, ExternalHeartbeat, Heartbeat, MetricsSnapshot, Monitor, MonitorOptions,
-    MonitorPorts, WorkloadSource,
+use super::{ExternalHeartbeat, Monitor, MonitorOptions, MonitorPorts};
+use crate::testing::{
+    FakeLink as Link, FakeProber, FakeProxy, FakeRuntime, FakeWorkloads as Workloads, OpLog,
 };
-use crate::testing::{FakeProber, FakeProxy, FakeRuntime, OpLog};
-use crate::{AgentError, ServiceDefinition, ServiceManager};
+use crate::{ServiceDefinition, ServiceManager};
 
 const START: i64 = 1_800_000_000_000;
-
-#[derive(Default)]
-struct Link {
-    beats: Mutex<Vec<Heartbeat>>,
-    events: Mutex<Vec<MonitorEvent>>,
-    snapshots: Mutex<Vec<MetricsSnapshot>>,
-}
-
-impl Link {
-    fn take_events(&self) -> Vec<MonitorEvent> {
-        std::mem::take(&mut *self.events.lock().unwrap())
-    }
-}
-
-#[async_trait]
-impl ControlLink for Link {
-    async fn heartbeat(&self, beat: Heartbeat) {
-        self.beats.lock().unwrap().push(beat);
-    }
-    async fn event(&self, _node: &NodeName, event: MonitorEvent) {
-        self.events.lock().unwrap().push(event);
-    }
-    async fn metrics(&self, snapshot: MetricsSnapshot) {
-        self.snapshots.lock().unwrap().push(snapshot);
-    }
-}
-
-#[derive(Default)]
-struct Workloads(Mutex<Vec<ServiceDefinition>>);
-
-#[async_trait]
-impl WorkloadSource for Workloads {
-    async fn services(&self) -> Result<Vec<ServiceDefinition>, AgentError> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-}
 
 struct Host {
     clock: Arc<ManualClock>,

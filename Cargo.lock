@@ -3886,12 +3886,16 @@ dependencies = [
  "async-trait",
  "futures-util",
  "mockall",
+ "serde",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",
  "tokio-util",
+ "toml",
  "tracing",
  "zefir-adapters",
+ "zefir-agent",
  "zefir-domain",
 ]
 
