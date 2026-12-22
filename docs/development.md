@@ -39,11 +39,13 @@ checks in six jobs: `fmt`, `clippy`, `test`, `integration`, `web` and
 ```
 crates/
 ├── zefir-domain     # pure domain + ports (no I/O)
-├── zefir-proto      # Agent <-> Control Plane protocol (placeholder until M6)
+├── zefir-proto      # Agent <-> Control Plane gRPC protocol (zefir.agent.v1)
 ├── zefir-adapters   # Docker, Caddy, SQLite (feature-gated modules)
 ├── zefir-agent      # per-server agent: use cases + binary
 ├── zefir-control    # Control Plane: API, webhooks, dashboard + binary
 └── zefir-cli        # `zefir` command-line client
+deploy/              # install.sh (node installer) and the agent's systemd unit
+web/                 # SvelteKit dashboard, embedded in zefir-control
 ```
 
 See [`architecture.md`](architecture.md) for the dependency rules.

@@ -79,9 +79,10 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | `zefir-adapters` | Docker (bollard), Caddy Admin API, SQLite (sqlx), XChaCha20-Poly1305 secrets, network prober, host metrics (`/proc`), Telegram/Discord/Slack notifiers, mutual TLS material (rustls) |
 | `zefir-proto` | Agent ↔ Control Plane gRPC protocol (`zefir.agent.v1`) |
 | `zefir-agent` | Per-server agent: blue-green deployer, service lifecycle, crash recovery, monitoring loops (metrics, health, crash loops, heartbeats), Priority Shedding; `zefir-agent enroll` and `zefir-agent run` for a remote node |
-| `zefir-control` | Control Plane: HTTP API, signed webhooks, tokens, deploy queue, alert routing, live events and shedding controls (`--with-agent` all-in-one mode), the mTLS gRPC listener of remote agents |
+| `zefir-control` | Control Plane: HTTP API, signed webhooks, tokens, deploy queue, alert routing, live events and shedding controls (`--with-agent` all-in-one mode), the mTLS gRPC listener of remote agents, the internal CA and node enrollment, placement and rollouts, and `GET /install.sh` |
 | `zefir-cli` | `zefir` command-line client: profiles, services, deploys and rollbacks (following the rollout on every node), logs, secrets, health, metrics, alerts, shedding, nodes and enrollment tokens |
 | `web/` | SvelteKit dashboard, embedded in `zefir-control` |
+| `deploy/` | `install.sh` (node installer, POSIX `sh`) and the hardened `zefir-agent` systemd unit |
 
 ## Roadmap
 
@@ -93,9 +94,9 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | M3 | Metrics, health checks, crash-loop detection, notifiers, heartbeats | Done |
 | M4 | Priority Shedding | Done |
 | M5 | Dashboard and CLI | Done |
-| M6 | Multi-server: remote agents over gRPC/mTLS, onboarding, placement | In progress |
+| M6 | Multi-server: remote agents over gRPC/mTLS, enrollment, placement and rollouts, node installer (M6a–M6d); interactive installer and migration from Docker + nginx (M6e) | In progress (M6e pending) |
 
-The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](docs/plans/0001-zefir-architecture-and-roadmap.md).
+The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](docs/plans/0001-zefir-architecture-and-roadmap.md); multi-server in [`docs/plans/0002-multi-server.md`](docs/plans/0002-multi-server.md).
 
 ## Quick start
 

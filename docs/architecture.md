@@ -95,9 +95,10 @@ GitHub Actions ──HMAC webhook──▶ Control Plane (API · dashboard · cp
   shedding when the Control Plane is unreachable, buffering events in an outbox.
 - Caddy is treated as a **cache** of the agent's desired state: routes are upserted
   idempotently and can be rebuilt with `ProxyGateway::reconcile`.
-- Until M6 the Control Plane embeds the agent in-process (`zefir-control
-  --with-agent`) behind the same protocol, so multi-server is a deployment change,
-  not a rewrite.
+- The Control Plane reaches every node through the same `NodeAgent` seam: the
+  agent embedded in-process (`zefir-control serve --with-agent`, all-in-one
+  mode) or a remote `zefir-agent` over gRPC (see [The fleet](#the-fleet)), so a
+  single server and a fleet differ in deployment, not in code paths.
 
 ## Monitoring seams
 
