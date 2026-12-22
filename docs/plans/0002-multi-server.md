@@ -131,6 +131,42 @@ Each line is one atomic commit that builds with `CARGO_BUILD_JOBS=4` and passes 
 21. `feat(deploy)`: `deploy/install.sh` (POSIX sh: architecture detection, release download with SHA-256 verification, `zefir` system user, `/etc/zefir/agent.toml`, `zefir-agent enroll`, `systemctl enable --now`); `deploy/systemd/zefir-agent.service` hardened (`NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths=/var/lib/zefir /run/zefir`, `SupplementaryGroups=docker`); `GET /install.sh` served by the CP; shellcheck in CI.
 22. `docs`: README, architecture, security, multi-server, cli, api, and the 0002 deviations table.
 
+**M6e — Interactive installer and migration from Docker + nginx** (design in "Interactive installer and migration" below)
+23. `feat(domain)`: `Volume` mounts on `Service` (named volumes and bind mounts, read-only flag) with validation; sqlite column, wire mapping, API and runtime adapter support. Prerequisite: migrated workloads keep their data.
+24. `feat(domain)`: `migration` module: `DiscoveredContainer`, `NginxSite`, `MigrationPlan` and the pure planner that matches sites to containers and classifies each candidate as `ready`, `needs_review` or `unsupported`; exhaustive unit tests.
+25. `feat(adapters)`: discovery: unmanaged containers via bollard (`docker inspect`: image, env, ports, mounts, networks, restart policy, compose labels) and an nginx configuration parser over `nginx -T` output (`server_name`, `listen`, `location`, `proxy_pass`, `upstream`, `ssl_certificate`); parser tests over fixture configs.
+26. `feat(cli)`: `zefir install` interactive TUI (`ratatui` + `crossterm`): mode (all-in-one or agent), checks, configuration, enrollment and, when Docker and nginx are found, the migration flow; a non-interactive equivalent with flags; `install.sh` execs it when stdin is a TTY.
+27. `feat(control)`: migration executor: import the plan as projects, services and domains, deploy each service, switch traffic from nginx to Caddy, verify, and `zefir migrate rollback`; Docker integration tests (`#[ignore]`, `zefir-test-` names) with an nginx container as the source.
+28. `docs`: `docs/installation.md` and `docs/migration.md` (what is migrated, what needs review, rollback), README quick start.
+
+## Interactive installer and migration
+
+### Terminal interface
+
+- `install.sh` stays POSIX `sh` and only downloads and verifies the binary (unit 21). When stdin is a TTY it hands over to `zefir install`; otherwise it runs the non-interactive path, so automation and `curl | sh` without a terminal keep working.
+- `zefir install` is a full-screen TUI built with `ratatui` + `crossterm` (CLI crate only; no TUI dependency in the domain or the server binaries). Screens: welcome and mode (all-in-one or agent for an existing CP), system checks (architecture, Docker reachable, ports 80/443/8443/8444 free or owned by nginx, disk), configuration (domain, ACME email, data directory), migration (below), summary and confirmation, live progress with logs.
+- Every screen has a flag equivalent (`--mode`, `--domain`, `--acme-email`, `--cp`, `--token`, `--ca-sha256`, `--migrate all|none|<name,...>`, `--yes`), and the TUI prints the equivalent command at the end so an install can be repeated without the interface.
+- Nothing is changed on the host before the summary screen is confirmed.
+
+### Migration from Docker + nginx
+
+- **Detection.** The installer offers migration when it finds running containers not labeled by Zefir **and** nginx (binary on `PATH` or `nginx` container). Without nginx it still offers to migrate containers, with no domains.
+- **Discovery (read-only).** Containers through the Docker API; nginx through `nginx -T` (the merged configuration as nginx sees it). For an nginx container, `docker exec <id> nginx -T`.
+- **Matching.** A site maps to a container when its `proxy_pass` (directly or through an `upstream`) targets the container's published host port, its IP on a Docker network, or its name/alias. Compose projects (`com.docker.compose.project`) become Zefir projects; containers without one go to a project named `imported`.
+- **Choice.** The TUI lists every candidate with its image, domains, ports, volumes and classification, and asks: **migrate all**, **choose services** (multi-select) or **skip**. A chosen service carries its nginx sites (domains and routes) with it.
+- **Classification.**
+  - `ready`: one `location /` proxying to the container; the service maps 1:1.
+  - `needs_review`: other `location` blocks, rewrites, `auth_basic`, custom headers, websockets, static `root` files, several upstream servers. Shown with the exact unsupported directives; the operator can still import it, and the report lists what Caddy will not replicate.
+  - `unsupported`: containers without an image reference (built locally with no tag), `network_mode: host`, or privileged containers. Listed, never migrated.
+- **What is imported.** Image, env (values that look like credentials are offered as secrets), exposure, volumes (named volumes and bind mounts are reused in place, never copied), restart behavior, domains from `server_name`. Existing TLS certificates are not imported: Caddy issues new ones through ACME.
+- **Cutover, per service.**
+  1. Zefir deploys the new container (its own name and labels) attached to the same volumes, and probes it.
+  2. The old container is stopped, not removed.
+  3. Traffic moves to Caddy (see open decision 6 for the ports 80/443 hand-over).
+  4. On failure the old container is started again and the nginx site is restored.
+- **Rollback.** Before any change the installer writes a backup under `/var/lib/zefir/migration/<timestamp>/`: `nginx -T` output, the original files of every touched site, and `docker inspect` of every touched container. `zefir migrate rollback` restores them and restarts the old containers. Old containers are removed only by an explicit `zefir migrate finalize`.
+- **Safety.** The migration never deletes volumes, images or nginx files, never touches containers the operator did not select, and records every step in the audit log.
+
 ## Verification
 
 - **Unit:** placement and rollout aggregation (proptest), enroll policy, outbox bounds, command idempotency, wire round trips; `ManualClock`, no I/O.
@@ -138,12 +174,15 @@ Each line is one atomic commit that builds with `CARGO_BUILD_JOBS=4` and passes 
 - **mTLS without Docker:** `127.0.0.1:0` listeners with an rcgen PKI: no client certificate, foreign CA, revoked node, rotated certificate (previous still valid), expired certificate, wrong pinned CA fingerprint at enroll.
 - **Docker (`#[ignore]`, `zefir-test-` names, `dev.zefir.test=true` labels):** two agents on one host with distinct naming prefixes (`zefir-test-a`, `zefir-test-b`) and their own Caddy harnesses, fan-out deploy to both; autonomy: kill the CP, probes and shedding continue, events arrive after restart.
 - **Manual:** two VMs, `install.sh` enrollment, tag placement, `zefir logs -f api` across nodes, revoke.
+- **Installer and migration:** planner and nginx parser unit tests over fixture configs (compose projects, upstreams, multiple locations, includes); TUI state machine tested without a terminal (`ratatui` `TestBackend`); Docker integration test with a `zefir-test-` nginx container proxying two `zefir-test-` apps: migrate one, check it serves through Caddy, roll back, check nginx serves again; manual run on a VM with a real nginx install.
 
 ## Risks
 
 - **Build footprint.** tonic, hyper and codegen add compile time and disk on a machine where a cold build crashed WSL. Reuse `target/`, `CARGO_BUILD_JOBS=4`, enable only needed tonic features.
 - **Two agent paths.** `InProcessAgent` and the remote path can diverge; mitigated by `NodeOps` and the shared contract suite.
 - **Config refactor (unit 2).** Touches a large `config.rs`; keep it mechanical with `#[serde(flatten)]` so existing files and `ZEFIR_*` variables keep working.
+- **nginx configurations vary widely.** The parser only needs the subset above; anything else marks the site `needs_review` instead of guessing.
+- **Migration downtime.** Each service has a short gap between stopping the old container and the new one passing its probe; the summary screen states it.
 - **Release history across nodes.** Rollback targets stay per service; a partially successful rollout marks the release deployed; the fleet view shows the image each node runs.
 
 ## Decisions
@@ -155,6 +194,10 @@ Approved defaults:
 3. **Deploys to an offline node:** that node's deployment fails immediately with "node offline"; other nodes proceed and the rollout reports `partial`.
 4. **Protobuf codegen:** `build.rs` with `tonic-prost-build` + `protoc-bin-vendored` (hermetic, no `protoc` in CI).
 5. **CA key storage:** sealed with the master key in `cp.db.pki`; 30-day node certificates renewed at 2/3. Backup stays "`cp.db` + master key".
+
+Open:
+
+6. **Ports 80/443 when only some services are migrated:** Caddy needs 80/443, and nginx keeps serving the sites that were not migrated.
 
 ## Deviations
 
