@@ -70,12 +70,15 @@ async fn sessions_write_liveness_to_the_nodes_table() {
     })
     .await;
     assert!(!fleet.cp.fleet.is_connected(fleet.node.id));
-    let err = fleet
-        .agent()
-        .start(db.service("api").await)
-        .await
-        .unwrap_err();
+    let definition = db.service("api").await;
+    let err = fleet.agent().start(definition.clone()).await.unwrap_err();
     assert_eq!(err.to_string(), "node `edge-1` is offline");
+    // A command that was never sent is told apart from one whose outcome
+    // arrives later: nothing ran on the node.
+    assert!(matches!(err, AgentError::Offline(_)), "{err:?}");
+    let request = db.queue(&definition, "acme/api:1").await;
+    let err = fleet.agent().deploy(request).await.unwrap_err();
+    assert!(matches!(err, AgentError::Offline(_)), "{err:?}");
 }
 
 #[tokio::test]
@@ -278,6 +281,7 @@ async fn a_cp_restart_mid_deploy_is_caught_up_by_the_outbox() {
         err.to_string(),
         "node disconnected; the outcome is reported on reconnect"
     );
+    assert!(matches!(err, AgentError::Unavailable(_)), "sent: {err:?}");
 
     // The node reconnects to the new Control Plane and finishes; its outbox
     // brings `cp.db` up to date.

@@ -3,10 +3,12 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::sync::Arc;
 
 use tracing::{error, info, warn};
-use zefir_agent::{DeployRequest, ServiceDefinition};
+use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
 use zefir_domain::monitor::ServiceRef;
+use zefir_domain::ports::{Clock, DeploymentRepository, RepositoryError};
 use zefir_domain::{
     DeployTrigger, Deployment, DeploymentEvent, DeploymentId, DeploymentStatus, DesiredState,
     ImageRef, NodeId, NodeName, PlacementTargets, Project, Release, ReleaseId, RolloutId,
@@ -54,6 +56,39 @@ impl Rollout {
     pub fn first(&self) -> Option<&Deployment> {
         self.deployments.first().map(|d| &d.deployment)
     }
+}
+
+/// Marks a queued deployment whose command never reached its node as failed
+/// ([`NODE_OFFLINE`]), with its `failed` event. Returns the failed deployment,
+/// `None` if it is unknown or no longer queued (nothing is changed then).
+async fn fail_offline(
+    deployments: &dyn DeploymentRepository,
+    clock: &dyn Clock,
+    id: DeploymentId,
+    node: &NodeName,
+) -> Result<Option<Deployment>, RepositoryError> {
+    let Some(mut deployment) = deployments.get(id).await? else {
+        return Ok(None);
+    };
+    if deployment.status != DeploymentStatus::Queued {
+        return Ok(None);
+    }
+    // Like a deployment queued on an offline node: straight from `queued` to
+    // `failed`, since nothing started (no rollback to go through).
+    let now = clock.now();
+    deployment.status = DeploymentStatus::Failed;
+    deployment.finished_at = Some(now);
+    deployment.error = Some(NODE_OFFLINE.to_owned());
+    deployments.update(&deployment).await?;
+    deployments
+        .append_event(&DeploymentEvent {
+            deployment_id: id,
+            status: DeploymentStatus::Failed,
+            message: format!("node {node} is offline"),
+            at: now,
+        })
+        .await?;
+    Ok(Some(deployment))
 }
 
 /// A node a rollout deploys to, and whether it can be reached now.
@@ -300,21 +335,49 @@ impl ControlPlane {
                 definition: definition.clone(),
             };
             // A remote node reports its outcome as snapshots, and the progress
-            // sink raises its alert; only the local node's is raised here.
-            let hub = self.monitoring.clone().filter(|_| target.node.local);
+            // sink raises its alert; only the local node's is raised here (and
+            // a remote one's whose command never reached it).
+            let hub = self.monitoring.clone();
+            let local = target.node.local;
             let agent = target.node.agent.clone();
             let node = target.node.name.clone();
             let service_ref = service_ref.clone();
+            let deployments = Arc::clone(&self.repos.deployments);
+            let clock = Arc::clone(&self.clock);
             self.spawn(async move {
                 let id = request.deployment.id;
                 match agent.deploy(request).await {
                     Ok(done) => {
                         info!(deployment = %id, node = %node, status = %done.status, "deployment finished");
                         if done.status == DeploymentStatus::Failed
+                            && local
                             && let Some(hub) = hub
                         {
                             hub.deploy_failed_on(Some(&node), &service_ref, &done, rolled_back)
                                 .await;
+                        }
+                    }
+                    Err(AgentError::Offline(reason)) => {
+                        // The session dropped before the command could be sent:
+                        // nothing ran, so the deployment fails like one queued
+                        // on an offline node and releases the node's lock.
+                        warn!(deployment = %id, node = %node, reason = %reason, "node offline: deployment failed");
+                        match fail_offline(deployments.as_ref(), clock.as_ref(), id, &node).await {
+                            Ok(Some(failed)) => {
+                                if let Some(hub) = hub {
+                                    hub.deploy_failed_on(
+                                        Some(&node),
+                                        &service_ref,
+                                        &failed,
+                                        rolled_back,
+                                    )
+                                    .await;
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                error!(deployment = %id, node = %node, error = %err, "could not record the failed deployment");
+                            }
                         }
                     }
                     Err(err) => {

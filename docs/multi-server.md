@@ -233,7 +233,11 @@ node the placement selects, all of the same release, running in parallel.
   reachable nodes, and its deployments are recorded together or not at all.
 - A node without a session when the rollout is queued gets a deployment that
   fails at once with `node offline` (it takes no lock); the other nodes
-  proceed. The rollout's status (`GET /api/v1/rollouts/{id}`) is `running`
+  proceed. So does a node whose session drops before its deploy command could
+  be sent (nothing ran there): its deployment fails with `node offline` and
+  releases the node's lock. A node that loses its session after the command
+  was sent keeps its deployment running and reports the outcome through its
+  outbox when it reconnects. The rollout's status (`GET /api/v1/rollouts/{id}`) is `running`
   until every deployment finished, then `succeeded`, `partial` (some nodes
   failed) or `failed`.
 - A remote node reports each deployment's progress through its outbox, so a

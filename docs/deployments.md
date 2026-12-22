@@ -22,7 +22,8 @@ and each deployment with `GET /api/v1/deployments/{id}` and
 
 A node that is offline when the rollout is queued gets a deployment that fails
 at once (`node offline`); the other nodes proceed, and the rollout ends
-`partial` if any of them succeeds. The node catches up at its next deploy.
+`partial` if any of them succeeds. A node that drops before its deploy command
+could be sent fails the same way. The node catches up at its next deploy.
 
 The webhook body may narrow the rollout to some of the placed nodes with
 `"targets": {"nodes": [...], "tags": [...]}` (see [API](api.md#deploy-webhook));

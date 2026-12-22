@@ -28,14 +28,16 @@ use crate::agent::{LogLines, NodeAgent};
 /// - Sealed secrets are opened with the Control Plane key and travel in
 ///   plaintext only inside the session (the agent re-seals them with its node
 ///   key at once).
-/// - Every call fails with [`AgentError::Unavailable`] while the node has no
-///   session ("node offline").
+/// - Every call fails with [`AgentError::Offline`] while the node has no
+///   session ("node offline"): the request was never sent.
 /// - Commands wait up to [`FleetConfig::command_timeout`]; one whose session
 ///   drops before its reply is sent again, with the same command id, on the
 ///   node's next session (the agent runs an id at most once and answers a
-///   replay with the recorded reply). `deploy` is not re-sent: it fails with
-///   "node disconnected; the outcome is reported on reconnect" and the
-///   deployment's final state reaches `cp.db` through the outbox.
+///   replay with the recorded reply). `deploy` is not re-sent: once handed to
+///   a session it fails with [`AgentError::Unavailable`] "node disconnected;
+///   the outcome is reported on reconnect" and the deployment's final state
+///   reaches `cp.db` through the outbox; if the session closed before it could
+///   be handed over, it fails with [`AgentError::Offline`] (nothing ran).
 /// - Queries wait up to [`FleetConfig::query_timeout`] and are never re-sent.
 #[derive(Clone)]
 pub struct RemoteAgent {
@@ -102,8 +104,9 @@ impl RemoteAgent {
         self.sessions.get(self.node).is_some()
     }
 
+    /// The error of a request that was never sent.
     fn offline(&self) -> AgentError {
-        AgentError::Unavailable(format!("node `{}` is offline", self.name))
+        AgentError::Offline(format!("node `{}` is offline", self.name))
     }
 
     fn link(&self) -> Result<Arc<NodeLink>, AgentError> {
@@ -159,10 +162,14 @@ impl RemoteAgent {
     ) -> Result<ReplyResult, AgentError> {
         let mut opened = self.sessions.subscribe();
         let mut link = self.link()?;
+        // Whether the request was handed to a session at least once: until
+        // then, nothing can have run on the node.
+        let mut sent = false;
         let outcome = tokio::time::timeout(timeout, async {
             loop {
                 let answered = match link.request(request, message()) {
                     Ok(reply) => {
+                        sent = true;
                         let _forget = Forget {
                             link: &link,
                             request,
@@ -175,6 +182,9 @@ impl RemoteAgent {
                     return Ok(result);
                 }
                 if resend == Resend::Never {
+                    if !sent {
+                        return Err(self.offline());
+                    }
                     return Err(AgentError::Unavailable(
                         "node disconnected; the outcome is reported on reconnect".to_owned(),
                     ));

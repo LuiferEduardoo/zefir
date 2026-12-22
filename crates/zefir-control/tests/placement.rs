@@ -30,6 +30,7 @@ use zefir_control::app::{
     AppError, ControlOptions, ControlPlane, LocalAgent, NODE_OFFLINE, ProjectInput, Repositories,
     RepositoryWorkloads, SecretTarget,
 };
+use zefir_control::fleet::DirectoryEntry;
 use zefir_control::webhook::sign;
 use zefir_domain::ports::{DesiredStateRepository as _, ManualClock, NodeRepository as _};
 use zefir_domain::{
@@ -780,5 +781,91 @@ async fn a_node_offline_when_it_lost_a_service_removes_it_on_reconnect() {
         !caches(&edge2, api).await && edge2.fakes.running().is_empty()
     })
     .await;
+    h.app.shutdown().await;
+}
+
+/// A node whose session drops between the rollout's online check and the
+/// command's send: it looks connected, but nothing is ever sent.
+struct NeverSent;
+
+#[async_trait]
+impl NodeAgent for NeverSent {
+    async fn deploy(&self, _request: DeployRequest) -> Result<Deployment, AgentError> {
+        Err(AgentError::Offline("node `edge-1` is offline".to_owned()))
+    }
+    async fn recover(
+        &self,
+        deployment: Deployment,
+        _definition: ServiceDefinition,
+    ) -> Result<Deployment, AgentError> {
+        Ok(deployment)
+    }
+    async fn start(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+    async fn stop(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+    async fn restart(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+    async fn remove(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+    async fn sync_route(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_deploy_never_sent_to_its_node_fails_and_releases_the_lock() {
+    let h = harness(false).await;
+    let _edge2 = h.connect(&h.edge2).await;
+    h.app.fleet().insert(DirectoryEntry {
+        id: h.edge1.id,
+        name: h.edge1.name.clone(),
+        local: false,
+        agent: Arc::new(NeverSent),
+    });
+    h.service("api", json!("tags:prod")).await;
+
+    let rollout = h
+        .app
+        .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap();
+    assert_eq!(
+        nodes_of(&rollout),
+        [
+            ("edge-1".to_owned(), DeploymentStatus::Queued),
+            ("edge-2".to_owned(), DeploymentStatus::Queued),
+        ]
+    );
+    let done = finished(&h, &rollout).await;
+    assert_eq!(
+        nodes_of(&done),
+        [
+            ("edge-1".to_owned(), DeploymentStatus::Failed),
+            ("edge-2".to_owned(), DeploymentStatus::Succeeded),
+        ]
+    );
+    assert_eq!(done.status(), RolloutStatus::Partial);
+    let never_sent = &done.deployments[0].deployment;
+    assert_eq!(never_sent.error.as_deref(), Some(NODE_OFFLINE));
+    assert!(never_sent.finished_at.is_some());
+    let events = h.app.deployment_events(never_sent.id).await.unwrap();
+    assert_eq!(
+        events.iter().map(|e| e.status).collect::<Vec<_>>(),
+        [DeploymentStatus::Queued, DeploymentStatus::Failed]
+    );
+    assert_eq!(events[1].message, "node edge-1 is offline");
+
+    // The node's lock is released: the next rollout is accepted.
+    let next = h
+        .app
+        .deploy("shop", "api", "acme/api:3", DeployTrigger::Manual)
+        .await
+        .unwrap();
+    finished(&h, &next).await;
     h.app.shutdown().await;
 }

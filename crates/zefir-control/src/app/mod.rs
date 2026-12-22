@@ -117,7 +117,9 @@ impl From<AgentError> for AppError {
             AgentError::NotDeployed(service) => {
                 Self::Conflict(format!("service `{service}` has not been deployed yet"))
             }
-            AgentError::Unavailable(message) => Self::Unavailable(message),
+            AgentError::Unavailable(message) | AgentError::Offline(message) => {
+                Self::Unavailable(message)
+            }
             other => Self::Internal(other.to_string()),
         }
     }
