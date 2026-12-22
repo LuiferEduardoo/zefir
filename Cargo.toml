@@ -93,6 +93,15 @@ print_stdout = "warn"
 print_stderr = "warn"
 module_name_repetitions = "allow"
 
+# Keep debug artifacts small: full debuginfo made every stale build of the
+# workspace binaries ~250 MB and filled the development disk. Line tables are
+# enough for backtraces; dependencies carry no debuginfo at all.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

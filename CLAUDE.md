@@ -62,3 +62,4 @@ The development machine runs WSL2 with limited host disk space. A cold build of 
 - Never build in a fresh `target/` directory. When verifying in a separate git worktree (or any other checkout), reuse the main build cache: `CARGO_TARGET_DIR=/home/luifereduardoo/personalProjects/zefir/target cargo ...`.
 - Limit parallelism for full workspace builds and tests: `CARGO_BUILD_JOBS=4`.
 - Remove temporary worktrees when done (`git worktree remove <path>`).
+- Root cause of the crashes: the WSL virtual disk grows on the Windows host drive; when that drive is full, the whole VM (and every terminal) dies. `target/` accumulates one artifact set per feature/flag combination and is never garbage-collected, so check `du -sh target` and run `cargo clean` when it grows beyond ~10 GB. The dev profile keeps debuginfo minimal for the same reason — do not raise it.
