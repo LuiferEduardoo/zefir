@@ -335,6 +335,48 @@ pub fn plan_steps(options: &InstallOptions, facts: &HostFacts) -> Result<Install
     Ok(plan)
 }
 
+/// The arguments of `docker` that create and start Zefir's Caddy edge
+/// container (`zefir-caddy`: ports 80, 443 and 443/udp, the Admin API on a
+/// Unix socket under `/run/zefir/caddy`, restarted unless stopped). The
+/// migration starts it the same way once nginx releases ports 80/443.
+#[must_use]
+pub fn caddy_run_args() -> Vec<String> {
+    let mount = format!("{}:/run/zefir", paths::CADDY_SOCKET_DIR);
+    let label = format!("{}=caddy", super::facts::INFRA_LABEL);
+    [
+        "run",
+        "--detach",
+        "--name",
+        paths::CADDY_CONTAINER,
+        "--restart",
+        "unless-stopped",
+        "--label",
+        label.as_str(),
+        "--network",
+        paths::EDGE_NETWORK,
+        "--publish",
+        "80:80",
+        "--publish",
+        "443:443",
+        "--publish",
+        "443:443/udp",
+        "--volume",
+        mount.as_str(),
+        "--volume",
+        "zefir-caddy-data:/data",
+        "--volume",
+        "zefir-caddy-config:/config",
+        "--env",
+        "CADDY_ADMIN=unix//run/zefir/caddy-admin.sock|0666",
+        paths::CADDY_IMAGE,
+        "caddy",
+        "run",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
 /// The runtime directory, the edge network and the Caddy container.
 fn plan_edge(plan: &mut InstallPlan, facts: &HostFacts) {
     plan.steps.push(Step::new(
@@ -363,42 +405,11 @@ fn plan_edge(plan: &mut InstallPlan, facts: &HostFacts) {
             paths::CADDY_CONTAINER
         ));
     } else if web_ports_available(facts) {
-        let mount = format!("{}:/run/zefir", paths::CADDY_SOCKET_DIR);
-        let label = format!("{}=caddy", super::facts::INFRA_LABEL);
+        let args = caddy_run_args();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
         plan.steps.push(Step::new(
             "Start Caddy (ports 80 and 443, Admin API on a Unix socket)",
-            run(
-                "docker",
-                &[
-                    "run",
-                    "--detach",
-                    "--name",
-                    paths::CADDY_CONTAINER,
-                    "--restart",
-                    "unless-stopped",
-                    "--label",
-                    &label,
-                    "--network",
-                    paths::EDGE_NETWORK,
-                    "--publish",
-                    "80:80",
-                    "--publish",
-                    "443:443",
-                    "--publish",
-                    "443:443/udp",
-                    "--volume",
-                    &mount,
-                    "--volume",
-                    "zefir-caddy-data:/data",
-                    "--volume",
-                    "zefir-caddy-config:/config",
-                    "--env",
-                    "CADDY_ADMIN=unix//run/zefir/caddy-admin.sock|0666",
-                    paths::CADDY_IMAGE,
-                    "caddy",
-                    "run",
-                ],
-            ),
+            run("docker", &args),
         ));
     } else {
         plan.notes.push(

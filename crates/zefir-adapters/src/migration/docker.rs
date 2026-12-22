@@ -28,6 +28,8 @@ pub struct InspectedContainer {
     pub restart_policy: String,
     /// Host ports it publishes.
     pub published_ports: Vec<u16>,
+    /// The networks it is connected to.
+    pub networks: Vec<String>,
     /// The full `docker inspect` document, as JSON (for the backup).
     pub json: String,
 }
@@ -117,10 +119,18 @@ impl DockerHost {
             .collect();
         published_ports.sort_unstable();
         published_ports.dedup();
+        let mut networks: Vec<String> = info
+            .network_settings
+            .as_ref()
+            .and_then(|n| n.networks.as_ref())
+            .map(|n| n.keys().cloned().collect())
+            .unwrap_or_default();
+        networks.sort();
         Ok(Some(InspectedContainer {
             running,
             restart_policy,
             published_ports,
+            networks,
             json,
         }))
     }

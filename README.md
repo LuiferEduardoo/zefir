@@ -183,8 +183,9 @@ See [`docs/development.md`](docs/development.md) for details.
 ## Documentation
 
 - [Installation](docs/installation.md) — `zefir install`: all-in-one or agent, checks, configuration, migration candidates, flags (draft)
+- [Migration](docs/migration.md) — taking over a Docker + nginx server: backup, port hand-over to Caddy, per-service import, `zefir migrate rollback`/`finalize` (draft)
 - [Architecture](docs/architecture.md) — crates, ports, dependency rule, ownership
-- [Deployments](docs/deployments.md) — blue-green pipeline, rollback, migrations, pruning, GitHub Actions
+- [Deployments](docs/deployments.md) — blue-green and stop-first pipelines, rollback, migrations, pruning, GitHub Actions
 - [Monitoring & alerts](docs/monitoring.md) — metrics, health checks, crash loops, heartbeats, Telegram/Discord/Slack, alert catalog
 - [Priority Shedding](docs/shedding.md) — tiers, hysteresis, defaults, interactions with deploys and health checks, tuning
 - [Dashboard](docs/dashboard.md) — pages, sign-in, write-only values, building and serving

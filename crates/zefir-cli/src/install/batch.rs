@@ -3,16 +3,13 @@
 //! with `--dry-run`) it changes nothing.
 
 use std::io::Write;
-use std::sync::Arc;
-
-use zefir_domain::ports::MigrationExecutor;
 
 use super::exec::{HostActions, ProgressEvent};
 use super::facts::{HostProbe, blocked, evaluate};
-use super::migrate::{badge, describe, select};
+use super::migrate::{badge, describe, select, summary_notes};
 use super::options::{InstallOptions, RawOptions};
 use super::steps::plan_steps;
-use super::{Confirmed, Discovery, Update, discover, execute};
+use super::{Confirmed, Discovery, Executors, Update, discover, execute};
 use crate::error::CliError;
 
 /// Prints the discovery: checks and migration candidates.
@@ -67,7 +64,7 @@ pub async fn run(
     raw: RawOptions,
     yes: bool,
     probe: &dyn HostProbe,
-    executor: Arc<dyn MigrationExecutor>,
+    executors: &Executors,
     actions: Box<dyn HostActions>,
     out: &mut dyn Write,
 ) -> Result<(), CliError> {
@@ -110,6 +107,9 @@ pub async fn run(
             .map(|c| c.container_name.as_str())
             .collect();
         writeln!(out, "  migrate: {}", names.join(", "))?;
+        for note in summary_notes(&selection) {
+            writeln!(out, "  note: {note}")?;
+        }
         for site in selection.kept_sites() {
             for finding in site.findings_if_kept() {
                 writeln!(out, "  kept in nginx: {finding}")?;
@@ -118,6 +118,7 @@ pub async fn run(
     }
     writeln!(out, "  command: {}", options.equivalent_command())?;
 
+    let executor = executors(&options);
     if let Err(error) = executor.preflight(&selection).await {
         if !options.dry_run {
             return Err(CliError::Failed(format!("{error}: nothing was changed")));

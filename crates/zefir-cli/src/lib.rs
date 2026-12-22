@@ -16,7 +16,9 @@
 //! - [`target`]: `<project>/<service>` addresses;
 //! - [`commands`]: one module per command group;
 //! - [`install`]: `zefir install`, the interactive installer (ratatui) and
-//!   its non-interactive equivalent.
+//!   its non-interactive equivalent;
+//! - [`migrate`]: the migration from Docker + nginx (`zefir install`'s
+//!   executor, `zefir migrate rollback` and `finalize`).
 //!
 //! See `docs/cli.md` for the user guide.
 
@@ -26,6 +28,7 @@ pub mod commands;
 pub mod config;
 pub mod error;
 pub mod install;
+pub mod migrate;
 pub mod model;
 pub mod output;
 pub mod sse;

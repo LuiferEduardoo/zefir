@@ -346,6 +346,37 @@ must only be reachable by the agent:
   the last `K` releases of any service, never images in use, never forced) and
   dangling images labeled `dev.zefir.managed=true`.
 
+## Migration from Docker + nginx
+
+The migration ([migration](migration.md)) runs as root in `zefir install` and
+`zefir migrate`, outside the agent:
+
+- It is the one place that touches containers without Zefir's label, and only
+  the ones the operator selected (stop, start, restart policy, and `finalize`'s
+  removal of stopped ones, never with their volumes), nginx's container (stop,
+  `docker exec` of `cat`, `nginx -t` and `nginx -s reload`, joining
+  `zefir-edge`) and Zefir's own Caddy.
+- nginx's files are changed in place (each changed line marked
+  `# zefir-migrate:`); nothing is deleted, and every original is in the
+  backup.
+- The backup directory `<data-dir>/migration/` is `0700` and its files
+  `0600`, root only: `docker inspect` of the migrated containers holds their
+  environment, secrets included.
+- Secret-looking variables are imported as service secrets through the API
+  (sealed by the Control Plane); progress lines and errors never contain a
+  value.
+- On an all-in-one server it uses its own admin API token (`zefir-migration`,
+  7 days, created with `zefir-control token create` as the `zefir` user) kept
+  in `<data-dir>/migration/api-token` (`0600`, root); revoke it from the
+  dashboard or with `DELETE /api/v1/tokens/{id}` once the migration is
+  finalized. On an agent node it uses the admin token given in `ZEFIR_TOKEN`,
+  never the enrollment token.
+- A host nginx moved behind Caddy listens on the `zefir-edge` network's
+  gateway address (reachable from the host and containers, not from the
+  internet) in plain HTTP; Caddy terminates TLS for its domains.
+- Every change made through the API is in the [audit log](#audit-log); the
+  host-side steps are recorded in the backup's `manifest.json`.
+
 ## Volumes and bind mounts
 
 A bind mount gives a container the host's files, so a service that could mount

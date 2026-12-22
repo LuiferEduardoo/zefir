@@ -1,14 +1,13 @@
 //! The migration part of the installer: plans it from the host facts,
-//! resolves `--migrate` into a [`MigrationSelection`], describes candidates,
-//! and calls the [`MigrationExecutor`] port.
+//! resolves `--migrate` into a [`MigrationSelection`] and describes
+//! candidates; [`crate::migrate`] executes it.
 
 use std::num::NonZeroU16;
 
-use async_trait::async_trait;
 use zefir_domain::migration::{
-    Candidate, Classification, MigrationPlan, MigrationSelection, NginxConfig, NginxHost, Planner,
+    Candidate, Classification, Cutover, MigrationPlan, MigrationSelection, NginxConfig, NginxHost,
+    Planner,
 };
-use zefir_domain::ports::{MigrationError, MigrationExecutor, MigrationOutcome, MigrationProgress};
 use zefir_domain::{Exposure, VolumeSource};
 
 use super::facts::HostFacts;
@@ -154,6 +153,34 @@ pub fn describe(candidate: &Candidate) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// What the migration of `selection` will do that the operator must know:
+/// the downtime of stop-first services, the port hand-over, the backup.
+#[must_use]
+pub fn summary_notes(selection: &MigrationSelection) -> Vec<String> {
+    if selection.is_empty() {
+        return Vec::new();
+    }
+    let mut notes = Vec::new();
+    for candidate in selection.candidates() {
+        if let Cutover::StopFirst { reason } = &candidate.cutover {
+            notes.push(format!(
+                "{}/{} is stop-first ({reason}): it is down from stopping `{}` until its new container is ready",
+                candidate.project, candidate.service, candidate.container_name
+            ));
+        }
+    }
+    if let Some(nginx) = selection.nginx() {
+        notes.push(format!(
+            "Caddy takes ports 80/443 from nginx ({nginx}); the sites nginx keeps move to port {} behind Caddy, HTTPS redirects are disabled, and nginx stops once it serves no domain",
+            selection.nginx_port()
+        ));
+    }
+    notes.push(
+        "the old containers are stopped, not removed; a backup under <data-dir>/migration/ lets `zefir migrate rollback` undo everything".to_owned(),
+    );
+    notes
+}
+
 /// The label of a classification for the list.
 #[must_use]
 pub const fn badge(classification: Classification) -> &'static str {
@@ -164,44 +191,9 @@ pub const fn badge(classification: Classification) -> &'static str {
     }
 }
 
-/// The executor this build has: the migration itself (deploy, traffic
-/// switch, rollback) is not implemented yet (plan 0002, unit 27), so it
-/// refuses in [`MigrationExecutor::preflight`], before anything changes.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PendingExecutor;
-
-/// Why [`PendingExecutor`] refuses.
-pub const PENDING: &str = "the migration executor is not available in this version yet: \
-                           install without migrating (--migrate none) and migrate later";
-
-#[async_trait]
-impl MigrationExecutor for PendingExecutor {
-    async fn preflight(&self, selection: &MigrationSelection) -> Result<(), MigrationError> {
-        if selection.is_empty() {
-            Ok(())
-        } else {
-            Err(MigrationError::Unavailable(PENDING.to_owned()))
-        }
-    }
-
-    async fn migrate(
-        &self,
-        selection: &MigrationSelection,
-        _progress: &dyn MigrationProgress,
-    ) -> Result<MigrationOutcome, MigrationError> {
-        if selection.is_empty() {
-            Ok(MigrationOutcome::default())
-        } else {
-            Err(MigrationError::Unavailable(PENDING.to_owned()))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-
-    use zefir_domain::ports::MigrationEvent;
 
     use super::*;
     use crate::install::facts::tests::{container, facts};
@@ -277,25 +269,21 @@ mod tests {
         assert_eq!(badge(Classification::NeedsReview), "review");
     }
 
-    struct Sink;
-    impl MigrationProgress for Sink {
-        fn report(&self, _event: MigrationEvent) {}
-    }
-
-    #[tokio::test]
-    async fn the_pending_executor_refuses_before_any_change() {
-        let port = NonZeroU16::new(8080).unwrap();
-        let empty = select(plan(&host(), None, None), &MigrateChoice::None, None, port).unwrap();
-        assert_eq!(PendingExecutor.preflight(&empty).await, Ok(()));
-        assert_eq!(
-            PendingExecutor.migrate(&empty, &Sink).await,
-            Ok(MigrationOutcome::default())
-        );
-        let all = select(plan(&host(), None, None), &MigrateChoice::All, None, port).unwrap();
-        assert!(matches!(
-            PendingExecutor.preflight(&all).await,
-            Err(MigrationError::Unavailable(_))
-        ));
-        assert!(PendingExecutor.migrate(&all, &Sink).await.is_err());
+    #[test]
+    fn the_summary_states_the_hand_over_and_the_backup() {
+        let port = NonZeroU16::new(8081).unwrap();
+        let none = select(plan(&host(), None, None), &MigrateChoice::None, None, port).unwrap();
+        assert_eq!(summary_notes(&none), Vec::<String>::new());
+        let all = select(
+            plan(&host(), None, None),
+            &MigrateChoice::All,
+            Some(NginxHost::Host),
+            port,
+        )
+        .unwrap();
+        let notes = summary_notes(&all);
+        assert!(notes[0].contains("Caddy takes ports 80/443 from nginx (the host)"));
+        assert!(notes[0].contains("port 8081"));
+        assert!(notes[1].contains("zefir migrate rollback"));
     }
 }

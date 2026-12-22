@@ -86,7 +86,7 @@ sudo ZEFIR_ENROLL_TOKEN=zfe_… zefir install --mode agent \
 | `--cp URL`, `--ca-sha256 HEX`, `--name NAME`, `--tags A,B`, `--force` | Agent enrollment, as for `zefir-agent enroll`. |
 | `--token TOKEN` | The enrollment token; prefer `ZEFIR_ENROLL_TOKEN` (arguments are visible to other local users). `ZEFIR_TOKEN`, the API token of the other commands, is never used. |
 | `--migrate all\|none\|NAMES` | Containers to migrate, by container name or `project/service` (default `none`). |
-| `--nginx-port PORT` | Loopback port nginx keeps serving the sites that are not migrated on (default 8080; decision 6 of plan 0002). |
+| `--nginx-port PORT` | Port nginx keeps serving the sites that are not migrated on, behind Caddy (default 8080; decision 6 of plan 0002): on the `zefir-edge` network's gateway for a host nginx, inside the container for an nginx container. |
 | `--yes`, `-y` | Apply without asking. |
 | `--dry-run` | Print every change instead of making it. |
 | `--no-tui` | Never start the full-screen interface. |
@@ -151,8 +151,12 @@ namespace, tag or digest), and matches each site to the container its
 `proxy_pass` reaches. The planning rules are described in
 [plan 0002](plans/0002-multi-server.md#migration-from-docker--nginx).
 
-The confirmed choice is handed to the migration executor. **This version has
-no executor yet** (plan 0002, unit 27): choosing to migrate anything is
-refused at the summary, before any change, and an unattended run with
-`--migrate` other than `none` fails before changing the host. The candidates
-and their findings are still listed, so a migration can be reviewed now.
+The confirmed choice is handed to the migration executor after the
+installation steps: it backs everything up, hands ports 80/443 from nginx to
+Caddy, migrates each selected service and restores any that fails; see
+[migration](migration.md). Its checks run before the summary can be
+confirmed (a refused check names why, and nothing changes); the summary
+states the downtime of `stop-first` services and the port hand-over.
+`zefir migrate rollback` undoes a migration, `zefir migrate finalize`
+removes the old containers. On an agent node, `--url` (or `ZEFIR_URL`) and
+`ZEFIR_TOKEN` (an admin API token) are required to migrate.

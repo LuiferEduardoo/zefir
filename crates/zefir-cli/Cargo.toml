@@ -13,23 +13,28 @@ workspace = true
 
 [dependencies]
 zefir-domain.workspace = true
-# Read-only discovery of the host for `zefir install` (Docker, nginx, /proc).
-zefir-adapters = { workspace = true, default-features = false, features = ["discovery"] }
+# Read-only discovery of the host for `zefir install` (Docker, nginx, /proc),
+# the migration's host operations and Caddy's Admin API (`zefir install`,
+# `zefir migrate`).
+zefir-adapters = { workspace = true, default-features = false, features = ["caddy", "discovery", "migration"] }
 async-trait.workspace = true
 clap.workspace = true
 ratatui.workspace = true
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 futures-util.workspace = true
 reqwest = { workspace = true, features = ["rustls", "stream", "query"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-std", "io-util", "signal", "sync"] }
+tokio = { workspace = true, features = ["io-std", "io-util", "process", "signal", "sync"] }
 toml.workspace = true
 rpassword.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
+bollard.workspace = true
+# Docker scopes and the Caddy harness of the `#[ignore]`d migration test.
+zefir-adapters = { workspace = true, features = ["test-support"] }
 predicates.workspace = true
 axum.workspace = true
 tempfile.workspace = true

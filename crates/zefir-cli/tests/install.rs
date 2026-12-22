@@ -181,6 +181,11 @@ struct Outcome {
     actions: Vec<Action>,
 }
 
+/// Every configuration gets `executor`.
+fn executors(executor: Arc<FakeExecutor>) -> zefir_cli::install::Executors {
+    Arc::new(move |_| executor.clone())
+}
+
 async fn install(
     raw: RawOptions,
     yes: bool,
@@ -189,11 +194,12 @@ async fn install(
 ) -> Outcome {
     let recorder = Recorder::default();
     let mut out = Vec::new();
+    let executors = executors(executor);
     let result = batch::run(
         raw,
         yes,
         &FakeProbe { facts },
-        executor,
+        &executors,
         Box::new(recorder.clone()),
         &mut out,
     )
@@ -277,7 +283,7 @@ async fn a_dry_run_only_describes() {
         raw,
         false,
         &FakeProbe { facts },
-        executor.clone(),
+        &executors(executor.clone()),
         Box::new(DryRunActions),
         &mut out,
     )

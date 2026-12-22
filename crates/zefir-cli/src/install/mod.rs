@@ -154,13 +154,19 @@ pub async fn execute(
             let progress = ChannelProgress(updates.clone());
             match executor.migrate(&selection, &progress).await {
                 Ok(outcome) => Ok(format!(
-                    "{} Migrated: {}.{}",
+                    "{} Migrated: {}.{}{}",
                     done_message(&options),
                     if outcome.migrated.is_empty() {
                         "nothing".to_owned()
                     } else {
                         outcome.migrated.join(", ")
                     },
+                    outcome
+                        .rolled_back
+                        .iter()
+                        .map(|(name, why)| format!(" Restored {name}: {why}."))
+                        .collect::<Vec<_>>()
+                        .concat(),
                     outcome
                         .backup
                         .map(|b| format!(" Backup: {b}."))
@@ -207,6 +213,45 @@ pub fn raw_options(args: &InstallArgs, enroll_token: Option<String>) -> RawOptio
     }
 }
 
+/// Builds the migration executor of a confirmed configuration (its mode,
+/// data directory and ACME email decide how it reaches the Control Plane and
+/// Caddy).
+pub type Executors = Arc<dyn Fn(&InstallOptions) -> Arc<dyn MigrationExecutor> + Send + Sync>;
+
+/// How a migration on an agent node reaches the Control Plane's API (`--url`
+/// or `ZEFIR_URL`, and `ZEFIR_TOKEN`, an admin API token).
+#[derive(Clone, Default)]
+pub struct ApiAccess {
+    /// The API URL.
+    pub url: Option<String>,
+    /// The API token.
+    pub token: Option<String>,
+}
+
+impl std::fmt::Debug for ApiAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiAccess")
+            .field("url", &self.url)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+/// The executors of this host ([`crate::migrate::Executor`]).
+#[must_use]
+pub fn system_executors(api: ApiAccess) -> Executors {
+    Arc::new(move |options: &InstallOptions| {
+        crate::migrate::system_executor(&crate::migrate::HostSettings {
+            mode: options.mode,
+            data_dir: options.data_dir.clone(),
+            acme_email: options.acme_email.clone(),
+            url: api.url.clone(),
+            token: api.token.clone(),
+            restart_service: true,
+        })
+    })
+}
+
 /// The host actions for a run: described only in a dry run.
 #[must_use]
 pub fn actions(dry_run: bool) -> Box<dyn HostActions> {
@@ -228,11 +273,12 @@ pub fn actions(dry_run: bool) -> Box<dyn HostActions> {
 pub async fn run(
     args: &InstallArgs,
     enroll_token: Option<String>,
+    api: ApiAccess,
     out: &mut dyn Write,
 ) -> Result<(), CliError> {
     let raw = raw_options(args, enroll_token);
     let probe: Arc<dyn HostProbe> = Arc::new(system::SystemProbe);
-    let executor: Arc<dyn MigrationExecutor> = Arc::new(migrate::PendingExecutor);
+    let executor = system_executors(api);
     let interactive = !args.yes
         && !args.no_tui
         && std::io::stdin().is_terminal()
@@ -249,6 +295,6 @@ pub async fn run(
         Ok(())
     } else {
         let actions = actions(raw.dry_run);
-        batch::run(raw, args.yes, probe.as_ref(), executor, actions, out).await
+        batch::run(raw, args.yes, probe.as_ref(), &executor, actions, out).await
     }
 }

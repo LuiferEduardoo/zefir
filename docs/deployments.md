@@ -214,8 +214,8 @@ container:
 | `stop-first` | stop the live container (its stop grace period applies), start and probe the candidate, switch the route, then remove the old container | from the stop until the candidate passes its probes (Caddy answers `502` meanwhile) |
 
 `stop-first` is for exclusive state: a database's data directory must never be
-mounted read-write by two containers at once. The migration from Docker + nginx
-gives it to imported databases. The pull and the
+mounted read-write by two containers at once. The [migration from Docker +
+nginx](migration.md) gives it to imported databases. The pull and the
 `migrate_cmd` still run before the live container stops, so the gap only covers
 the container start and its readiness probes.
 

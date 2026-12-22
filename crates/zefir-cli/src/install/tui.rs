@@ -8,13 +8,12 @@ use std::time::Duration;
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
-use zefir_domain::ports::MigrationExecutor;
 
 use super::exec::HostActions;
 use super::facts::HostProbe;
 use super::options::DEFAULT_DATA_DIR;
 use super::wizard::{Effect, Key, Msg, Wizard};
-use super::{discover, execute, view};
+use super::{Executors, discover, execute, view};
 use crate::error::CliError;
 
 /// How long to wait for a key before redrawing.
@@ -47,7 +46,7 @@ fn start(
     effect: Effect,
     wizard: &Wizard,
     probe: &Arc<dyn HostProbe>,
-    executor: &Arc<dyn MigrationExecutor>,
+    executors: &Executors,
     actions: &dyn Fn() -> Box<dyn HostActions>,
     sender: &UnboundedSender<Msg>,
 ) -> bool {
@@ -68,7 +67,10 @@ fn start(
             });
         }
         Effect::Preflight(selection) => {
-            let executor = Arc::clone(executor);
+            let Some(summary) = &wizard.summary else {
+                return true;
+            };
+            let executor = executors(&summary.options);
             tokio::spawn(async move {
                 let result = executor
                     .preflight(&selection)
@@ -78,7 +80,7 @@ fn start(
             });
         }
         Effect::Execute(confirmed) => {
-            let executor = Arc::clone(executor);
+            let executor = executors(&confirmed.options);
             let (updates, mut receiver) = unbounded_channel();
             tokio::spawn(execute(*confirmed, actions(), executor, updates));
             tokio::spawn(async move {
@@ -100,7 +102,7 @@ fn start(
 pub fn run(
     mut wizard: Wizard,
     probe: &Arc<dyn HostProbe>,
-    executor: &Arc<dyn MigrationExecutor>,
+    executors: &Executors,
     actions: impl Fn() -> Box<dyn HostActions>,
 ) -> Result<Option<String>, CliError> {
     let mut terminal = ratatui::try_init()?;
@@ -128,7 +130,7 @@ pub fn run(
         }
         let keep = effects
             .into_iter()
-            .all(|effect| start(effect, &wizard, probe, executor, &actions, &sender));
+            .all(|effect| start(effect, &wizard, probe, executors, &actions, &sender));
         if !keep {
             break Ok(());
         }

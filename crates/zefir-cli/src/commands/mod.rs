@@ -148,7 +148,13 @@ pub async fn dispatch(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> Res
                         .clone()
                         .filter(|_| global.token_on_command_line)
                 });
-            crate::install::run(&args, token, out).await
+            // A migration on an agent node reaches the Control Plane with an
+            // admin API token from `ZEFIR_TOKEN` (never the enrollment token).
+            let api = crate::install::ApiAccess {
+                url: global.url.clone(),
+                token: std::env::var("ZEFIR_TOKEN").ok().filter(|t| !t.is_empty()),
+            };
+            crate::install::run(&args, token, api, out).await
         }
     }
 }

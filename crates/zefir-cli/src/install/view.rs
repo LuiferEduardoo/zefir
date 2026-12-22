@@ -356,10 +356,9 @@ fn summary(frame: &mut Frame<'_>, area: Rect, wizard: &Wizard) {
             .map(|c| c.container_name.as_str())
             .collect();
         lines.push(Line::raw(format!("Migration: {}", names.join(", "))));
-        lines.push(Line::styled(
-            "Each service has a short gap between stopping its old container and the new one passing its probe.",
-            Style::new().fg(Color::Yellow),
-        ));
+        for note in super::migrate::summary_notes(&summary.selection) {
+            lines.push(Line::styled(note, Style::new().fg(Color::Yellow)));
+        }
         for site in summary.selection.kept_sites() {
             for finding in site.findings_if_kept() {
                 lines.push(Line::styled(
