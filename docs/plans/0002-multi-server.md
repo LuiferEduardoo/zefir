@@ -1,0 +1,157 @@
+# 0002 — Multi-server: remote agents over gRPC/mTLS (M6)
+
+## Context
+
+Plan 0001 promised that multi-server would be "a deployment change, not a rewrite". M0–M5 kept that promise with Rust trait seams instead of a wire protocol:
+
+- `zefir_control::agent::NodeAgent` (`crates/zefir-control/src/agent.rs:36-96`): `deploy`, `recover`, `start`, `stop`, `restart`, `remove`, `sync_route`, `logs`, `metrics`, `health`, `shedding`, `set_shed_policy`, `reset_shed_policy`, `release_all_shed`, `pause_shedding`. Its only implementation is `InProcessAgent` (`:99-252`), which also holds the shed overlay/release/forget logic. `ControlPlane` holds a single `Option<Arc<dyn NodeAgent>>` (`app/mod.rs:201,290`). Call sites: `app/deploys.rs:94,309`, `catalog.rs:381-487`, `logs.rs:106`, `monitoring.rs:75-100`, `shedding.rs:128-177`.
+- Agent → CP: `ControlLink` (heartbeat, event, metrics) and `WorkloadSource` (`zefir-agent/src/monitor/mod.rs:70-87`). Both are implemented in-process by `MonitoringHub` (`zefir-control/src/monitoring.rs:597`) and `RepositoryWorkloads` (`app/mod.rs:377-400`), which reads every service from `cp.db`.
+- Service definitions are built by `app::definition` (`app/mod.rs:359-371`). They carry secrets sealed with the CP master key; the agent opens them only while building a container environment (`zefir-agent/src/spec.rs:75-82`, deviation #20).
+- The embedded agent is wired in `main.rs:318-408` (`embedded_agent`). The `Deployer` writes `cp.db` through `SqliteDeploymentRepository` / `SqliteReleaseRepository` (#16): `update`, `append_event`, `mark_deployed`, `retained_images` and `images_of_service` (`zefir-agent/src/deploy/mod.rs`). A remote agent cannot write `cp.db`.
+- The deploy lock is one active deployment per service: index `deployments_one_active_per_service` (`migrations/control/0001_control_schema.sql:151`) and the `409` check in `app/deploys.rs`. Fan-out needs it per (service, node).
+- `zefir-agent` is a stub binary (#27). `zefir-proto` is an empty placeholder with no dependencies. `tonic`/`prost` are not in the lockfile; `rcgen` 0.14 is a dev-dependency only; `rustls` 0.23, `tokio-rustls` 0.26, `x509-parser` 0.18 and `aws-lc-rs` are already locked.
+- Unused tables:
+  - `cp.db`: `nodes`, `node_tags`, `enroll_tokens`, `metric_rollups`, `shed_rules`, `services.placement`; `deployments.node_id` is always NULL.
+  - `agent.db`: `desired_services`, `secrets_cache` (no `key_id` column), `applied_commands`, `outbox_events`.
+- `GET /nodes` (`http/monitoring.rs:259`) lists in-memory heartbeat liveness only. The dashboard has `NodeList.svelte` on the overview page. The CLI has no `nodes` command (#62). There is no `deploy/` directory.
+
+Deviations #16, #22, #27, #31, #32 and #40 defer their remaining work to this plan.
+
+## Design
+
+### All-in-one mode: keep `InProcessAgent`
+
+The local node stays in-process; it is not run over a loopback gRPC connection:
+
+- A single-server install needs no PKI and no second listener.
+- Plaintext secrets are never serialized inside one process.
+- `cp.db` stays the only deployment store for the local node (#16).
+
+Drift between the two paths is controlled by:
+
+1. **Shared logic.** The shed-aware command logic moves out of `InProcessAgent` into `zefir_agent::node::NodeOps`; `InProcessAgent` and the remote command executor are thin wrappers over it.
+2. **Shared tests.** One contract suite (`tests/node_agent_contract.rs`) runs every `NodeAgent` behavior against `InProcessAgent` and against `RemoteAgent` over an in-memory duplex.
+
+`ControlPlane` replaces its `Option<Arc<dyn NodeAgent>>` with a `Fleet` (`AgentDirectory`: `NodeId` → `Arc<dyn NodeAgent>` plus node metadata). The local node is a `nodes` row with `local = 1` and no certificate.
+
+### Layering (hexagonal)
+
+| Crate | Owns in M6 |
+|---|---|
+| `zefir-domain` | `CommandId`, `NodeStatus`, `Placement` with its pure resolver, `RolloutStatus::aggregate`, `EnrollPolicy` (TTL, single use), ports `EnrollTokenRepository`, `NodeRepository`, `OutboxRepository`, `AppliedCommandRepository`, `DesiredStateRepository`, `CertificateIssuer`. No tonic or rustls types. |
+| `zefir-proto` | `proto/zefir/agent/v1/agent.proto` and the generated tonic/prost code. No mapping, no domain dependency. |
+| `zefir-adapters` | `sqlite` repositories for the new tables; a `pki` feature: internal CA (rcgen + `x509-parser`), CSR signing, fingerprints. |
+| `zefir-agent` | `wire` (proto ↔ domain/app mapping, reused by the CP, which already depends on `zefir-agent`); `node` (`NodeOps`, `NodeRuntime::build`, `NodeConfig`); `remote` (session client, `StreamLink: ControlLink`, `LocalWorkloads: WorkloadSource`, command executor). Binary: `enroll` and `run`. |
+| `zefir-control` | `fleet` (tonic `AgentService` server, `RemoteAgent: NodeAgent`, progress sink, enrollment use case, `AgentDirectory`), routes, placement and fan-out. |
+
+### Agent autonomy (the agent owns runtime truth)
+
+- **Desired state.** `desired_services` holds one row per service (definition spec, `revision` from `services.updated_at`). Secrets live in `secrets_cache`, re-sealed with the node key `/var/lib/zefir/node.key` (0600) and a new `key_id` column. `LocalWorkloads` builds `ServiceDefinition`s from both tables, so `Monitor`, `Shedder` and `Deployer` are unchanged.
+- **Commands.** Every mutating command carries a `command_id` (UUIDv7). The executor records it in `applied_commands` with its serialized outcome; a replay returns the stored outcome without executing again. Rows are pruned after 7 days.
+- **Outbox.** Monitor events and deployment snapshots go into `outbox_events` (bounded at 10 000 rows; oldest non-deployment rows dropped first), each with a `seq`. Flushed after `Hello`; deleted on `Ack{up_to_seq}`. Heartbeats and metric snapshots are lossy and in memory only.
+- **Deployments on a remote node.**
+  - `agent.db` gets `deployments`, `deployment_events` and `releases` tables with the columns `SqliteDeploymentRepository`/`SqliteReleaseRepository` query (`sqlite/deploys.rs`), without foreign keys, so those repositories are reused.
+  - An `OutboxDeploymentRepository` decorator writes a **full deployment snapshot** into the outbox on every update or event; the CP upserts snapshots, so duplicates and reordering are harmless.
+  - The agent recovers its own interrupted deployments at startup; CP `recover()` only handles the local node.
+  - Deploy alerts for remote nodes come from the final snapshot in the progress sink, not from the return value of `NodeAgent::deploy`.
+- **CP down.** Caddy routes, probes, auto-restart and shedding keep running from `agent.db`. Reconnects use `monitor::Backoff` (1 s doubling to 60 s, with jitter).
+
+## Protocol (`zefir.agent.v1`)
+
+```
+service AgentService {
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);               // TLS, no client cert
+  rpc RenewCertificate(RenewRequest) returns (RenewResponse);       // mTLS
+  rpc Connect(stream AgentMessage) returns (stream ControlMessage); // mTLS, one per node
+}
+```
+
+- **`AgentMessage` (oneof):** `Hello{agent_version, desired_revisions, outbox_head}`, `Heartbeat{at}` (5 s), `Metrics{snapshot}`, `Outbox{seq, oneof{MonitorEvent, DeploymentSnapshot}}`, `Reply{request_id, oneof{Ok, Deployment, ShedStatus, Health, MetricSeries, Error{kind, msg}}}`, `LogChunk{stream_id, lines[]}`, `LogEnd{stream_id, error?}`.
+- **`ControlMessage` (oneof):** `Welcome{node_id, server_time}`, `Ack{up_to_seq}`, `DesiredSnapshot{services[], complete}` (after each `Hello` and on intent change; authoritative for `desired_services` only — containers are removed only by an explicit `Remove`), `Command{command_id, deadline, oneof{Deploy{deployment, release, definition}, Recover, Start, Stop, Restart, Remove, SyncRoute, SetShedPolicy, ResetShedPolicy, ReleaseAllShed, PauseShedding}}`, `Query{request_id, oneof{Metrics, Health, Shedding}}`, `OpenLogs{stream_id, definition_ref, options}`, `CloseLogs{stream_id}`.
+- **Correlation.** `RemoteAgent` maps `request_id` (= `command_id` for commands) to a oneshot. Queries time out after 10 s. `deploy` waits for completion; if the stream drops it returns `AgentError::Unavailable("node disconnected; the outcome is reported on reconnect")`.
+- **Head-of-line blocking.** The agent's writer task uses a biased `select!`: replies, outbox and heartbeats go before `LogChunk`. Chunks ≤ 64 KiB; each log stream has a bounded buffer that emits a "lagged" marker on overflow; at most 32 log streams per node (`MAX_LOG_STREAMS`).
+- **Versioning.** Package `v1`; `Hello` carries `agent_version`; the CP refuses another major version with `FAILED_PRECONDITION` before `Welcome`.
+- **Mapping.** `zefir_agent::wire` implements `TryFrom` both ways with a `WireError` for invalid fields. Secrets in `Deploy`/`DesiredSnapshot` travel as plaintext bytes **only** inside the mTLS stream, are wrapped in a zeroizing `SecretValue` immediately and re-sealed with the node key before any persistence. `Debug` redacts them.
+
+## Security
+
+- **Transport.** gRPC on its own listener `[grpc] listen` (default `:8444`), tonic with rustls/aws-lc, TLS 1.3 only. Client certificates are optional at the TLS layer so `Enroll` works without one; `Connect` and `RenewCertificate` require a peer certificate chaining to the internal CA whose SHA-256 fingerprint matches `nodes.cert_fingerprint` (or `prev_cert_fingerprint` until it expires) of a non-revoked node. Node identity comes **only** from the certificate, never from `Hello`. No plaintext mode.
+- **Internal CA.** ECDSA P-256, generated on first `serve`, key sealed with the master key in a new `cp.db` table `pki`. Node certificates: SAN `urn:zefir:node:<id>`, CN = node name.
+- **Enrollment.**
+  - `POST /nodes/enroll-tokens` (admin) returns a 32-byte random token; only its SHA-256 is stored in `enroll_tokens`; 15-minute TTL; single use (`used_at` set in the same transaction as the node insert).
+  - The response includes the install command, the CP gRPC URL and the CA SHA-256 fingerprint, which the agent pins on first contact (no trust-on-first-use).
+  - The agent generates its keypair and CSR locally; the private key never leaves the node. Failed redemptions are rate-limited and audited.
+- **Rotation.** 30-day certificates, renewed at 2/3 of the lifetime via `RenewCertificate` with a fresh CSR; the previous fingerprint stays valid until it expires. `DELETE /nodes/{node}` revokes: the stream closes at once and reconnects are refused.
+- **Secrets at rest.** Encrypted on both sides (master key; node key). Never logged; a protocol e2e test greps captured logs for a canary secret.
+
+## Data model
+
+- **`cp.db` migration `0007_fleet.sql`:** `nodes` gains `local`, `agent_version`, `cert_not_after`, `prev_cert_fingerprint`, `prev_cert_not_after`; `enroll_tokens` gains `tags` (JSON) and `node_id`; new single-row table `pki` (sealed CA key, CA cert PEM); `deployments` gains `rollout_id`, `node_id` is backfilled to the local node at startup; the lock index becomes `deployments_one_active_per_service_node ON deployments(service_id, node_id)`; `services.placement` is used (`node:<name>` or `tags:a,b`).
+- **Still unused:** `cp.db.metric_rollups` (history stays on agents and is queried live, #31; offline nodes answer `503` for history) and `shed_rules` (#40).
+- **`agent.db` migration `0005_remote.sql`:** `secrets_cache` gains `key_id` and `scope`; new tables `deployments`, `deployment_events`, `releases` (mirrors, no foreign keys); index on `outbox_events(kind)`; new table `identity` (`node_id`, CP URL, CA fingerprint). Key and certificate files live under `/var/lib/zefir/tls`, mode 0600.
+
+## Placement and fan-out
+
+- **Placement.** `Placement::{Node(NodeName), Tags(BTreeSet<NodeTag>)}` (tags mean "all of"). `resolve(placement, targets, &[NodeView]) -> Result<Vec<NodeId>, PlacementError>` is pure, excludes revoked nodes and fails on an empty result.
+- **Webhook `targets`.** `WebhookPayload` gains `targets: {nodes?, tags?}`, which **narrow** the placement (intersection) and never widen it, so a leaked per-service webhook secret cannot push a workload onto unintended nodes.
+- **Rollout.** A deploy creates one `Deployment` per target node sharing a `rollout_id` and one release. The API response keeps the current deployment shape (first node) and adds `rollout{id, deployments[]}`. `GET /rollouts/{id}` returns `RolloutStatus::aggregate`: `running` | `succeeded` | `partial` | `failed`.
+- **Placement changes.** The CP sends `DesiredSnapshot` to affected nodes and `Remove` to nodes that lose the service.
+
+## Delivery
+
+Each line is one atomic commit that builds with `CARGO_BUILD_JOBS=4` and passes fmt, clippy and tests. Four PR chains.
+
+**M6a — Protocol and one remote node (operator-provided mTLS certificates)**
+1. `build(proto)`: add `tonic` 0.14, `prost`, `tonic-prost` (+ codegen tooling, see open decision 4); `agent.proto` and generated code. Test: encode/decode round trip.
+2. `refactor(agent)`: move `embedded_agent` wiring and node config sections (naming, caddy, monitoring, shedding, deploy) from `zefir-control/src/main.rs` and `config.rs` into `zefir_agent::node::{NodeRuntime, NodeConfig}`; move the shed overlay into `NodeOps`; `InProcessAgent` delegates to it. Export the test fakes behind a `test-support` feature. No behavior change.
+3. `feat(domain)`: `CommandId`, `NodeStatus`, `OutboxEntry`, ports `OutboxRepository`, `AppliedCommandRepository`, `DesiredStateRepository`.
+4. `feat(adapters)`: agent migration 0005 and sqlite repositories for desired state (re-sealed secrets), outbox (bounded), applied commands and mirrored deployments/releases.
+5. `feat(agent)`: `wire` mapping with round-trip tests and proptests; `Debug` never prints secret bytes.
+6. `feat(agent)`: `LocalWorkloads`, idempotent command executor, `OutboxDeploymentRepository`, local deploy recovery at startup; fakes + `ManualClock`.
+7. `feat(agent)`: `remote::Session`: dial, `Hello`, outbox flush and `Ack`, dispatch, `StreamLink`, prioritized log streams, reconnect with backoff; tests against a scripted fake CP over `tokio::io::duplex`.
+8. `feat(control)`: `fleet`: tonic server, `RemoteAgent`, progress sink (snapshot upsert into `cp.db` + deploy alerts), liveness written to `nodes.status`/`last_seen_at`; contract suite against both agents; CP restart mid-deploy then flush; duplicate `command_id` executed once.
+9. `feat(control)`: `ControlPlane` uses `AgentDirectory`; cp migration 0007; the local node row is registered. With a single node every route behaves as today.
+10. `feat(agent,control)`: `[grpc]` listener with mTLS from PEM files; `zefir-agent run --config /etc/zefir/agent.toml`; loopback TLS tests (no client cert refused, unknown fingerprint refused); `docs/multi-server.md` (manual PKI), `configuration.md`.
+
+**M6b — Internal CA, enrollment, rotation**
+11. `feat(domain)`: `EnrollPolicy`, `CertificateIssuer` port; `ManualClock` tests (expired, reused, wrong token).
+12. `feat(adapters)`: `pki` feature: generate/load the CA (sealed in `pki`), sign CSRs, fingerprints, node CSR. `rcgen` becomes a regular dependency.
+13. `feat(control)`: enroll-token API with audit; `zefir-control node token create`; `Enroll` RPC; revocation; fingerprint checks on `Connect`.
+14. `feat(agent)`: `zefir-agent enroll --cp URL --token T --ca-sha256 H [--name] [--tags]`, node key generation, renewal loop; rotation tests with `ManualClock` and real rustls over loopback.
+
+**M6c — Placement and fan-out**
+15. `feat(domain)`: `Placement` parsing and resolver, `RolloutStatus::aggregate`; proptests (never revoked nodes; narrowing never widens).
+16. `feat(control)`: placement in the service API; `PUT /nodes/{node}/tags`; desired-state push on intent change.
+17. `feat(control)`: fan-out deploys and rollbacks, per-(service, node) lock, webhook `targets`, `GET /rollouts/{id}`, alerts naming the node.
+18. `feat(control)`: per-node routes — `GET/DELETE /nodes/{node}`, `metrics`, `health`, `shedding/*` under `/nodes/{node}/…`; `?node=` on service start/stop/restart/metrics/health/logs; node-less routes target the single node or answer `400` "specify a node"; cross-node logs merged and tagged with `node`; service `GET` adds `instances[{node, state, health}]`.
+
+**M6d — CLI, dashboard, onboarding**
+19. `feat(cli)`: `zefir nodes {list, show, token create, tags set, revoke}`; `--node` on logs, start/stop/restart, metrics, health and shedding; `deploy --target`; `--follow` follows the rollout.
+20. `feat(web)`: Fleet page (per-node CPU/RAM/disk, status, version, certificate expiry), node detail, enroll dialog with a copyable install command, placement field in the service form, node column in deployments, node filter in logs; vitest tests.
+21. `feat(deploy)`: `deploy/install.sh` (POSIX sh: architecture detection, release download with SHA-256 verification, `zefir` system user, `/etc/zefir/agent.toml`, `zefir-agent enroll`, `systemctl enable --now`); `deploy/systemd/zefir-agent.service` hardened (`NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths=/var/lib/zefir /run/zefir`, `SupplementaryGroups=docker`); `GET /install.sh` served by the CP; shellcheck in CI.
+22. `docs`: README, architecture, security, multi-server, cli, api, and the 0002 deviations table.
+
+## Verification
+
+- **Unit:** placement and rollout aggregation (proptest), enroll policy, outbox bounds, command idempotency, wire round trips; `ManualClock`, no I/O.
+- **Protocol without Docker:** tonic over `tokio::io::duplex` (`serve_with_incoming` / `connect_with_connector`) with fake `ContainerRuntime`, `ProxyGateway` and `Prober`. Scenarios: deploy success, rollback, disconnect mid-deploy, CP restart, outbox flush and ack, replayed command, log backpressure, query timeout.
+- **mTLS without Docker:** `127.0.0.1:0` listeners with an rcgen PKI: no client certificate, foreign CA, revoked node, rotated certificate (previous still valid), expired certificate, wrong pinned CA fingerprint at enroll.
+- **Docker (`#[ignore]`, `zefir-test-` names, `dev.zefir.test=true` labels):** two agents on one host with distinct naming prefixes (`zefir-test-a`, `zefir-test-b`) and their own Caddy harnesses, fan-out deploy to both; autonomy: kill the CP, probes and shedding continue, events arrive after restart.
+- **Manual:** two VMs, `install.sh` enrollment, tag placement, `zefir logs -f api` across nodes, revoke.
+
+## Risks
+
+- **Build footprint.** tonic, hyper and codegen add compile time and disk on a machine where a cold build crashed WSL. Reuse `target/`, `CARGO_BUILD_JOBS=4`, enable only needed tonic features.
+- **Two agent paths.** `InProcessAgent` and the remote path can diverge; mitigated by `NodeOps` and the shared contract suite.
+- **Config refactor (unit 2).** Touches a large `config.rs`; keep it mechanical with `#[serde(flatten)]` so existing files and `ZEFIR_*` variables keep working.
+- **Release history across nodes.** Rollback targets stay per service; a partially successful rollout marks the release deployed; the fleet view shows the image each node runs.
+
+## Decisions
+
+Approved defaults:
+
+1. **Services without a placement:** the local node with `--with-agent`, otherwise the only enrolled node, otherwise `409` "set a placement".
+2. **Public services with domains on several nodes:** allowed, with an API warning and docs: DNS round-robin or a load balancer is the operator's job (ACME HTTP-01 only succeeds on the node DNS points to).
+3. **Deploys to an offline node:** that node's deployment fails immediately with "node offline"; other nodes proceed and the rollout reports `partial`.
+4. **Protobuf codegen:** `build.rs` with `tonic-prost-build` + `protoc-bin-vendored` (hermetic, no `protoc` in CI).
+5. **CA key storage:** sealed with the master key in `cp.db.pki`; 30-day node certificates renewed at 2/3. Backup stays "`cp.db` + master key".
