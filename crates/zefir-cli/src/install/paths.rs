@@ -20,14 +20,23 @@ pub const MASTER_KEY: &str = "/etc/zefir/master.key";
 /// The runtime directory (`RuntimeDirectory=zefir` of both units).
 pub const RUN_DIR: &str = "/run/zefir";
 /// The directory of the Caddy Admin API socket, bind-mounted into the Caddy
-/// container as `/run/zefir`.
+/// container as `/run/zefir`. Mode `0750`, `root:zefir`: the socket inside
+/// is world-writable (Caddy creates it as root), so this directory is what
+/// keeps other local users away from the Admin API.
 pub const CADDY_SOCKET_DIR: &str = "/run/zefir/caddy";
+/// The directory of the Control Plane's proxy socket (`[proxy] socket`),
+/// inside [`CADDY_SOCKET_DIR`] so Caddy reaches it through the same mount.
+pub const CONTROL_SOCKET_DIR: &str = "/run/zefir/caddy/control";
+/// The `tmpfiles.d` entry that recreates the runtime directories at boot,
+/// before Docker restarts the Caddy container.
+pub const TMPFILES: &str = "/etc/tmpfiles.d/zefir.conf";
 /// The system user both services run as.
 pub const SERVICE_USER: &str = "zefir";
 /// The Caddy edge container.
 pub const CADDY_CONTAINER: &str = "zefir-caddy";
-/// The Caddy image.
-pub const CADDY_IMAGE: &str = "caddy:2";
+/// The Caddy image: a pinned minor version, bumped with releases (the proxy
+/// listener and the dashboard route are tested against it).
+pub const CADDY_IMAGE: &str = "caddy:2.11";
 /// The edge network public services and Caddy share.
 pub const EDGE_NETWORK: &str = "zefir-edge";
 /// The agent's systemd unit, as shipped in `deploy/systemd/`.
@@ -66,6 +75,25 @@ pub fn unit(mode: Mode) -> (PathBuf, &'static str) {
     )
 }
 
+/// The contents of [`TMPFILES`] for `mode`: `/run` is a tmpfs, and Docker
+/// would otherwise create a missing bind-mount source as `root` with mode
+/// `0755` when it restarts the Caddy container at boot.
+#[must_use]
+pub fn tmpfiles(mode: Mode) -> String {
+    let mut lines = vec![
+        "# Written by `zefir install`: Zefir's runtime directories, recreated at boot".to_owned(),
+        "# before Docker restarts the Caddy container (see docs/security.md).".to_owned(),
+        format!("d {RUN_DIR} 0750 {SERVICE_USER} {SERVICE_USER} -"),
+        format!("d {CADDY_SOCKET_DIR} 0750 root {SERVICE_USER} -"),
+    ];
+    if mode == Mode::AllInOne {
+        lines.push(format!(
+            "d {CONTROL_SOCKET_DIR} 0750 {SERVICE_USER} {SERVICE_USER} -"
+        ));
+    }
+    lines.join("\n") + "\n"
+}
+
 /// The drop-in that adds a custom data directory to the unit's writable
 /// paths.
 #[must_use]
@@ -98,11 +126,13 @@ pub fn watched(data_dir: &Path) -> Vec<PathBuf> {
     .collect()
 }
 
-/// The unit files (and drop-ins) whose contents the installer compares.
+/// The unit files (and drop-ins, and the [`TMPFILES`] entry) whose contents
+/// the installer compares.
 #[must_use]
 pub fn unit_files() -> Vec<PathBuf> {
     [Mode::AllInOne, Mode::Agent]
         .into_iter()
         .flat_map(|mode| [unit(mode).0, data_dir_drop_in(mode)])
+        .chain([PathBuf::from(TMPFILES)])
         .collect()
 }

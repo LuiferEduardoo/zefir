@@ -1,6 +1,6 @@
 # 0004 — One-line installer
 
-**Status: APPROVED (2026-12-22) with the decisions below. P1–P2 in progress; P3–P4 not started.**
+**Status: APPROVED (2026-12-22) with the decisions below. P1–P2 implemented (units 1–7); P3–P4 not started.**
 
 ## Context
 
@@ -189,7 +189,7 @@ Done units are marked ✅.
 4. ✅ `feat(control)`: proxy-only Unix-socket listener (`[proxy] socket`, `ZEFIR_PROXY_SOCKET`), client IP from `X-Forwarded-For` only there; unit/`RuntimeDirectory` for the socket directory. Tests: config parsing/validation; router over a `tokio` `UnixListener` (login throttle keyed by the forwarded IP; header ignored on the TCP listener; stale socket file replaced; socket mode). Docs: `configuration.md`, `security.md#transport`.
 5. ✅ `feat(control)`: `[dashboard] publish`, the `zefir-dashboard` route upserted at start and on reconcile (HSTS, unix dial), service-domain collision refused. Tests: config errors (`publish` without https `public_url`); route JSON in the Caddy adapter; collision `409`; fake gateway sees the route re-asserted after a simulated config reset; Docker integration test (`#[ignore]`, `zefir-test-` Caddy with the internal issuer) serving the dashboard and an SSE stream through Caddy, and checking that a Caddy restart is healed. Docs: `dashboard.md`, `networking.md`, `configuration.md`.
 6. ✅ `feat(control)`: setup token written to `<data_dir>/setup-token` (`0600`), removed after setup, no longer logged. Tests: file lifecycle (created without users, replaced on restart, removed after `setup`, absent when a user exists), log line has no token. Docs: `dashboard.md#signing-in`, `security.md#users-and-sessions`.
-7. `fix(cli)`: `/run/zefir/caddy` created `0750 root:zefir`; Caddy image pinned. Tests: `steps.rs` plan assertions. Docs: `security.md#caddy-admin-api`.
+7. ✅ `fix(cli)`: `/run/zefir/caddy` created `0750 root:zefir`; Caddy image pinned. Tests: `steps.rs` plan assertions. Docs: `security.md#caddy-admin-api`.
 
 **P3 — Installer**
 8. `feat(cli)`: all-in-one with a domain writes `[auth] public_url`, `[proxy] socket`, `[dashboard] publish = true`; `--no-domain`; DNS preflight check (pure classification over resolved addresses and local interfaces, behind a `Resolver` seam); post-start waits (health, setup token, certificate via local resolve) and the final banner; TUI shows the same banner. Tests: options validation, `control_config` golden files (with and without domain), DNS classification table, wait loop with fakes and a manual clock, banner text, TUI `TestBackend` snapshot. Docs: `installation.md`.
@@ -233,6 +233,13 @@ Recorded while implementing.
 | 4 | Unit 5: the route dials `unix//run/zefir/control/http.sock`. | Same default, configurable as `dashboard.upstream`; `dashboard.publish` also requires `[proxy] socket` and refuses an IP or a port other than 443 in `auth.public_url`. | The dial path is Caddy's view of the mount, which the Control Plane cannot derive from its own paths. |
 | 5 | Unit 5: integration test with the dashboard and "an SSE stream". | The real router is served with two test probes merged in (`/test/client`, `/test/events`): the SSE probe sends one event and stays open, which isolates Caddy's flushing from authentication. | `/api/v1/events` needs a session or token; the property under test is Caddy's buffering. |
 | 6 | Unit 6: the file is removed "when the first user is created or the process starts with a user present". | Also when `zefir-control user create` runs while the server is up (it removes the file through the same `SetupTokenSink`); the token itself is never logged, and the tests run the real binary to check its log. | The command-line path creates the first user in another process; without it the file would outlive the setup until the next restart. |
+| 7 | Unit 7: `/run/zefir/caddy` created `0750 root:zefir`. | Also `/etc/tmpfiles.d/zefir.conf` (`/run/zefir` `0750 zefir:zefir`, `/run/zefir/caddy` `0750 root:zefir`, and `/run/zefir/caddy/control` on all-in-one), compared like the units. The socket keeps mode `0666`: the directory is the gate. | `/run` is a tmpfs: at boot Docker restarts `zefir-caddy` before Zefir's service and creates a missing bind-mount source as `root` `0755`, which would reopen the socket to every local user. The socket is created by root inside the container, so `0660` would lock the `zefir` user out (the manual command in `networking.md` said `0660`; fixed). |
+| 8 | Unit 7: "Caddy image pinned". | `caddy:2.11` (2.11.9 at the time), also for `test_support::CADDY` (a test keeps them equal), and `caddy run --resume`. | `--resume` restarts Caddy from the configuration it autosaved in the `zefir-caddy-config` volume (checked by hand against 2.11.9: a route survives `docker restart`; `admin` stays from `CADDY_ADMIN`). Without it, service routes are lost on every Caddy restart (see the follow-ups). An existing `zefir-caddy` container is kept by the installer, so existing installs keep the floating tag and no `--resume` until it is recreated. |
+
+## Follow-ups found while implementing P1–P2
+
+- **Service routes are not restored after a Caddy restart without `--resume`.** The agent bootstraps Caddy only when it starts and never re-runs `ProxyGateway::reconcile`, so a `zefir-caddy` started before this plan (no `--resume`) loses every service route on a restart or reboot until each service is redeployed. The dashboard route heals itself (unit 5); service routes need the same periodic re-assertion in the agent, or a recreated container.
+- **The release workflow has not run yet.** The first `workflow_dispatch` rehearsal must prove the aarch64 musl build (the x86_64 C dependencies, `aws-lc-sys` 0.48 and the bundled SQLite, were built locally with Ubuntu 24.04's `musl-tools` and no `cmake`/`bindgen`).
 
 ## Approved decisions
 

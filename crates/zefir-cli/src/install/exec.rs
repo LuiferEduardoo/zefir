@@ -214,12 +214,19 @@ impl HostActions for SystemActions {
                     &[],
                 )?;
             }
-            Action::CreateDir { path, mode, owner } => {
+            Action::CreateDir {
+                path,
+                mode,
+                owner,
+                group,
+            } => {
                 std::fs::create_dir_all(path)
                     .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
                 set_mode(path, *mode)?;
-                if let Some(owner) = owner {
-                    chown(path, owner)?;
+                match (owner, group) {
+                    (Some(owner), _) => chown(path, owner)?,
+                    (None, Some(group)) => chgrp(path, group)?,
+                    (None, None) => {}
                 }
             }
             Action::WriteFile {
@@ -345,6 +352,7 @@ pub(crate) mod tests {
             path: PathBuf::from(path),
             mode: 0o750,
             owner: None,
+            group: None,
         }
     }
 
@@ -473,6 +481,7 @@ pub(crate) mod tests {
                 path: created.clone(),
                 mode: 0o750,
                 owner: None,
+                group: None,
             })
             .unwrap();
         assert_eq!(

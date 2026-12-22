@@ -13,7 +13,7 @@
 //!
 //! The test is `#[ignore]`d: run it with `cargo test -p zefir-cli --test
 //! migrate_docker -- --ignored`. It only creates `zefir-test-*` resources
-//! labeled `dev.zefir.test=true` (pulling `nginx:1.27-alpine`, `caddy:2` and
+//! labeled `dev.zefir.test=true` (pulling `nginx:1.27-alpine`, `caddy:2.11` and
 //! `traefik/whoami` if missing), publishes nothing but Caddy's ports on random
 //! `127.0.0.1` ports (never 80/443), never touches a host nginx, and removes
 //! everything it created when it ends.

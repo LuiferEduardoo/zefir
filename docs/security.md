@@ -363,6 +363,20 @@ must only be reachable by the agent:
   (`127.0.0.1`, `[::1]`, `localhost`); `zefir-control` refuses to start otherwise.
 - Never configure Caddy's admin listener on `0.0.0.0` in production: inside a
   container on `zefir-edge`, every public service could reach it.
+- **Local users**: Caddy creates the socket as root inside its container, so it
+  must be world-writable (`|0666`) for the `zefir` user to connect. The
+  directory is the gate: [`zefir install`](installation.md#what-it-changes)
+  creates `/run/zefir/caddy` with mode `0750`, owned by `root:zefir` (inside
+  `/run/zefir`, `0750 zefir:zefir`), so only root and `zefir` can reach the
+  socket, and the Control Plane's proxy socket in `/run/zefir/caddy/control`.
+  Because `/run` is a tmpfs and Docker would recreate a missing bind-mount
+  source as `root` with mode `0755` when it restarts Caddy at boot (before
+  Zefir's service starts), the installer also writes
+  `/etc/tmpfiles.d/zefir.conf`, which recreates these directories with the
+  same modes early in the boot. Installs made before this change had
+  `/run/zefir/caddy` at `0755`: re-run `zefir install` to fix it.
+- The Caddy image is pinned to a minor version (`caddy:2.11`), bumped with
+  Zefir releases; the integration tests run against the same image.
 
 ## Docker
 

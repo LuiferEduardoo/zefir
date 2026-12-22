@@ -180,14 +180,19 @@ configuration files, the master key and an enrolled identity.
 2. `/etc/zefir` (`0755`) and the data directory (`0750`, owned by `zefir`).
 3. The systemd unit, replaced only when it differs (see
    [systemd units](#systemd-units)).
-4. `/run/zefir` (`0750`, `zefir`) and `/run/zefir/caddy`, the `zefir-edge`
-   network (labeled `dev.zefir.managed=true`) and, when ports 80 and 443 are
-   free, the Caddy edge container `zefir-caddy` (`caddy:2`, restarted unless
-   stopped, labeled `dev.zefir.infra=caddy`, volumes `zefir-caddy-data` and
+4. `/run/zefir` (`0750`, `zefir`) and `/run/zefir/caddy` (`0750`,
+   `root:zefir`: only root and `zefir` reach the Admin API socket, see
+   [security](security.md#caddy-admin-api)), `/etc/tmpfiles.d/zefir.conf`
+   (recreates both, plus `/run/zefir/caddy/control` on all-in-one, at boot),
+   the `zefir-edge` network (labeled `dev.zefir.managed=true`) and, when ports
+   80 and 443 are free, the Caddy edge container `zefir-caddy` (`caddy:2.11`,
+   `caddy run --resume`, restarted unless stopped, labeled
+   `dev.zefir.infra=caddy`, volumes `zefir-caddy-data` and
    `zefir-caddy-config`, Admin API on `/run/zefir/caddy/caddy-admin.sock`
    with mode `0666` and no TCP listener, as in
    [networking](networking.md#admin-api-exposure)). An existing
-   `zefir-caddy` is kept. When nginx holds 80/443, Caddy is not started:
+   `zefir-caddy` is kept (remove it and re-run the installer to get the
+   pinned image and `--resume`). When nginx holds 80/443, Caddy is not started:
    the migration hands the ports over.
 5. All-in-one: `zefir-control keygen --out /etc/zefir/master.key` (back it
    up) and, when absent, `/etc/zefir/zefir.toml` (`0640`, `root:zefir`):

@@ -187,16 +187,20 @@ services:
   docker run -d --name zefir-caddy --network zefir-edge \
     -p 80:80 -p 443:443 -p 443:443/udp \
     -v /run/zefir/caddy:/run/zefir \
-    -v zefir-caddy-data:/data \
-    -e 'CADDY_ADMIN=unix//run/zefir/caddy-admin.sock|0660' \
-    caddy:2 caddy run
+    -v zefir-caddy-data:/data -v zefir-caddy-config:/config \
+    -e 'CADDY_ADMIN=unix//run/zefir/caddy-admin.sock|0666' \
+    caddy:2.11 caddy run --resume
   ```
 
   The Control Plane (`--with-agent`) then uses
   `caddy.admin_socket = "/run/zefir/caddy/caddy-admin.sock"`
-  (`AdminEndpoint::Unix`). The `|0660` suffix sets the socket's file mode; keep
-  the directory readable only by root and the user running Zefir. The integration
-  test `admin_api_over_a_unix_socket` exercises exactly this setup.
+  (`AdminEndpoint::Unix`). The `|0666` suffix sets the socket's file mode:
+  Caddy creates it as root, and the `zefir` user must connect, so the
+  **directory** keeps everyone else out: `/run/zefir/caddy` with mode `0750`,
+  owned by `root:zefir` (and recreated so at boot by `tmpfiles.d`, see
+  [security](security.md#caddy-admin-api)). `--resume` restarts Caddy from the
+  configuration it autosaved in `/config`, so routes survive a restart. The
+  integration test `admin_api_over_a_unix_socket` exercises this setup.
 - A TCP admin listener inside a Caddy container on `zefir-edge` (`0.0.0.0:2019`)
   is reachable by every public service container on that network. Only the
   integration tests use it, for convenience; `zefir-control` refuses a TCP admin
@@ -207,8 +211,8 @@ The Docker socket is likewise only ever accessed by the agent.
 ## Known limitations
 
 - [`zefir install`](installation.md#what-it-changes) sets up the `zefir-caddy`
-  container (socket mode `0666` inside the `0750` `/run/zefir`, owned by
-  `zefir`) and the `zefir-edge` network, unless ports 80/443 are held by
+  container (socket mode `0666` inside `/run/zefir/caddy`, `0750`
+  `root:zefir`) and the `zefir-edge` network, unless ports 80/443 are held by
   another server; the node installer [`install.sh`](multi-server.md#install-script)
   run without a terminal installs only the agent. The command above is the
   manual equivalent.

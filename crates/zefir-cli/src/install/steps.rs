@@ -27,7 +27,8 @@ pub enum Action {
         home: PathBuf,
     },
     /// Create a directory (and its parents) with `mode`, owned by `owner`
-    /// (user and group of the same name) or root.
+    /// (user and group of the same name), or by root with `group`, or by
+    /// root. An existing directory gets the mode and owner too.
     CreateDir {
         /// The directory.
         path: PathBuf,
@@ -35,6 +36,8 @@ pub enum Action {
         mode: u32,
         /// Its owner, or root.
         owner: Option<String>,
+        /// Its group when the owner is root, or root.
+        group: Option<String>,
     },
     /// Write a file atomically (a temporary file renamed over it).
     WriteFile {
@@ -151,12 +154,23 @@ impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CreateUser { name, .. } => write!(f, "create the system user `{name}`"),
-            Self::CreateDir { path, mode, owner } => write!(
-                f,
-                "create {} (mode {mode:04o}, owner {})",
-                path.display(),
-                owner.as_deref().unwrap_or("root")
-            ),
+            Self::CreateDir {
+                path,
+                mode,
+                owner,
+                group,
+            } => {
+                let owner = match (owner, group) {
+                    (Some(owner), _) => owner.clone(),
+                    (None, Some(group)) => format!("root:{group}"),
+                    (None, None) => "root".to_owned(),
+                };
+                write!(
+                    f,
+                    "create {} (mode {mode:04o}, owner {owner})",
+                    path.display()
+                )
+            }
             Self::WriteFile { path, mode, .. } => {
                 write!(f, "write {} (mode {mode:04o})", path.display())
             }
@@ -261,6 +275,7 @@ pub fn plan_steps(options: &InstallOptions, facts: &HostFacts) -> Result<Install
             path: PathBuf::from(paths::CONFIG_DIR),
             mode: 0o755,
             owner: None,
+            group: None,
         },
     ));
     plan.steps.push(Step::new(
@@ -269,6 +284,7 @@ pub fn plan_steps(options: &InstallOptions, facts: &HostFacts) -> Result<Install
             path: data_dir.to_path_buf(),
             mode: 0o750,
             owner: Some(user()),
+            group: None,
         },
     ));
 
@@ -306,7 +322,7 @@ pub fn plan_steps(options: &InstallOptions, facts: &HostFacts) -> Result<Install
         }
     }
 
-    plan_edge(&mut plan, facts);
+    plan_edge(&mut plan, facts, mode);
 
     match mode {
         Mode::AllInOne => plan_control_plane(&mut plan, options, facts),
@@ -339,6 +355,12 @@ pub fn plan_steps(options: &InstallOptions, facts: &HostFacts) -> Result<Install
 /// container (`zefir-caddy`: ports 80, 443 and 443/udp, the Admin API on a
 /// Unix socket under `/run/zefir/caddy`, restarted unless stopped). The
 /// migration starts it the same way once nginx releases ports 80/443.
+///
+/// The socket is world-writable (`|0666`: Caddy creates it as root in the
+/// container, and the `zefir` user must connect); its directory,
+/// `0750 root:zefir`, keeps every other local user out. `caddy run --resume`
+/// starts from the configuration Caddy autosaved in the `zefir-caddy-config`
+/// volume, so routes survive a restart of the container or of the host.
 #[must_use]
 pub fn caddy_run_args() -> Vec<String> {
     let mount = format!("{}:/run/zefir", paths::CADDY_SOCKET_DIR);
@@ -371,30 +393,50 @@ pub fn caddy_run_args() -> Vec<String> {
         paths::CADDY_IMAGE,
         "caddy",
         "run",
+        "--resume",
     ]
     .into_iter()
     .map(str::to_owned)
     .collect()
 }
 
-/// The runtime directory, the edge network and the Caddy container.
-fn plan_edge(plan: &mut InstallPlan, facts: &HostFacts) {
+/// The runtime directories (now, and at boot through `tmpfiles.d`), the
+/// edge network and the Caddy container.
+fn plan_edge(plan: &mut InstallPlan, facts: &HostFacts, mode: Mode) {
     plan.steps.push(Step::new(
         "Create the runtime directory",
         Action::CreateDir {
             path: PathBuf::from(paths::RUN_DIR),
             mode: 0o750,
             owner: Some(user()),
+            group: None,
         },
     ));
     plan.steps.push(Step::new(
-        "Create the Caddy Admin API socket directory",
+        "Create the Caddy Admin API socket directory (root and zefir only)",
         Action::CreateDir {
             path: PathBuf::from(paths::CADDY_SOCKET_DIR),
-            mode: 0o755,
+            mode: 0o750,
             owner: None,
+            group: Some(user()),
         },
     ));
+    let tmpfiles = paths::tmpfiles(mode);
+    let tmpfiles_path = PathBuf::from(paths::TMPFILES);
+    if facts.units.get(&tmpfiles_path) == Some(&tmpfiles) {
+        plan.notes
+            .push(format!("{} is up to date", paths::TMPFILES));
+    } else {
+        plan.steps.push(Step::new(
+            "Recreate the runtime directories at boot (tmpfiles.d)",
+            Action::WriteFile {
+                path: tmpfiles_path,
+                contents: tmpfiles,
+                mode: 0o644,
+                group: None,
+            },
+        ));
+    }
     plan.steps.push(Step::new(
         "Create the edge network",
         Action::EnsureEdgeNetwork,
@@ -571,7 +613,8 @@ mod tests {
                 "Create the data directory",
                 "Install the systemd unit",
                 "Create the runtime directory",
-                "Create the Caddy Admin API socket directory",
+                "Create the Caddy Admin API socket directory (root and zefir only)",
+                "Recreate the runtime directories at boot (tmpfiles.d)",
                 "Create the edge network",
                 "Start Caddy (ports 80 and 443, Admin API on a Unix socket)",
                 "Generate the master key (back it up)",
@@ -623,6 +666,10 @@ mod tests {
         host.units.insert(unit, contents.to_owned());
         host.existing.insert(PathBuf::from(paths::MASTER_KEY));
         host.existing.insert(PathBuf::from(paths::CONTROL_CONFIG));
+        host.units.insert(
+            PathBuf::from(paths::TMPFILES),
+            paths::tmpfiles(Mode::AllInOne),
+        );
         let mut caddy = container("zefir-caddy", "caddy:2", &[80, 443]);
         caddy
             .labels
@@ -635,14 +682,97 @@ mod tests {
                 "Create the configuration directory",
                 "Create the data directory",
                 "Create the runtime directory",
-                "Create the Caddy Admin API socket directory",
+                "Create the Caddy Admin API socket directory (root and zefir only)",
                 "Create the edge network",
                 "Reload systemd",
                 "Enable zefir-control at boot",
                 "Start zefir-control",
             ]
         );
-        assert_eq!(plan.notes.len(), 5, "{:?}", plan.notes);
+        assert_eq!(plan.notes.len(), 6, "{:?}", plan.notes);
+    }
+
+    #[test]
+    fn only_root_and_zefir_reach_the_caddy_admin_socket() {
+        for options in [all_in_one(), agent("zfe_secret")] {
+            let plan = plan_steps(&options, &facts()).unwrap();
+            let socket_dir = plan
+                .steps
+                .iter()
+                .find_map(|s| match &s.action {
+                    Action::CreateDir { path, .. }
+                        if path == Path::new(paths::CADDY_SOCKET_DIR) =>
+                    {
+                        Some(s.action.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                socket_dir,
+                Action::CreateDir {
+                    path: PathBuf::from("/run/zefir/caddy"),
+                    mode: 0o750,
+                    owner: None,
+                    group: Some("zefir".into()),
+                }
+            );
+            assert_eq!(
+                socket_dir.to_string(),
+                "create /run/zefir/caddy (mode 0750, owner root:zefir)"
+            );
+            // Recreated with the same modes at boot, before Docker restarts
+            // Caddy (it would create a missing mount source 0755 root).
+            let tmpfiles = plan
+                .steps
+                .iter()
+                .find_map(|s| match &s.action {
+                    Action::WriteFile {
+                        path,
+                        contents,
+                        mode,
+                        ..
+                    } if path == Path::new("/etc/tmpfiles.d/zefir.conf") => {
+                        assert_eq!(*mode, 0o644);
+                        Some(contents.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(tmpfiles.contains("\nd /run/zefir 0750 zefir zefir -\n"));
+            assert!(tmpfiles.contains("\nd /run/zefir/caddy 0750 root zefir -\n"));
+            assert_eq!(
+                tmpfiles.contains("d /run/zefir/caddy/control 0750 zefir zefir -\n"),
+                options.mode == Mode::AllInOne,
+                "the proxy socket directory is the Control Plane's"
+            );
+        }
+
+        // The socket itself must stay connectable by `zefir` (Caddy creates
+        // it as root): the directory is the gate.
+        let args = caddy_run_args();
+        assert!(args.contains(&"CADDY_ADMIN=unix//run/zefir/caddy-admin.sock|0666".to_owned()));
+        assert!(args.contains(&"/run/zefir/caddy:/run/zefir".to_owned()));
+        assert!(
+            !args.iter().any(|a| a.contains("2019")),
+            "no TCP admin listener"
+        );
+    }
+
+    #[test]
+    fn caddy_is_pinned_and_resumes_its_configuration() {
+        let args = caddy_run_args();
+        assert_eq!(paths::CADDY_IMAGE, "caddy:2.11");
+        assert_eq!(
+            args[args.len() - 4..],
+            ["caddy:2.11", "caddy", "run", "--resume"].map(str::to_owned)
+        );
+        assert!(args.contains(&"zefir-caddy-config:/config".to_owned()));
+        assert_eq!(
+            zefir_adapters::test_support::CADDY,
+            paths::CADDY_IMAGE,
+            "the integration tests run the shipped image"
+        );
     }
 
     #[test]

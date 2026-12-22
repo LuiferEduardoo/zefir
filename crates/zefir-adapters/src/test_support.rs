@@ -215,7 +215,9 @@ pub fn scope_labels(prefix: &str) -> Labels {
 }
 
 /// Image used for the edge proxy in tests.
-pub const CADDY: &str = "caddy:2";
+/// Kept equal to the pinned image `zefir install` runs (`caddy:2.11`), so the
+/// Caddy behaviour Zefir relies on is tested against the version it ships.
+pub const CADDY: &str = "caddy:2.11";
 
 /// A Caddy container started by [`TestScope::start_caddy`].
 #[derive(Debug, Clone)]

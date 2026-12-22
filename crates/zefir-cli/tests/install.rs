@@ -249,6 +249,7 @@ async fn installs_all_in_one_with_yes() {
         written,
         [
             PathBuf::from("/etc/systemd/system/zefir-control.service"),
+            PathBuf::from(paths::TMPFILES),
             PathBuf::from(paths::CONTROL_CONFIG),
         ]
     );
