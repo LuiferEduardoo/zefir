@@ -804,6 +804,10 @@ async fn deploys_are_queued_locked_and_reported() {
         )
         .await;
     assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["node"], "local", "listings name the node");
+    let (_, recent) = h.api("GET", "/deployments?limit=5", None).await;
+    assert_eq!(recent[0]["node"], "local");
+    assert_eq!(recent[0]["service"]["name"], "api");
     let (_, service) = h.api("GET", "/projects/shop/services/api", None).await;
     assert_eq!(
         service["image"], "ghcr.io/acme/api:2",
@@ -830,6 +834,7 @@ async fn deploys_are_queued_locked_and_reported() {
     let (_, body) = h.api("GET", &format!("/deployments/{id}"), None).await;
     assert_eq!(body["rollout_id"], rollout);
     assert!(body["node_id"].is_string(), "{body}");
+    assert_eq!(body["node"], "local");
 
     let (status, _) = h
         .api(

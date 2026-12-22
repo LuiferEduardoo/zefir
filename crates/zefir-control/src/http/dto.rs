@@ -2,11 +2,14 @@
 //! appear. Field meanings are documented in `docs/api.md`.
 #![allow(missing_docs)]
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use zefir_domain::monitor::{HealthState, ServiceRef};
 use zefir_domain::{
-    ApiToken, AuditEntry, Deployment, DeploymentEvent, EnrollToken, Exposure, NodeRecord, NodeTag,
-    ProbeKind, Project, Release, Secret, SecretScope, Service, ServiceDomain, Timestamp, User,
+    ApiToken, AuditEntry, Deployment, DeploymentEvent, EnrollToken, Exposure, NodeId, NodeName,
+    NodeRecord, NodeTag, ProbeKind, Project, Release, Secret, SecretScope, Service, ServiceDomain,
+    Timestamp, User,
 };
 
 use crate::app::{NodeDetail, NodeInfo, Rollout, ServiceInstance};
@@ -182,7 +185,7 @@ pub struct DeploymentDto {
     pub started_at: i64,
     pub finished_at: Option<i64>,
     pub error: Option<String>,
-    /// The name of its node, in rollouts.
+    /// The name of its node (absent when it has none).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
     /// The image being deployed, when known.
@@ -227,6 +230,20 @@ impl From<&Deployment> for DeploymentDto {
             node: None,
             image: None,
             service: None,
+        }
+    }
+}
+
+impl DeploymentDto {
+    /// A deployment with the name of its node, when `names` knows it.
+    #[must_use]
+    pub fn named(d: &Deployment, names: &HashMap<NodeId, NodeName>) -> Self {
+        Self {
+            node: d
+                .node_id
+                .and_then(|id| names.get(&id))
+                .map(ToString::to_string),
+            ..Self::from(d)
         }
     }
 }

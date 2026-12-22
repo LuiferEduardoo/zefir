@@ -612,7 +612,13 @@ async fn list_deployments(
 ) -> ApiResult<Json<Vec<DeploymentDto>>> {
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let deployments = app.deployments(&project, &service, limit).await?;
-    Ok(Json(deployments.iter().map(Into::into).collect()))
+    let names = app.node_names().await?;
+    Ok(Json(
+        deployments
+            .iter()
+            .map(|deployment| DeploymentDto::named(deployment, &names))
+            .collect(),
+    ))
 }
 
 async fn list_recent_deployments(
@@ -621,11 +627,12 @@ async fn list_recent_deployments(
 ) -> ApiResult<Json<Vec<DeploymentDto>>> {
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let recent = app.recent_deployments(limit).await?;
+    let names = app.node_names().await?;
     Ok(Json(
         recent
             .iter()
             .map(|(deployment, service)| {
-                let mut dto = DeploymentDto::from(deployment);
+                let mut dto = DeploymentDto::named(deployment, &names);
                 dto.service = Some(ServiceRefDto::from(service));
                 dto
             })
@@ -651,7 +658,8 @@ async fn get_deployment(
     Path(id): Path<String>,
 ) -> ApiResult<Json<DeploymentDto>> {
     let (deployment, release) = app.deployment(deployment_id(&id)?).await?;
-    let mut dto = DeploymentDto::from(&deployment);
+    let names = app.node_names().await?;
+    let mut dto = DeploymentDto::named(&deployment, &names);
     dto.image = Some(release.pinned_image().to_string());
     Ok(Json(dto))
 }

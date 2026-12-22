@@ -355,7 +355,7 @@ A deployment:
 ```json
 {
   "id": "…", "service_id": "…", "release_id": "…",
-  "node_id": "…", "rollout_id": "…",
+  "node_id": "…", "node": "edge-1", "rollout_id": "…",
   "status": "draining",
   "trigger": "webhook",
   "started_at": 1767225600123, "finished_at": null, "error": null,
@@ -364,7 +364,7 @@ A deployment:
 ```
 
 `node_id` is `null` only for deployments recorded before the fleet existed and
-never adopted by a local node.
+never adopted by a local node; `node` is its node's name (absent without one).
 
 `targets` narrows the rollout to some of the service's nodes, exactly like a
 [webhook's](#deploy-webhook): `nodes` keeps the placed nodes with one of these

@@ -563,14 +563,7 @@ impl ControlPlane {
             .get(first.release_id)
             .await?
             .ok_or_else(|| AppError::Internal(format!("release of rollout {id} missing")))?;
-        let names: HashMap<NodeId, NodeName> = self
-            .repos
-            .nodes
-            .list()
-            .await?
-            .into_iter()
-            .map(|record| (record.node.id, record.node.name))
-            .collect();
+        let names = self.node_names().await?;
         let mut deployments: Vec<NodeDeployment> = deployments
             .into_iter()
             .map(|deployment| NodeDeployment {
@@ -582,6 +575,23 @@ impl ControlPlane {
             .collect();
         deployments.sort_by(|a, b| a.node.cmp(&b.node));
         Ok((Rollout { id, deployments }, release, service))
+    }
+
+    /// The name of every registered node (revoked ones included), by id, to
+    /// name the node of a deployment.
+    ///
+    /// # Errors
+    ///
+    /// Persistence failures.
+    pub async fn node_names(&self) -> Result<HashMap<NodeId, NodeName>, AppError> {
+        Ok(self
+            .repos
+            .nodes
+            .list()
+            .await?
+            .into_iter()
+            .map(|record| (record.node.id, record.node.name))
+            .collect())
     }
 
     /// The last `limit` deployments of a service, most recent first.
