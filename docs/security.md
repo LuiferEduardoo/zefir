@@ -106,6 +106,17 @@ configured; absent otherwise), see [multi-server](multi-server.md):
   certificate is optional at the TLS layer (`Enroll` has none), but `Connect`
   and `RenewCertificate` require one: without it the call is refused with
   `UNAUTHENTICATED`.
+- **Hybrid post-quantum key exchange**: both ends prefer `X25519MLKEM768`
+  (X25519 combined with ML-KEM-768, FIPS 203), the first group of rustls'
+  aws-lc-rs default provider, so a recorded session cannot be decrypted later
+  by a quantum computer unless both X25519 and ML-KEM-768 are broken
+  ("harvest now, decrypt later"). X25519, P-384 and P-256 remain as fallbacks
+  for a peer without ML-KEM. The adapter tests pin this: a handshake between
+  the configurations of an agent and the Control Plane must negotiate
+  `X25519MLKEM768`. **Authentication is still classical**: certificates are
+  signed with ECDSA P-256 (see below), which protects against an active
+  attacker today but not against a future quantum one; post-quantum
+  signatures are planned in [plan 0003](plans/0003-post-quantum-signatures.md).
 - **Server certificate**: unless `grpc.cert_file`/`key_file` are set, the
   internal CA issues it for `grpc.server_names` at every start (30 days, a
   fresh key held in memory only) and renews it in memory at two thirds of its
@@ -135,7 +146,8 @@ configured; absent otherwise), see [multi-server](multi-server.md):
 
 See [multi-server](multi-server.md#enrollment) for the flow.
 
-- **Internal CA** (`zefir_adapters::pki`): ECDSA P-256, self-signed, valid 10
+- **Internal CA** (`zefir_adapters::pki`): ECDSA P-256 (classical, not
+  post-quantum; see [plan 0003](plans/0003-post-quantum-signatures.md)), self-signed, valid 10
   years, may sign end-entity certificates only (path length 0). Generated on
   first use and stored in `cp.db` (`pki`, a single row): the certificate in
   clear, the private key **sealed with the master key** (XChaCha20-Poly1305,

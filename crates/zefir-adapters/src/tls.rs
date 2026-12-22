@@ -1,5 +1,6 @@
 //! TLS material of the agent ↔ Control Plane gRPC link (mutual TLS, rustls with
-//! aws-lc-rs, TLS 1.3 only): PEM files, certificate fingerprints and the rustls
+//! aws-lc-rs, TLS 1.3 only, hybrid post-quantum key exchange
+//! `X25519MLKEM768`): PEM files, certificate fingerprints and the rustls
 //! configurations of both ends.
 //!
 //! - The Control Plane presents its server certificate and accepts client
@@ -182,7 +183,12 @@ fn pem_error(path: &Path, err: &rustls::pki_types::pem::Error) -> TlsError {
     }
 }
 
-/// The crypto provider of every configuration here (aws-lc-rs).
+/// The crypto provider of every configuration here: rustls' aws-lc-rs
+/// default provider. Its key exchange groups are, in order of preference,
+/// `X25519MLKEM768` (hybrid post-quantum: X25519 + ML-KEM-768), `secp384r1`,
+/// `X25519` and `secp256r1`, so two Zefir ends always negotiate the hybrid
+/// group and a classical peer still gets X25519. The adapter tests pin the
+/// negotiated group; a rustls upgrade that changes the default fails them.
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }

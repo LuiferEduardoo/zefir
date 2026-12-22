@@ -1,6 +1,7 @@
 //! Tests for the fleet's internal CA: generation and reloading, node
 //! certificates issued from a CSR, the Control Plane's server certificate,
-//! and a mutual TLS handshake between both through the `tls` configurations.
+//! and a mutual TLS handshake between both through the `tls` configurations
+//! (including the hybrid post-quantum key exchange it negotiates).
 //! Every key and certificate is generated in-test; none is committed.
 #![cfg(feature = "pki")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -16,9 +17,14 @@ use zefir_adapters::clock::SystemClock;
 use zefir_adapters::pki::{
     self, CA_COMMON_NAME, CA_LIFETIME, CertificateAuthority, PkiError, node_csr,
 };
+use zefir_adapters::tls::rustls::crypto::{SupportedKxGroup, aws_lc_rs};
 use zefir_adapters::tls::rustls::pki_types::pem::PemObject as _;
 use zefir_adapters::tls::rustls::pki_types::{CertificateDer, ServerName};
-use zefir_adapters::tls::rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection};
+use zefir_adapters::tls::rustls::sign::SingleCertAndKey;
+use zefir_adapters::tls::rustls::version::TLS13;
+use zefir_adapters::tls::rustls::{
+    ClientConfig, ClientConnection, NamedGroup, ProtocolVersion, ServerConfig, ServerConnection,
+};
 use zefir_adapters::tls::{self, TlsFiles};
 use zefir_domain::ports::{CertificateIssuer, Clock as _, IssueError};
 use zefir_domain::{CertificatePolicy, NodeId, NodeName, Timestamp, Validity};
@@ -365,13 +371,12 @@ fn node(
     (files, certificate.fingerprint)
 }
 
-/// Runs a TLS handshake in memory; returns the fingerprint of the client
-/// certificate the server saw.
-fn handshake(
+/// Runs a TLS handshake in memory; returns both finished connections.
+fn connect(
     client: Arc<ClientConfig>,
     server: Arc<ServerConfig>,
     host: &str,
-) -> Result<Option<String>, String> {
+) -> Result<(ClientConnection, ServerConnection), String> {
     let mut client =
         ClientConnection::new(client, ServerName::try_from(host.to_owned()).unwrap()).unwrap();
     let mut server = ServerConnection::new(server).unwrap();
@@ -399,13 +404,24 @@ fn handshake(
                 .map_err(|e| format!("client: {e}"))?;
         }
         if !client.is_handshaking() && !server.is_handshaking() {
-            return Ok(server
-                .peer_certificates()
-                .and_then(|chain| chain.first())
-                .map(tls::fingerprint));
+            return Ok((client, server));
         }
     }
     Err("the handshake did not finish".to_owned())
+}
+
+/// Runs a TLS handshake in memory; returns the fingerprint of the client
+/// certificate the server saw.
+fn handshake(
+    client: Arc<ClientConfig>,
+    server: Arc<ServerConfig>,
+    host: &str,
+) -> Result<Option<String>, String> {
+    let (_, server) = connect(client, server, host)?;
+    Ok(server
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        .map(tls::fingerprint))
 }
 
 #[test]
@@ -454,4 +470,62 @@ fn an_agent_pinning_another_ca_refuses_the_control_plane() {
     )
     .unwrap_err();
     assert!(err.starts_with("client:"), "{err}");
+}
+
+#[test]
+fn the_grpc_link_negotiates_the_hybrid_post_quantum_key_exchange() {
+    let dir = Dir::new();
+    let ca = CertificateAuthority::generate(present()).unwrap();
+    let cp = control_plane(&dir, &ca);
+    let (node_files, _) = node(&dir, &ca, &ca);
+
+    let (client, server) = connect(
+        node_files.client_config().unwrap(),
+        cp.server_config().unwrap(),
+        "localhost",
+    )
+    .unwrap();
+    for (end, group) in [
+        ("agent", client.negotiated_key_exchange_group()),
+        ("control plane", server.negotiated_key_exchange_group()),
+    ] {
+        assert_eq!(
+            group.map(SupportedKxGroup::name),
+            Some(NamedGroup::X25519MLKEM768),
+            "the {end} uses X25519 + ML-KEM-768",
+        );
+    }
+    assert_eq!(client.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+}
+
+#[test]
+fn an_agent_falls_back_to_x25519_with_a_classical_peer() {
+    let dir = Dir::new();
+    let ca = CertificateAuthority::generate(present()).unwrap();
+    let cp = control_plane(&dir, &ca);
+    let (node_files, _) = node(&dir, &ca, &ca);
+
+    // A peer without ML-KEM support (for example an older TLS stack).
+    let mut classical = aws_lc_rs::default_provider();
+    classical.kx_groups = vec![aws_lc_rs::kx_group::X25519];
+    let server = ServerConfig::builder_with_provider(Arc::new(classical))
+        .with_protocol_versions(&[&TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(SingleCertAndKey::from(
+            cp.certified_key().unwrap(),
+        )));
+
+    let (client, _) = connect(
+        node_files.client_config().unwrap(),
+        Arc::new(server),
+        "localhost",
+    )
+    .unwrap();
+    assert_eq!(
+        client
+            .negotiated_key_exchange_group()
+            .map(SupportedKxGroup::name),
+        Some(NamedGroup::X25519),
+    );
 }

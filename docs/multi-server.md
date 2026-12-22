@@ -37,7 +37,10 @@ health and shedding have their own routes ([per-node routes](#per-node-routes)).
 - The agent trusts only the CA it pinned at enrollment (no system roots): the
   Control Plane's certificate must chain to it and name the host of
   `control_plane.url`.
-- TLS 1.3 only, rustls with aws-lc-rs. Both ends send HTTP/2 keepalive pings
+- TLS 1.3 only, rustls with aws-lc-rs. The key exchange is hybrid
+  post-quantum (`X25519MLKEM768`, with classical X25519 as a fallback);
+  certificates are still signed with ECDSA P-256 (see
+  [security](security.md#agents-grpc)). Both ends send HTTP/2 keepalive pings
   every 30 s (20 s timeout), so a half-open connection is dropped and the agent
   reconnects with backoff (1 s doubling to 60 s).
 
