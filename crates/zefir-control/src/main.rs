@@ -4,12 +4,13 @@
 //! zefir-control keygen --out /etc/zefir/master.key
 //! zefir-control [--config FILE] token create --name github-actions --scope deploy
 //! zefir-control [--config FILE] user create --username admin
+//! zefir-control [--config FILE] node token create [--name edge-1] [--tag prod] [--ttl-mins 15]
 //! zefir-control [--config FILE] node add --name edge-1 --cert edge-1.pem [--tag prod]
+//! zefir-control [--config FILE] node revoke --name edge-1
 //! zefir-control [--config FILE] serve --with-agent
 //! ```
 
 use std::io::BufRead as _;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,27 +25,36 @@ use tracing_subscriber::EnvFilter;
 use zefir_adapters::clock::SystemClock;
 use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::notify::{HttpHeartbeatPinger, HttpNotifier};
+use zefir_adapters::pki::CertificateAuthority;
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
     SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository,
-    SqliteNodeRepository, SqlitePool, SqliteProjectRepository, SqliteReleaseRepository,
-    SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
+    SqliteEnrollTokenRepository, SqliteNodeRepository, SqlitePkiStore, SqlitePool,
+    SqliteProjectRepository, SqliteReleaseRepository, SqliteSecretRepository,
+    SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
     SqliteWebhookRepository,
 };
+use zefir_adapters::tls::rustls::pki_types::CertificateDer;
+use zefir_adapters::tls::rustls::server::ResolvesServerCert;
+use zefir_adapters::tls::rustls::sign::{CertifiedKey, SingleCertAndKey};
+use zefir_adapters::tls::{load_certified_key, parse_certificates, read_certificates};
 use zefir_agent::monitor::ExternalHeartbeat;
 use zefir_agent::node::{NodeLinks, NodeRuntime};
 use zefir_control::agent::{InProcessAgent, NodeAgent};
 use zefir_control::app::{
-    AuditEvent, ControlOptions, ControlPlane, LocalAgent, NewToken, Repositories,
-    RepositoryWorkloads,
+    AuditEvent, ControlOptions, ControlPlane, EnrollmentPorts, LocalAgent, NewEnrollToken,
+    NewToken, Repositories, RepositoryWorkloads,
 };
-use zefir_control::config::Config;
+use zefir_control::config::{Config, GrpcCertificate, GrpcSettings};
 use zefir_control::fleet::{FleetConfig, FleetPorts, FleetServer, ProgressPorts, ProgressSink};
-use zefir_control::grpc::{CertificateAuthenticator, GrpcTls, serve_grpc};
+use zefir_control::grpc::{
+    CertificateAuthenticator, GrpcTls, SERVER_CERTIFICATE_CHECK, SelfIssuedCertificate, serve_grpc,
+};
 use zefir_control::monitoring::{HubPorts, MonitoringHub};
 use zefir_control::server::TlsConfig;
+use zefir_domain::ports::Clock as _;
 use zefir_domain::{
-    Actor, NodeCertificate, NodeName, NodeTag, Scope, SecretValue, ValidationError,
+    Actor, EnrollPolicy, NodeCertificate, NodeName, NodeTag, Scope, SecretValue, ValidationError,
 };
 use zeroize::Zeroizing;
 
@@ -123,6 +133,18 @@ enum UserCommand {
 
 #[derive(Debug, Subcommand)]
 enum NodeCommand {
+    /// Manages enrollment tokens.
+    Token {
+        #[command(subcommand)]
+        command: NodeTokenCommand,
+    },
+    /// Revokes a remote node: its certificates are refused from now on. A
+    /// running `serve` closes its session at the node's next heartbeat.
+    Revoke {
+        /// The node's name.
+        #[arg(long)]
+        name: String,
+    },
     /// Registers a remote node by its client certificate (manual PKI: issue it
     /// from the CA of `[grpc] client_ca_file`). Restart `serve` afterwards so
     /// the node joins the fleet.
@@ -137,6 +159,24 @@ enum NodeCommand {
         /// A placement tag. Repeatable.
         #[arg(long = "tag", value_name = "TAG", value_parser = parse_node_tag)]
         tags: Vec<NodeTag>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum NodeTokenCommand {
+    /// Creates a one-time enrollment token and prints it once, with the
+    /// internal CA's fingerprint and the `zefir-agent enroll` command.
+    Create {
+        /// The enrolled node's name; without it, the agent chooses it.
+        #[arg(long, value_parser = parse_node_name)]
+        name: Option<NodeName>,
+        /// A tag of the enrolled node. Repeatable; without any, the agent
+        /// chooses them.
+        #[arg(long = "tag", value_name = "TAG", value_parser = parse_node_tag)]
+        tags: Vec<NodeTag>,
+        /// The token's lifetime in minutes (1 to 1440).
+        #[arg(long, default_value_t = 15)]
+        ttl_mins: u64,
     },
 }
 
@@ -227,12 +267,96 @@ async fn main() -> Result<()> {
             info!(user = %user.username, id = %user.id, "user created");
             Ok(())
         }
-        Command::Node {
-            command: NodeCommand::Add { name, cert, tags },
-        } => {
+        Command::Node { command } => node(cli.config.as_deref(), command).await,
+        Command::Serve { with_agent } => {
+            let config = Config::load(cli.config.as_deref())?;
+            serve(&config, with_agent).await
+        }
+    }
+}
+
+/// `zefir-control node token create`: prints the token once, with the CA
+/// fingerprint and the install command.
+async fn create_enroll_token(
+    config_path: Option<&Path>,
+    name: Option<NodeName>,
+    tags: &[NodeTag],
+    ttl_mins: u64,
+) -> Result<()> {
+    let config = Config::load(config_path)?;
+    let settings = config
+        .grpc()
+        .context("node enrollment needs the [grpc] listener: configure [grpc] server_names")?;
+    let key = master_key(&config)?;
+    let pool = open_control_db(&config).await?;
+    let ca = load_ca(&pool, key.clone()).await?;
+    let app =
+        control_plane(&config, &pool, key)?.with_enrollment(enrollment_ports(&pool, ca, &settings));
+    let created = app
+        .create_enroll_token(NewEnrollToken {
+            node_name: name.map(|name| name.as_str().to_owned()),
+            tags: tags.iter().map(|tag| tag.as_str().to_owned()).collect(),
+            ttl: Some(Duration::from_secs(ttl_mins.saturating_mul(60))),
+            created_by: None,
+        })
+        .await?;
+    let token = &created.token;
+    app.record(cli_event(
+        "enroll_token.create",
+        json!({
+            "id": token.id.to_string(),
+            "node_name": token.node_name.as_ref().map(NodeName::as_str),
+            "tags": token.tags.iter().map(NodeTag::as_str).collect::<Vec<_>>(),
+            "expires_at": token.expires_at.as_millis(),
+        }),
+    ))
+    .await;
+    info!(token = %token.id, "enrollment token created");
+    // The token must reach the operator: stdout is the only place it is
+    // ever shown.
+    #[allow(clippy::print_stdout)]
+    {
+        println!("token: {}", created.plaintext.as_str());
+        println!("expires_at: {}", token.expires_at.as_millis());
+        println!("ca_sha256: {}", created.ca_fingerprint);
+        if let Some(url) = &created.grpc_url {
+            println!("grpc_url: {url}");
+        }
+        if let Some(command) = created.install_command() {
+            println!("install: {command}");
+        }
+    }
+    Ok(())
+}
+
+/// `zefir-control node …`.
+async fn node(config_path: Option<&Path>, command: NodeCommand) -> Result<()> {
+    match command {
+        NodeCommand::Token {
+            command:
+                NodeTokenCommand::Create {
+                    name,
+                    tags,
+                    ttl_mins,
+                },
+        } => create_enroll_token(config_path, name, &tags, ttl_mins).await,
+        NodeCommand::Revoke { name } => {
+            let config = Config::load(config_path)?;
+            let pool = open_control_db(&config).await?;
+            let app = control_plane(&config, &pool, master_key(&config)?)?;
+            let record = app.revoke_node(&name).await?;
+            app.record(cli_event(
+                "node.revoke",
+                json!({ "id": record.node.id.to_string(), "name": record.node.name.as_str() }),
+            ))
+            .await;
+            info!(node = %record.node.name, id = %record.node.id, "node revoked");
+            Ok(())
+        }
+        NodeCommand::Add { name, cert, tags } => {
             let (fingerprint, not_after) = zefir_adapters::tls::certificate_identity(&cert)
                 .with_context(|| format!("cannot read the node certificate {}", cert.display()))?;
-            let config = Config::load(cli.config.as_deref())?;
+            let config = Config::load(config_path)?;
             let pool = open_control_db(&config).await?;
             let app = control_plane(&config, &pool, master_key(&config)?)?;
             let node = app
@@ -256,10 +380,6 @@ async fn main() -> Result<()> {
                 println!("{}", node.id);
             }
             Ok(())
-        }
-        Command::Serve { with_agent } => {
-            let config = Config::load(cli.config.as_deref())?;
-            serve(&config, with_agent).await
         }
     }
 }
@@ -339,6 +459,30 @@ fn repositories(pool: &SqlitePool) -> Repositories {
     }
 }
 
+/// Loads the fleet's internal CA from `cp.db`, generating it on first use.
+async fn load_ca(pool: &SqlitePool, key: MasterKey) -> Result<Arc<CertificateAuthority>> {
+    let ca = SqlitePkiStore::new(pool.clone(), Arc::new(XChaChaCipher::new(key)))
+        .load_or_create(SystemClock.now())
+        .await
+        .context("cannot load the internal CA")?;
+    info!(ca_sha256 = %ca.fingerprint(), "internal CA loaded");
+    Ok(Arc::new(ca))
+}
+
+/// Node enrollment over `cp.db`, signed by `ca`.
+fn enrollment_ports(
+    pool: &SqlitePool,
+    ca: Arc<CertificateAuthority>,
+    settings: &GrpcSettings,
+) -> EnrollmentPorts {
+    EnrollmentPorts {
+        tokens: Arc::new(SqliteEnrollTokenRepository::new(pool.clone())),
+        issuer: ca,
+        grpc_url: settings.url(),
+        policy: EnrollPolicy::default(),
+    }
+}
+
 fn control_plane(config: &Config, pool: &SqlitePool, key: MasterKey) -> Result<ControlPlane> {
     info!(key_id = key.id(), "master key loaded");
     Ok(ControlPlane::new(
@@ -353,20 +497,29 @@ fn control_plane(config: &Config, pool: &SqlitePool, key: MasterKey) -> Result<C
     ))
 }
 
-/// How often expired and idle sessions are deleted.
-const SESSION_PURGE_INTERVAL: Duration = Duration::from_hours(1);
+/// How often expired and idle sessions and expired enrollment tokens are
+/// deleted.
+const PURGE_INTERVAL: Duration = Duration::from_hours(1);
 
-/// Deletes expired sessions every [`SESSION_PURGE_INTERVAL`] until `shutdown`.
-async fn purge_sessions(app: Arc<ControlPlane>, shutdown: CancellationToken) {
-    let mut interval = tokio::time::interval(SESSION_PURGE_INTERVAL);
+/// Deletes expired sessions and unused expired enrollment tokens every
+/// [`PURGE_INTERVAL`] until `shutdown`.
+async fn purge_expired(app: Arc<ControlPlane>, shutdown: CancellationToken) {
+    let mut interval = tokio::time::interval(PURGE_INTERVAL);
     loop {
         tokio::select! {
             () = shutdown.cancelled() => return,
-            _ = interval.tick() => match app.purge_sessions().await {
-                Ok(0) => {}
-                Ok(count) => info!(count, "expired sessions purged"),
-                Err(err) => warn!(error = %err, "cannot purge sessions"),
-            },
+            _ = interval.tick() => {
+                match app.purge_sessions().await {
+                    Ok(0) => {}
+                    Ok(count) => info!(count, "expired sessions purged"),
+                    Err(err) => warn!(error = %err, "cannot purge sessions"),
+                }
+                match app.purge_enroll_tokens().await {
+                    Ok(0) => {}
+                    Ok(count) => info!(count, "expired enrollment tokens purged"),
+                    Err(err) => warn!(error = %err, "cannot purge enrollment tokens"),
+                }
+            }
         }
     }
 }
@@ -420,18 +573,93 @@ fn fleet_server(pool: &SqlitePool, key: MasterKey, hub: Arc<MonitoringHub>) -> F
     )
 }
 
-/// Attaches the remote nodes to the fleet and serves `fleet` on the `[grpc]`
-/// listener until `shutdown`; if the listener fails, the Control Plane shuts
-/// down (no remote node could reach it).
+/// The `[grpc]` material read from files, loaded before the databases are
+/// touched so a bad file fails fast.
+struct GrpcFiles {
+    /// The operator's server certificate, if configured.
+    certificate: Option<Arc<CertifiedKey>>,
+    /// Extra CAs of node certificates (`client_ca_file`).
+    client_cas: Vec<CertificateDer<'static>>,
+}
+
+fn load_grpc_files(settings: &GrpcSettings) -> Result<GrpcFiles> {
+    let certificate = match &settings.certificate {
+        GrpcCertificate::Files {
+            cert_file,
+            key_file,
+        } => Some(load_certified_key(cert_file, key_file).context("[grpc] certificate")?),
+        GrpcCertificate::SelfIssued => None,
+    };
+    let client_cas = match &settings.client_ca_file {
+        Some(path) => read_certificates(path).context("[grpc] client_ca_file")?,
+        None => Vec::new(),
+    };
+    Ok(GrpcFiles {
+        certificate,
+        client_cas,
+    })
+}
+
+/// The `[grpc]` TLS configuration: the operator's certificate, or one the
+/// internal CA issues now and renews in memory (a task in `tasks`); node
+/// certificates of the internal CA and of `client_ca_file` are accepted.
+fn grpc_tls(
+    settings: &GrpcSettings,
+    files: GrpcFiles,
+    ca: &Arc<CertificateAuthority>,
+    tasks: &mut JoinSet<()>,
+    shutdown: &CancellationToken,
+) -> Result<GrpcTls> {
+    let mut client_cas = parse_certificates(ca.certificate_pem())?;
+    client_cas.extend(files.client_cas);
+    let certificates: Arc<dyn ResolvesServerCert> = if let Some(certificate) = files.certificate {
+        Arc::new(SingleCertAndKey::from(certificate))
+    } else {
+        let certificate = Arc::new(SelfIssuedCertificate::issue(
+            Arc::clone(ca),
+            settings.server_names.clone(),
+            Arc::new(SystemClock),
+        )?);
+        info!(
+            names = ?settings.server_names,
+            fingerprint = %certificate.fingerprint(),
+            "gRPC server certificate issued by the internal CA"
+        );
+        tasks.spawn(
+            Arc::clone(&certificate).renew_periodically(SERVER_CERTIFICATE_CHECK, shutdown.clone()),
+        );
+        certificate
+    };
+    Ok(GrpcTls::new(certificates, client_cas)?)
+}
+
+/// The `[grpc]` listener to start: its settings, files and the internal CA.
+struct RemoteAgents {
+    settings: GrpcSettings,
+    files: GrpcFiles,
+    ca: Arc<CertificateAuthority>,
+}
+
+/// Builds the fleet server (with enrollment), attaches the remote nodes to the
+/// fleet and serves it on the `[grpc]` listener until `shutdown`; if the
+/// listener fails, the Control Plane shuts down (no remote node could reach
+/// it).
 async fn serve_remote_agents(
-    app: &ControlPlane,
-    fleet: Arc<FleetServer>,
-    listen: SocketAddr,
-    tls: GrpcTls,
+    app: &Arc<ControlPlane>,
+    remote: RemoteAgents,
+    fleet: FleetServer,
     tasks: &mut JoinSet<()>,
     shutdown: &CancellationToken,
 ) -> Result<()> {
+    let RemoteAgents {
+        settings,
+        files,
+        ca,
+    } = remote;
+    let tls = grpc_tls(&settings, files, &ca, tasks, shutdown)?;
+    let fleet = Arc::new(fleet.with_enrollment(app.enrollment_service()));
     app.attach_remote_nodes(&fleet).await?;
+    let listen = settings.listen;
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("cannot listen on {listen} ([grpc])"))?;
@@ -469,6 +697,35 @@ fn monitoring_hub(
     ))
 }
 
+/// Pings the external heartbeat URL, if one is configured, from a task in
+/// `tasks`.
+fn external_heartbeat(
+    config: &Config,
+    tasks: &mut JoinSet<()>,
+    shutdown: &CancellationToken,
+) -> Result<()> {
+    let Some((url, method)) = config.external_heartbeat() else {
+        return Ok(());
+    };
+    let pinger = HttpHeartbeatPinger::new(
+        url,
+        method,
+        format!("zefir {}", config.node.node_name),
+        Duration::from_secs(config.heartbeat.timeout_secs),
+    )?;
+    let heartbeat = ExternalHeartbeat::new(
+        Arc::new(pinger),
+        Duration::from_secs(config.heartbeat.interval_secs),
+        Duration::from_secs(config.heartbeat.jitter_secs),
+    );
+    info!(
+        interval_secs = config.heartbeat.interval_secs,
+        "external heartbeat enabled"
+    );
+    tasks.spawn(heartbeat.run(shutdown.clone()));
+    Ok(())
+}
+
 async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     let key = master_key(config)?;
     // Fail fast on a bad certificate, before touching the databases.
@@ -477,10 +734,21 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         None => None,
     };
     let grpc = match config.grpc() {
-        Some((listen, files)) => Some((listen, GrpcTls::from_files(&files)?)),
+        Some(settings) => {
+            let files = load_grpc_files(&settings)?;
+            Some((settings, files))
+        }
         None => None,
     };
     let pool = open_control_db(config).await?;
+    let remote = match grpc {
+        Some((settings, files)) => Some(RemoteAgents {
+            ca: load_ca(&pool, key.clone()).await?,
+            settings,
+            files,
+        }),
+        None => None,
+    };
     // Cancelled on SIGTERM/Ctrl-C: stops background loops and live streams.
     let shutdown = CancellationToken::new();
     let mut tasks = JoinSet::new();
@@ -503,40 +771,29 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
             agent,
         })
     } else {
-        if grpc.is_none() {
+        if remote.is_none() {
             warn!("no agent attached: deploys and start/stop return 503 (use --with-agent)");
         }
         None
     };
-    if let Some((url, method)) = config.external_heartbeat() {
-        let pinger = HttpHeartbeatPinger::new(
-            url,
-            method,
-            format!("zefir {}", config.node.node_name),
-            Duration::from_secs(config.heartbeat.timeout_secs),
-        )?;
-        let heartbeat = ExternalHeartbeat::new(
-            Arc::new(pinger),
-            Duration::from_secs(config.heartbeat.interval_secs),
-            Duration::from_secs(config.heartbeat.jitter_secs),
-        );
-        info!(
-            interval_secs = config.heartbeat.interval_secs,
-            "external heartbeat enabled"
-        );
-        tasks.spawn(heartbeat.run(shutdown.clone()));
-    }
+    external_heartbeat(config, &mut tasks, &shutdown)?;
     let key_for_fleet = key.clone();
     let hub_for_fleet = Arc::clone(&hub);
-    let app = Arc::new(
-        control_plane(config, &pool, key)?
-            .with_monitoring(hub)
-            .with_shutdown(shutdown.clone()),
-    );
+    let mut app = control_plane(config, &pool, key)?
+        .with_monitoring(hub)
+        .with_shutdown(shutdown.clone());
+    if let Some(remote) = &remote {
+        app = app.with_enrollment(enrollment_ports(
+            &pool,
+            Arc::clone(&remote.ca),
+            &remote.settings,
+        ));
+    }
+    let app = Arc::new(app);
     app.start_fleet(local).await?;
-    if let Some((listen, grpc_tls)) = grpc {
-        let fleet = Arc::new(fleet_server(&pool, key_for_fleet, hub_for_fleet));
-        serve_remote_agents(&app, fleet, listen, grpc_tls, &mut tasks, &shutdown).await?;
+    if let Some(remote) = remote {
+        let fleet = fleet_server(&pool, key_for_fleet, hub_for_fleet);
+        serve_remote_agents(&app, remote, fleet, &mut tasks, &shutdown).await?;
     }
     let recovered = app.recover().await?;
     if recovered > 0 {
@@ -551,7 +808,7 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         );
         warn!("or create a user with `zefir-control user create --username <name>`");
     }
-    tasks.spawn(purge_sessions(Arc::clone(&app), shutdown.clone()));
+    tasks.spawn(purge_expired(Arc::clone(&app), shutdown.clone()));
 
     listen(config, tls, Arc::clone(&app), with_agent, shutdown.clone()).await?;
     info!("stopping background loops");

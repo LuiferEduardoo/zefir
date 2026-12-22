@@ -11,7 +11,8 @@
 //!   scope per route (see [`router`]), including the monitoring
 //!   endpoints ([`monitoring`]), the live event stream `GET /api/v1/events`
 //!   and service logs (Server-Sent Events), and Priority Shedding ([`shedding`]:
-//!   `/api/v1/shedding/{status,policy,release-all,pause,resume}`).
+//!   `/api/v1/shedding/{status,policy,release-all,pause,resume}`), and node
+//!   enrollment tokens and revocation ([`nodes`]).
 //!
 //! - Every other path serves the embedded [`dashboard`] (an SPA: unknown paths
 //!   get its `index.html`; unknown `/api/…` paths answer `404`).
@@ -25,6 +26,7 @@ pub mod dto;
 mod error;
 mod logs;
 pub mod monitoring;
+mod nodes;
 pub mod shedding;
 
 use std::sync::Arc;
@@ -62,7 +64,7 @@ type ApiResult<T> = Result<T, ApiError>;
 /// the caller's own session (`/auth/*`, `/users/me/password`), `deploy` for
 /// deployments, rollbacks and start/stop/restart, and `admin` for everything
 /// else (catalog, secrets, webhook secrets, alert channels, shedding, users,
-/// tokens and the audit log). Mutating requests are recorded in the audit log.
+/// tokens, node enrollment and revocation, and the audit log). Mutating requests are recorded in the audit log.
 pub fn router(app: Arc<ControlPlane>) -> Router {
     const SVC: &str = "/projects/{project}/services/{service}";
     let read = Router::new()
@@ -138,6 +140,15 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route("/users/{id}", delete(admin::delete_user))
         .route("/tokens", get(admin::list_tokens).post(admin::create_token))
         .route("/tokens/{id}", delete(admin::delete_token))
+        .route(
+            "/nodes/enroll-tokens",
+            get(nodes::list_enroll_tokens).post(nodes::create_enroll_token),
+        )
+        .route(
+            "/nodes/enroll-tokens/{id}",
+            delete(nodes::delete_enroll_token),
+        )
+        .route("/nodes/{node}", delete(nodes::revoke_node))
         .route("/audit", get(admin::audit_log))
         .route_layer(middleware::from_fn_with_state(Scope::Admin, require_scope));
 

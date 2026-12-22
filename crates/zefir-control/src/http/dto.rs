@@ -5,8 +5,8 @@
 use serde::Serialize;
 use zefir_domain::monitor::ServiceRef;
 use zefir_domain::{
-    ApiToken, AuditEntry, Deployment, DeploymentEvent, Exposure, ProbeKind, Project, Release,
-    Secret, SecretScope, Service, ServiceDomain, User,
+    ApiToken, AuditEntry, Deployment, DeploymentEvent, EnrollToken, Exposure, NodeRecord, NodeTag,
+    ProbeKind, Project, Release, Secret, SecretScope, Service, ServiceDomain, User,
 };
 
 /// The placeholder shown instead of a secret value.
@@ -254,6 +254,77 @@ impl From<&ApiToken> for TokenDto {
             expires_at: t.expires_at.map(zefir_domain::Timestamp::as_millis),
             last_used_at: t.last_used_at.map(zefir_domain::Timestamp::as_millis),
             user_id: t.user_id.map(|id| id.to_string()),
+        }
+    }
+}
+
+/// A node enrollment token's metadata (never its value nor its hash).
+#[derive(Debug, Serialize)]
+pub struct EnrollTokenDto {
+    pub id: String,
+    /// The enrolled node's name; `null` lets the agent choose it.
+    pub node_name: Option<String>,
+    /// The enrolled node's tags; empty lets the agent choose them.
+    pub tags: Vec<String>,
+    /// Who created it; `null` for `zefir-control node token create`.
+    pub created_by: Option<String>,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub used_at: Option<i64>,
+    /// The node it enrolled, if it was redeemed.
+    pub node_id: Option<String>,
+}
+
+impl From<&EnrollToken> for EnrollTokenDto {
+    fn from(t: &EnrollToken) -> Self {
+        Self {
+            id: t.id.to_string(),
+            node_name: t.node_name.as_ref().map(|n| n.as_str().to_owned()),
+            tags: t.tags.iter().map(|t| t.as_str().to_owned()).collect(),
+            created_by: t.created_by.map(|id| id.to_string()),
+            created_at: t.created_at.as_millis(),
+            expires_at: t.expires_at.as_millis(),
+            used_at: t.used_at.map(zefir_domain::Timestamp::as_millis),
+            node_id: t.node_id.map(|id| id.to_string()),
+        }
+    }
+}
+
+/// A node of the fleet, as stored (registration, status and certificate).
+#[derive(Debug, Serialize)]
+pub struct NodeDto {
+    pub id: String,
+    pub name: String,
+    pub tags: Vec<String>,
+    pub status: &'static str,
+    pub local: bool,
+    pub agent_version: Option<String>,
+    pub last_seen_at: Option<i64>,
+    /// SHA-256 fingerprint of its current certificate.
+    pub cert_fingerprint: Option<String>,
+    pub cert_not_after: Option<i64>,
+    pub created_at: i64,
+}
+
+impl From<&NodeRecord> for NodeDto {
+    fn from(r: &NodeRecord) -> Self {
+        Self {
+            id: r.node.id.to_string(),
+            name: r.node.name.as_str().to_owned(),
+            tags: r
+                .node
+                .tags
+                .iter()
+                .map(NodeTag::as_str)
+                .map(str::to_owned)
+                .collect(),
+            status: r.status.as_str(),
+            local: r.local,
+            agent_version: r.agent_version.clone(),
+            last_seen_at: r.last_seen_at.map(zefir_domain::Timestamp::as_millis),
+            cert_fingerprint: r.certificate.as_ref().map(|c| c.fingerprint.clone()),
+            cert_not_after: r.certificate.as_ref().map(|c| c.not_after.as_millis()),
+            created_at: r.node.created_at.as_millis(),
         }
     }
 }

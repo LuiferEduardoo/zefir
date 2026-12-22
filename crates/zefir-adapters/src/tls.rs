@@ -3,9 +3,10 @@
 //! configurations of both ends.
 //!
 //! - The Control Plane presents its server certificate and accepts client
-//!   certificates issued by the fleet CA ([`TlsFiles::server_config`]). A client
-//!   certificate is optional at the TLS layer (enrollment has none); the
-//!   `AgentService` decides per call.
+//!   certificates issued by the fleet CA ([`TlsFiles::server_config`], or
+//!   [`server_config`] for a certificate kept in memory and rotated without a
+//!   restart). A client certificate is optional at the TLS layer (enrollment
+//!   has none); the `AgentService` decides per call.
 //! - An agent trusts only the fleet CA and presents its node certificate
 //!   ([`TlsFiles::client_config`]).
 //! - A node is identified by the [`fingerprint`] of its certificate (lowercase
@@ -20,7 +21,8 @@ use std::sync::Arc;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::server::WebPkiClientVerifier;
+use rustls::server::{ResolvesServerCert, WebPkiClientVerifier};
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
@@ -193,6 +195,90 @@ fn roots(ca: Vec<CertificateDer<'static>>) -> Result<RootCertStore, TlsError> {
     Ok(roots)
 }
 
+/// Parses every certificate of a PEM document, in order (a chain: leaf
+/// first).
+///
+/// # Errors
+///
+/// [`TlsError::Certificate`] if the document is malformed or holds no
+/// certificate.
+pub fn parse_certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>, TlsError> {
+    let certificates = CertificateDer::pem_slice_iter(pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| TlsError::Certificate(e.to_string()))?;
+    if certificates.is_empty() {
+        return Err(TlsError::Certificate("no CERTIFICATE section".to_owned()));
+    }
+    Ok(certificates)
+}
+
+/// A certificate chain (leaf first) and the PEM private key of its leaf, ready
+/// to be presented by a server.
+///
+/// # Errors
+///
+/// [`TlsError::Config`] if the key cannot be parsed or does not match the
+/// leaf certificate. The error never carries key material.
+pub fn certified_key(
+    chain: Vec<CertificateDer<'static>>,
+    key_pem: &str,
+) -> Result<Arc<CertifiedKey>, TlsError> {
+    let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
+        .map_err(|e| TlsError::Config(format!("invalid private key: {e}")))?;
+    certified(chain, key)
+}
+
+/// Loads a certificate chain (leaf first) and the private key of its leaf
+/// from PEM files, checked to match. The key file must not grant any
+/// permission to group or others (on Unix).
+///
+/// # Errors
+///
+/// Any [`TlsError`] of the files, or a key that does not match the
+/// certificate.
+pub fn load_certified_key(
+    cert_file: &Path,
+    key_file: &Path,
+) -> Result<Arc<CertifiedKey>, TlsError> {
+    certified(read_certificates(cert_file)?, read_private_key(key_file)?)
+}
+
+fn certified(
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> Result<Arc<CertifiedKey>, TlsError> {
+    Ok(Arc::new(
+        CertifiedKey::from_der(chain, key, &provider()).map_err(config_error)?,
+    ))
+}
+
+/// The Control Plane's configuration: TLS 1.3 only, ALPN `h2`, the server
+/// certificate `certificates` resolves (a fixed one or one rotated in memory),
+/// and client certificates verified, when presented, against any of
+/// `client_cas` (they are optional at this layer).
+///
+/// # Errors
+///
+/// [`TlsError::Config`] if a CA certificate is unusable or `client_cas` is
+/// empty.
+pub fn server_config(
+    certificates: Arc<dyn ResolvesServerCert>,
+    client_cas: Vec<CertificateDer<'static>>,
+) -> Result<Arc<ServerConfig>, TlsError> {
+    let roots = roots(client_cas)?;
+    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider())
+        .allow_unauthenticated()
+        .build()
+        .map_err(config_error)?;
+    let mut config = ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(config_error)?
+        .with_client_cert_verifier(verifier)
+        .with_cert_resolver(certificates);
+    config.alpn_protocols = vec![ALPN_H2.to_vec()];
+    Ok(Arc::new(config))
+}
+
 /// The three PEM files of one end of the mutual TLS link.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TlsFiles {
@@ -215,21 +301,21 @@ impl TlsFiles {
     /// Any [`TlsError`] of the files, or a key that does not match the
     /// certificate.
     pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError> {
-        let chain = read_certificates(&self.cert_file)?;
-        let key = read_private_key(&self.key_file)?;
-        let roots = roots(read_certificates(&self.ca_file)?)?;
-        let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider())
-            .allow_unauthenticated()
-            .build()
-            .map_err(config_error)?;
-        let mut config = ServerConfig::builder_with_provider(provider())
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(config_error)?
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(chain, key)
-            .map_err(config_error)?;
-        config.alpn_protocols = vec![ALPN_H2.to_vec()];
-        Ok(Arc::new(config))
+        let certificate = self.certified_key()?;
+        server_config(
+            Arc::new(SingleCertAndKey::from(certificate)),
+            read_certificates(&self.ca_file)?,
+        )
+    }
+
+    /// This end's certificate chain and private key, checked to match.
+    ///
+    /// # Errors
+    ///
+    /// Any [`TlsError`] of the certificate or key file, or a key that does
+    /// not match the certificate.
+    pub fn certified_key(&self) -> Result<Arc<CertifiedKey>, TlsError> {
+        load_certified_key(&self.cert_file, &self.key_file)
     }
 
     /// An agent's configuration: TLS 1.3 only, ALPN `h2`, only the CA as trust

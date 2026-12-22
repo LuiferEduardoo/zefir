@@ -233,6 +233,112 @@ async fn nodes_are_inserted_with_their_certificate_and_found_by_it() {
 }
 
 #[tokio::test]
+async fn revoking_is_terminal_and_spares_the_local_node() {
+    let (repo, _) = repo().await;
+    let edge = node("edge-1", &[]);
+    repo.insert_with_certificate(&edge, &certificate("aa", 2_000))
+        .await
+        .unwrap();
+    repo.record_seen(edge.id, Timestamp::from_millis(1_500))
+        .await
+        .unwrap();
+
+    assert!(repo.revoke(edge.id).await.unwrap());
+    assert!(!repo.revoke(edge.id).await.unwrap(), "already revoked");
+    let record = repo.get(edge.id).await.unwrap().unwrap();
+    assert_eq!(record.status, NodeStatus::Revoked);
+    assert_eq!(
+        repo.record_seen(edge.id, Timestamp::from_millis(1_600))
+            .await
+            .unwrap(),
+        NodeStatus::Revoked
+    );
+
+    let local = repo
+        .register_local(&NodeName::new("main").unwrap(), "1.0.0", Timestamp::EPOCH)
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.revoke(local.node.id).await.unwrap_err(),
+        RepositoryError::Conflict(_)
+    ));
+    assert!(matches!(
+        repo.revoke(NodeId::generate()).await.unwrap_err(),
+        RepositoryError::NotFound { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_renewed_certificate_keeps_the_previous_one() {
+    let (repo, _) = repo().await;
+    let edge = node("edge-1", &[]);
+    repo.insert_with_certificate(&edge, &certificate("aa", 2_000))
+        .await
+        .unwrap();
+    repo.renew_certificate(edge.id, &certificate("bb", 3_000))
+        .await
+        .unwrap();
+    let record = repo.get(edge.id).await.unwrap().unwrap();
+    assert_eq!(record.certificate, Some(certificate("bb", 3_000)));
+    assert_eq!(record.previous_certificate, Some(certificate("aa", 2_000)));
+    assert_eq!(
+        repo.find_by_fingerprint("aa")
+            .await
+            .unwrap()
+            .unwrap()
+            .node
+            .id,
+        edge.id
+    );
+
+    // A second renewal drops the oldest certificate.
+    repo.renew_certificate(edge.id, &certificate("cc", 4_000))
+        .await
+        .unwrap();
+    let record = repo.get(edge.id).await.unwrap().unwrap();
+    assert_eq!(record.certificate, Some(certificate("cc", 4_000)));
+    assert_eq!(record.previous_certificate, Some(certificate("bb", 3_000)));
+    assert_eq!(repo.find_by_fingerprint("aa").await.unwrap(), None);
+
+    // A certificate of another node is refused.
+    let other = node("edge-2", &[]);
+    repo.insert_with_certificate(&other, &certificate("dd", 2_000))
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.renew_certificate(other.id, &certificate("cc", 5_000))
+            .await
+            .unwrap_err(),
+        RepositoryError::Conflict(_)
+    ));
+
+    // Revoked, local and unknown nodes get none.
+    repo.revoke(edge.id).await.unwrap();
+    assert!(matches!(
+        repo.renew_certificate(edge.id, &certificate("ee", 5_000))
+            .await
+            .unwrap_err(),
+        RepositoryError::Conflict(_)
+    ));
+    let local = repo
+        .register_local(&NodeName::new("main").unwrap(), "1.0.0", Timestamp::EPOCH)
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.renew_certificate(local.node.id, &certificate("ff", 5_000))
+            .await
+            .unwrap_err(),
+        RepositoryError::Conflict(_)
+    ));
+    assert!(matches!(
+        repo.renew_certificate(NodeId::generate(), &certificate("gg", 5_000))
+            .await
+            .unwrap_err(),
+        RepositoryError::NotFound { .. }
+    ));
+}
+
+#[tokio::test]
 async fn a_fingerprint_claimed_by_two_nodes_is_corrupt() {
     let (repo, pool) = repo().await;
     let (a, b) = (node("edge-1", &[]), node("edge-2", &[]));

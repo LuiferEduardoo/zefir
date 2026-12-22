@@ -67,6 +67,9 @@ pub fn action_for(method: &Method, route: &str) -> String {
         ("PUT", "/users/me/password", _) => "user.password_change",
         ("POST", "/tokens", _) => "token.create",
         ("DELETE", "/tokens/{id}", _) => "token.delete",
+        ("POST", "/nodes/enroll-tokens", _) => "enroll_token.create",
+        ("DELETE", "/nodes/enroll-tokens/{id}", _) => "enroll_token.delete",
+        ("DELETE", "/nodes/{node}", _) => "node.revoke",
         (method, _, _) => return format!("request.{}", method.to_ascii_lowercase()),
     };
     action.to_owned()
@@ -278,6 +281,12 @@ mod tests {
                 "secret.set",
             ),
             (Method::POST, "/api/v1/tokens", "token.create"),
+            (
+                Method::POST,
+                "/api/v1/nodes/enroll-tokens",
+                "enroll_token.create",
+            ),
+            (Method::DELETE, "/api/v1/nodes/{node}", "node.revoke"),
             (Method::POST, "/api/v1/auth/logout", "auth.logout"),
             (Method::PATCH, "/api/v1/somewhere", "request.patch"),
         ] {

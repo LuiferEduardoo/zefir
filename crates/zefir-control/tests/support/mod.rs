@@ -56,7 +56,8 @@ use zefir_agent::{
 };
 use zefir_control::agent::{InProcessAgent, NodeAgent};
 use zefir_control::fleet::{
-    Authenticate, DesiredSource, FleetConfig, FleetPorts, FleetServer, ProgressPorts, ProgressSink,
+    Authenticate, DesiredSource, Enrollment, FleetConfig, FleetPorts, FleetServer, ProgressPorts,
+    ProgressSink,
 };
 use zefir_control::monitoring::{HubOptions, HubPorts, MonitoringHub};
 use zefir_domain::naming::ResourceNaming;
@@ -426,6 +427,21 @@ impl Cp {
         authenticator: Arc<dyn Authenticate>,
     ) -> (Arc<FleetServer>, Arc<MonitoringHub>, Arc<ManualClock>) {
         let clock = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
+        let (fleet, hub) =
+            Self::fleet_server_with(db, config, desired, authenticator, None, clock.clone());
+        (fleet, hub, clock)
+    }
+
+    /// Like [`Self::fleet_server`], serving `Enroll` and `RenewCertificate`
+    /// with `enrollment`, on `clock`.
+    pub fn fleet_server_with(
+        db: &CpDb,
+        config: FleetConfig,
+        desired: Option<Arc<dyn DesiredSource>>,
+        authenticator: Arc<dyn Authenticate>,
+        enrollment: Option<Arc<dyn Enrollment>>,
+        clock: Arc<ManualClock>,
+    ) -> (Arc<FleetServer>, Arc<MonitoringHub>) {
         let hub = Arc::new(MonitoringHub::new(
             HubPorts {
                 alerts: Arc::new(SqliteAlertRepository::new(db.pool.clone())),
@@ -446,7 +462,7 @@ impl Cp {
             },
             Some(hub.clone()),
         );
-        let fleet = Arc::new(FleetServer::new(
+        let mut fleet = FleetServer::new(
             FleetPorts {
                 authenticator,
                 nodes: db.nodes.clone(),
@@ -454,11 +470,14 @@ impl Cp {
                 progress,
                 desired,
                 cipher: db.cipher.clone(),
-                clock: clock.clone(),
+                clock,
             },
             config,
-        ));
-        (fleet, hub, clock)
+        );
+        if let Some(enrollment) = enrollment {
+            fleet = fleet.with_enrollment(enrollment);
+        }
+        (Arc::new(fleet), hub)
     }
 
     /// Stops the Control Plane: every session closes and nothing is served

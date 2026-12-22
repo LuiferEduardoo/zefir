@@ -8,9 +8,10 @@ Zefir gives you the parts of a PaaS that actually matter on a $5–$40 VPS — *
 > today: Control Plane API, signed deploy webhook, zero-downtime blue-green deploys
 > with rollback, encrypted secrets, image pruning, monitoring with alerts and
 > Priority Shedding, the web dashboard and the `zefir` CLI work. Multi-server is in
-> progress: a remote node can run `zefir-agent` over mutual TLS with
-> operator-managed certificates ([multi-server](docs/multi-server.md)); enrollment,
-> placement and per-node routes are not done yet.
+> progress: a remote node can run `zefir-agent` over mutual TLS
+> ([multi-server](docs/multi-server.md)); the Control Plane runs an internal CA,
+> issues one-time enrollment tokens and revokes nodes, while the agent's
+> `enroll` command, placement and per-node routes are not done yet.
 > See [Roadmap](#roadmap).
 
 ## Why Zefir?

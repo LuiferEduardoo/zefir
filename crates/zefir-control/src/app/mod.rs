@@ -5,13 +5,14 @@ mod audit;
 mod auth;
 mod catalog;
 mod deploys;
+mod enroll;
 mod fleet;
 mod logs;
 mod monitoring;
 mod secrets;
 mod shedding;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use thiserror::Error;
@@ -34,7 +35,7 @@ use zefir_domain::{
 use zeroize::Zeroizing;
 
 use crate::agent::NodeAgent;
-use crate::fleet::{AgentDirectory, DirectoryEntry, NoDefaultNode};
+use crate::fleet::{AgentDirectory, DirectoryEntry, FleetServer, NoDefaultNode};
 use crate::monitoring::MonitoringHub;
 use crate::webhook::WebhookError;
 
@@ -42,6 +43,7 @@ pub use accounts::{ClientInfo, SessionGrant};
 pub use audit::{AuditEvent, anonymous};
 pub use auth::{Credentials, NewToken, Principal};
 pub use catalog::{ProbeInput, ProjectInput, ServiceInput};
+pub use enroll::{CreatedEnrollToken, EnrollmentPorts, NewEnrollToken};
 pub use fleet::LocalAgent;
 pub use logs::{
     DEFAULT_LOG_TAIL, LogsInput, MAX_LOG_LINE_BYTES, MAX_LOG_STREAMS, MAX_LOG_TAIL, ServiceLogs,
@@ -205,10 +207,17 @@ pub struct ControlPlane {
     clock: Arc<dyn Clock>,
     /// The nodes deploys and service operations are sent to.
     fleet: Arc<AgentDirectory>,
+    /// The fleet server remote nodes connect to, once attached
+    /// ([`Self::attach_remote_nodes`]): newly enrolled nodes join
+    /// [`Self::fleet`] through it, revoked ones are disconnected.
+    remote: OnceLock<Arc<FleetServer>>,
+    /// Node enrollment (`[grpc]`), if enabled.
+    enrollment: Option<EnrollmentPorts>,
     options: ControlOptions,
     monitoring: Option<Arc<MonitoringHub>>,
     tasks: Mutex<JoinSet<()>>,
-    /// Failed logins per username and client address (in memory).
+    /// Failed logins per username and client address, and failed node
+    /// enrollments per client address (in memory).
     throttle: Mutex<LoginThrottle>,
     /// The first-run setup token, while no user exists.
     setup_token: Mutex<Option<Zeroizing<String>>>,
@@ -253,6 +262,8 @@ impl ControlPlane {
             hasher,
             clock,
             fleet: Arc::new(AgentDirectory::new()),
+            remote: OnceLock::new(),
+            enrollment: None,
             options,
             monitoring: None,
             tasks: Mutex::new(JoinSet::new()),

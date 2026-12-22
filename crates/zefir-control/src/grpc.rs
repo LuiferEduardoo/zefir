@@ -1,11 +1,11 @@
 //! The `[grpc]` listener: the [`FleetServer`] served to remote agents over
 //! TCP and mutual TLS (rustls, TLS 1.3 only, HTTP/2 with keepalive pings).
 //!
-//! - [`GrpcTls`]: the server configuration, loaded from PEM files (the
-//!   Control Plane's certificate and key, and the fleet CA that issues node
-//!   certificates). A client certificate is optional at the TLS layer
-//!   (enrollment will not have one); one that is presented must chain to the
-//!   CA, or the handshake fails.
+//! - [`GrpcTls`]: the server configuration: the Control Plane's certificate
+//!   (operator-provided PEM files, or a [`SelfIssuedCertificate`] the internal
+//!   CA issues and renews in memory) and the CAs that issue node certificates.
+//!   A client certificate is optional at the TLS layer (`Enroll` has none);
+//!   one that is presented must chain to a trusted CA, or the handshake fails.
 //! - [`serve_grpc`]: accepts connections, completes each TLS handshake off the
 //!   accept loop (bounded, with a timeout) and hands the streams to tonic.
 //!   Every request carries the connection's [`TlsConnectInfo`].
@@ -17,9 +17,9 @@
 //! See `docs/multi-server.md` and `docs/security.md#transport`.
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -31,16 +31,21 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::pki_types::CertificateDer;
+use tokio_rustls::rustls::server::{ClientHello, ResolvesServerCert};
+use tokio_rustls::rustls::sign::CertifiedKey;
 use tokio_rustls::server::TlsStream;
 use tokio_util::sync::CancellationToken;
 use tonic::Status;
 use tonic::transport::Server;
 use tonic::transport::server::Connected;
-use tracing::{debug, warn};
-use zefir_adapters::tls::{TlsError, TlsFiles, fingerprint};
+use tracing::{debug, info, warn};
+use zefir_adapters::pki::{CertificateAuthority, PkiError};
+use zefir_adapters::tls::{
+    self, TlsError, TlsFiles, certified_key, fingerprint, parse_certificates,
+};
 use zefir_agent::wire::proto::agent_service_server::AgentServiceServer;
-use zefir_domain::NodeId;
 use zefir_domain::ports::{Clock, NodeRepository};
+use zefir_domain::{CertificatePolicy, NodeId, Validity};
 
 use crate::fleet::{Authenticate, FleetServer};
 
@@ -65,6 +70,9 @@ pub enum GrpcError {
     /// The PEM files could not be loaded.
     #[error("cannot load the [grpc] TLS files: {0}")]
     Tls(#[from] TlsError),
+    /// The internal CA could not issue the server certificate.
+    #[error("cannot issue the gRPC server certificate: {0}")]
+    Pki(#[from] PkiError),
     /// Serving failed.
     #[error("the gRPC listener failed: {0}")]
     Serve(#[from] tonic::transport::Error),
@@ -89,6 +97,156 @@ impl GrpcTls {
     /// [`GrpcError::Tls`] for unreadable, malformed or too permissive files.
     pub fn from_files(files: &TlsFiles) -> Result<Self, GrpcError> {
         Ok(Self(files.server_config()?))
+    }
+
+    /// Presents the certificate `certificates` resolves (operator files or a
+    /// [`SelfIssuedCertificate`]) and accepts client certificates issued by
+    /// any of `client_cas` (see [`tls::server_config`]).
+    ///
+    /// # Errors
+    ///
+    /// [`GrpcError::Tls`] if a CA certificate is unusable or none is given.
+    pub fn new(
+        certificates: Arc<dyn ResolvesServerCert>,
+        client_cas: Vec<CertificateDer<'static>>,
+    ) -> Result<Self, GrpcError> {
+        Ok(Self(tls::server_config(certificates, client_cas)?))
+    }
+}
+
+/// How often a [`SelfIssuedCertificate`] checks whether it is due for renewal.
+pub const SERVER_CERTIFICATE_CHECK: Duration = Duration::from_hours(1);
+
+/// The current certificate of a [`SelfIssuedCertificate`].
+struct IssuedServerCertificate {
+    key: Arc<CertifiedKey>,
+    fingerprint: String,
+    validity: Validity,
+}
+
+/// The Control Plane's gRPC server certificate when `[grpc]` names no
+/// certificate file: issued by the internal CA for the configured host names,
+/// with [`CertificatePolicy::default`] (30 days), reissued at every start and
+/// renewed in memory at two thirds of its lifetime
+/// ([`Self::renew_periodically`]), without a restart. New handshakes present
+/// the renewed certificate; open connections keep theirs.
+///
+/// The chain it presents is the certificate followed by the CA certificate,
+/// so an agent that pins the CA's SHA-256 fingerprint (`zefir-agent enroll
+/// --ca-sha256`) finds it in the handshake.
+pub struct SelfIssuedCertificate {
+    ca: Arc<CertificateAuthority>,
+    names: Vec<String>,
+    policy: CertificatePolicy,
+    clock: Arc<dyn Clock>,
+    current: RwLock<Arc<IssuedServerCertificate>>,
+}
+
+impl std::fmt::Debug for SelfIssuedCertificate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let current = self.current();
+        f.debug_struct("SelfIssuedCertificate")
+            .field("names", &self.names)
+            .field("fingerprint", &current.fingerprint)
+            .field("validity", &current.validity)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SelfIssuedCertificate {
+    /// Issues the first certificate for `names` (DNS names or IP addresses
+    /// agents dial) at the time of `clock`.
+    ///
+    /// # Errors
+    ///
+    /// [`GrpcError::Pki`] for an invalid name or a signing failure.
+    pub fn issue(
+        ca: Arc<CertificateAuthority>,
+        names: Vec<String>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, GrpcError> {
+        let policy = CertificatePolicy::default();
+        let current = Self::issue_with(&ca, &names, policy, clock.now())?;
+        Ok(Self {
+            ca,
+            names,
+            policy,
+            clock,
+            current: RwLock::new(Arc::new(current)),
+        })
+    }
+
+    fn issue_with(
+        ca: &CertificateAuthority,
+        names: &[String],
+        policy: CertificatePolicy,
+        now: zefir_domain::Timestamp,
+    ) -> Result<IssuedServerCertificate, GrpcError> {
+        let issued = ca.issue_server_certificate(names, policy.validity(now))?;
+        let mut chain = parse_certificates(&issued.certificate_pem)?;
+        chain.extend(parse_certificates(ca.certificate_pem())?);
+        Ok(IssuedServerCertificate {
+            key: certified_key(chain, &issued.key_pem)?,
+            fingerprint: issued.fingerprint,
+            validity: issued.validity,
+        })
+    }
+
+    fn current(&self) -> Arc<IssuedServerCertificate> {
+        // The value is replaced whole: a poisoned lock still holds a valid one.
+        Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// SHA-256 fingerprint of the current certificate, lowercase hex.
+    #[must_use]
+    pub fn fingerprint(&self) -> String {
+        self.current().fingerprint.clone()
+    }
+
+    /// The validity of the current certificate.
+    #[must_use]
+    pub fn validity(&self) -> Validity {
+        self.current().validity
+    }
+
+    /// Issues a new certificate if the current one reached two thirds of its
+    /// lifetime ([`Validity::needs_renewal`]). Returns whether it did.
+    ///
+    /// # Errors
+    ///
+    /// [`GrpcError::Pki`] if issuing fails; the current certificate stays.
+    pub fn renew_if_due(&self) -> Result<bool, GrpcError> {
+        let now = self.clock.now();
+        if !self.current().validity.needs_renewal(now) {
+            return Ok(false);
+        }
+        let renewed = Self::issue_with(&self.ca, &self.names, self.policy, now)?;
+        info!(fingerprint = %renewed.fingerprint, not_after = renewed.validity.not_after.as_millis(), "gRPC server certificate renewed");
+        *self.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(renewed);
+        Ok(true)
+    }
+
+    /// Calls [`Self::renew_if_due`] every `every` until `shutdown`; a failure
+    /// is logged and retried at the next check.
+    pub async fn renew_periodically(self: Arc<Self>, every: Duration, shutdown: CancellationToken) {
+        let mut interval = tokio::time::interval(every);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                _ = interval.tick() => {
+                    if let Err(err) = self.renew_if_due() {
+                        warn!(error = %err, "cannot renew the gRPC server certificate");
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl ResolvesServerCert for SelfIssuedCertificate {
+    fn resolve(&self, _client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(Arc::clone(&self.current().key))
     }
 }
 
@@ -284,6 +442,13 @@ impl CertificateAuthenticator {
 
 #[async_trait]
 impl Authenticate for CertificateAuthenticator {
+    fn peer(&self, extensions: &tonic::Extensions) -> Option<IpAddr> {
+        extensions
+            .get::<TlsConnectInfo>()
+            .and_then(|info| info.remote_addr)
+            .map(|addr| addr.ip())
+    }
+
     async fn authenticate(&self, extensions: &tonic::Extensions) -> Result<NodeId, Status> {
         let info = extensions.get::<TlsConnectInfo>();
         let peer = info.and_then(|info| info.remote_addr);

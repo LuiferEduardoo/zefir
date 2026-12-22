@@ -156,8 +156,9 @@ zefir-control token create --name ci --scope deploy [--ttl-days 90]
 
 Every mutating request (`POST`, `PUT`, `PATCH`, `DELETE`) by a session or token
 is recorded with its outcome, as are logins (successful or not), setup, logout,
-accepted webhooks and `zefir-control user create`/`token create`. Bodies and secret
-values are never recorded.
+accepted webhooks, node enrollments and certificate renewals, and
+`zefir-control user create`/`token create`/`node token create`/`node revoke`.
+Bodies, tokens and secret values are never recorded.
 
 | Method | Path | Scope | Response |
 |---|---|---|---|
@@ -423,6 +424,54 @@ sealed at rest and **never returned**. `min_severity` is `info`, `warning`
   "min_severity": "warning", "target": "chat -1001234567890",
   "created_at": 1767225600000, "updated_at": 1767225600000 }
 ```
+
+## Nodes
+
+Remote nodes join by [enrollment](multi-server.md#enrollment). These routes
+answer `503` without the `[grpc]` listener.
+
+| Method | Path | Scope | Body | Response |
+|---|---|---|---|---|
+| `GET` | `/nodes/enroll-tokens` | `admin` | | `200` list, newest first |
+| `POST` | `/nodes/enroll-tokens` | `admin` | `{"name"?: "edge-1", "tags"?: ["prod"], "ttl_secs"?: 900}` (or no body) | `201` token with `"token": "zfe_…"`, shown **once** |
+| `DELETE` | `/nodes/enroll-tokens/{id}` | `admin` | | `204`; `404` if no unused token has this id |
+| `DELETE` | `/nodes/{node}` | `admin` | | `200` the revoked node; `404` unknown, `409` the local node |
+
+An enrollment token: `{"id", "node_name", "tags", "created_by", "created_at",
+"expires_at", "used_at", "node_id"}`. `node_name` and `tags` are what the
+enrolled node gets (`null`/empty lets the agent choose); `created_by` is the
+user who created it (`null` for `zefir-control node token create`); `used_at`
+and `node_id` are set once it enrolled a node. `ttl_secs` is `60`-`86400`
+(default `900`). A name already taken by a node is `409`. The creation response
+adds:
+
+```json
+{
+  "token": "zfe_…",                                  // shown only here
+  "ca_sha256": "3b1f…",                              // the internal CA, pinned by the agent
+  "grpc_url": "https://cp.example.com:8444",         // null without grpc.server_names
+  "install_command": "zefir-agent enroll --cp https://cp.example.com:8444 --token zfe_… --ca-sha256 3b1f…",
+  "note": "the token is shown only once; it enrolls one node before it expires"
+}
+```
+
+Only the SHA-256 of a token is stored. `DELETE /nodes/{node}` revokes a remote
+node: it leaves the fleet, its session is closed and its certificates are
+refused from then on (terminal). The response is the node:
+
+```json
+{
+  "id": "…", "name": "edge-1", "tags": ["prod"],
+  "status": "revoked",                               // pending | online | offline | revoked
+  "local": false, "agent_version": "0.1.0",
+  "last_seen_at": 1767225600000,
+  "cert_fingerprint": "9c0e…", "cert_not_after": 1769817600000,
+  "created_at": 1767225000000
+}
+```
+
+On the server: `zefir-control node token create [--name N] [--tag T]…
+[--ttl-mins M]` and `zefir-control node revoke --name N`.
 
 ## Priority Shedding
 

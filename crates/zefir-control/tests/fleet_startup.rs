@@ -558,7 +558,7 @@ async fn remote_nodes_join_the_fleet_at_startup_unless_revoked() {
         .await
         .unwrap();
 
-    let server = h.fleet_server();
+    let server = Arc::new(h.fleet_server());
     assert_eq!(h.app.attach_remote_nodes(&server).await.unwrap(), 1);
     let entries = h.app.fleet().list();
     let ids: Vec<_> = entries.iter().map(|e| (e.id, e.local)).collect();

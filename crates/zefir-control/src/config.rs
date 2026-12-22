@@ -42,9 +42,11 @@
 //!
 //! [grpc]                          # remote agents over mutual TLS (optional)
 //! listen = "0.0.0.0:8444"
-//! cert_file = "/etc/zefir/grpc/server.pem"
-//! key_file = "/etc/zefir/grpc/server.key"
-//! client_ca_file = "/etc/zefir/grpc/ca.pem"
+//! server_names = ["cp.example.com"] # names agents dial; the internal CA
+//!                                 # issues the server certificate for them
+//! # cert_file = "/etc/zefir/grpc/server.pem"   # or an operator certificate
+//! # key_file = "/etc/zefir/grpc/server.key"
+//! # client_ca_file = "/etc/zefir/grpc/ca.pem"  # extra CA of node certificates
 //!
 //! [shedding]                      # Priority Shedding defaults of this node
 //! enabled = true
@@ -60,7 +62,7 @@
 //!
 //! See `docs/configuration.md` for every option and its environment variable.
 
-use std::net::SocketAddr;
+use std::net::{Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -69,7 +71,6 @@ use std::num::NonZeroU32;
 use serde::Deserialize;
 use thiserror::Error;
 use zefir_adapters::notify::PingMethod;
-use zefir_adapters::tls::TlsFiles;
 use zefir_agent::node::{NodeConfigError, is_loopback_http};
 use zefir_domain::AlertPolicy;
 
@@ -255,21 +256,32 @@ pub struct TlsSection {
 }
 
 /// `[grpc]`: the listener remote agents connect to, over mutual TLS (see
-/// `docs/multi-server.md`). Every file is required.
+/// `docs/multi-server.md`). There is no plaintext mode.
+///
+/// The Control Plane's server certificate is either issued by the internal CA
+/// for `server_names` (the default: reissued at every start and renewed in
+/// memory) or read from `cert_file` and `key_file` (both or neither). Node
+/// certificates issued by the internal CA are always accepted;
+/// `client_ca_file` adds the CA of manually issued ones.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct GrpcSection {
     /// Address of the listener (`ZEFIR_GRPC_LISTEN`), default `0.0.0.0:8444`.
     pub listen: SocketAddr,
+    /// The DNS names or IP addresses agents dial
+    /// (`ZEFIR_GRPC_SERVER_NAMES`, comma-separated): the subject alternative
+    /// names of the self-issued server certificate; the first one also forms
+    /// the URL of the install command. Required without `cert_file`.
+    pub server_names: Vec<String>,
     /// PEM certificate chain of the Control Plane, leaf first; agents verify
-    /// it against the fleet CA and the host of their `control_plane.url`
+    /// it against the CA they trust and the host of their `control_plane.url`
     /// (`ZEFIR_GRPC_CERT_FILE`).
     pub cert_file: Option<PathBuf>,
     /// PEM private key of the certificate, mode `0600`
     /// (`ZEFIR_GRPC_KEY_FILE`).
     pub key_file: Option<PathBuf>,
-    /// PEM certificate of the fleet CA that issues node certificates
-    /// (`ZEFIR_GRPC_CLIENT_CA_FILE`).
+    /// PEM certificate of a CA that issues node certificates besides the
+    /// internal CA (manual PKI; `ZEFIR_GRPC_CLIENT_CA_FILE`).
     pub client_ca_file: Option<PathBuf>,
 }
 
@@ -277,10 +289,53 @@ impl Default for GrpcSection {
     fn default() -> Self {
         Self {
             listen: SocketAddr::from(([0, 0, 0, 0], 8444)),
+            server_names: Vec::new(),
             cert_file: None,
             key_file: None,
             client_ca_file: None,
         }
+    }
+}
+
+/// Where the `[grpc]` listener's server certificate comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrpcCertificate {
+    /// Issued by the internal CA for [`GrpcSettings::server_names`].
+    SelfIssued,
+    /// Operator-provided PEM files.
+    Files {
+        /// The certificate chain, leaf first.
+        cert_file: PathBuf,
+        /// Its private key (mode `0600`).
+        key_file: PathBuf,
+    },
+}
+
+/// The validated `[grpc]` section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrpcSettings {
+    /// Address of the listener.
+    pub listen: SocketAddr,
+    /// The server certificate's source.
+    pub certificate: GrpcCertificate,
+    /// The names agents dial (may be empty with operator files).
+    pub server_names: Vec<String>,
+    /// An extra CA of node certificates (manual PKI).
+    pub client_ca_file: Option<PathBuf>,
+}
+
+impl GrpcSettings {
+    /// The URL agents dial, `https://<first server name>:<listen port>`, if a
+    /// server name is configured.
+    #[must_use]
+    pub fn url(&self) -> Option<String> {
+        let host = self.server_names.first()?;
+        let port = self.listen.port();
+        Some(if host.parse::<Ipv6Addr>().is_ok() {
+            format!("https://[{host}]:{port}")
+        } else {
+            format!("https://{host}:{port}")
+        })
     }
 }
 
@@ -467,10 +522,11 @@ impl Config {
                 .filter(|p| !p.as_os_str().is_empty())
         };
         let listen = env("ZEFIR_GRPC_LISTEN");
+        let names = env("ZEFIR_GRPC_SERVER_NAMES");
         let cert = file("ZEFIR_GRPC_CERT_FILE");
         let key = file("ZEFIR_GRPC_KEY_FILE");
         let ca = file("ZEFIR_GRPC_CLIENT_CA_FILE");
-        if listen.is_none() && cert.is_none() && key.is_none() && ca.is_none() {
+        if listen.is_none() && names.is_none() && cert.is_none() && key.is_none() && ca.is_none() {
             return Ok(());
         }
         let g = self.grpc.get_or_insert_with(GrpcSection::default);
@@ -478,6 +534,14 @@ impl Config {
             g.listen = v
                 .parse()
                 .map_err(|e| invalid("ZEFIR_GRPC_LISTEN", format!("{e}")))?;
+        }
+        if let Some(v) = names {
+            g.server_names = v
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect();
         }
         g.cert_file = cert.or(g.cert_file.take());
         g.key_file = key.or(g.key_file.take());
@@ -540,7 +604,8 @@ impl Config {
     /// - an alerts or heartbeat value is out of range;
     /// - a session lifetime is zero, or `auth.public_url` is not an
     ///   `http(s)://host[:port]` URL;
-    /// - `[grpc]` lacks one of its files.
+    /// - `[grpc]` has only one of `cert_file` and `key_file`, or neither and
+    ///   no `server_names`, or an empty server name.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.node.validate()?;
         self.validate_alerts()?;
@@ -551,30 +616,46 @@ impl Config {
     }
 
     fn validate_grpc(&self) -> Result<(), ConfigError> {
-        if let Some(g) = &self.grpc
-            && (g.cert_file.is_none() || g.key_file.is_none() || g.client_ca_file.is_none())
-        {
-            return Err(invalid(
-                "grpc",
-                "set grpc.cert_file, grpc.key_file and grpc.client_ca_file (there is no plaintext mode)",
-            ));
+        let Some(g) = &self.grpc else {
+            return Ok(());
+        };
+        if g.server_names.iter().any(|name| name.trim().is_empty()) {
+            return Err(invalid("grpc.server_names", "a server name is empty"));
         }
-        Ok(())
+        match (&g.cert_file, &g.key_file) {
+            (Some(_), Some(_)) => Ok(()),
+            (None, None) if !g.server_names.is_empty() => Ok(()),
+            (None, None) => Err(invalid(
+                "grpc",
+                "set grpc.server_names (the names agents dial; the internal CA issues the server \
+                 certificate) or grpc.cert_file and grpc.key_file (there is no plaintext mode)",
+            )),
+            _ => Err(invalid(
+                "grpc",
+                "set both grpc.cert_file and grpc.key_file, or neither",
+            )),
+        }
     }
 
-    /// The `[grpc]` listener's address and PEM files, when the section is
-    /// configured.
+    /// The `[grpc]` listener's settings, when the section is configured and
+    /// valid ([`Self::validate`]).
     #[must_use]
-    pub fn grpc(&self) -> Option<(SocketAddr, TlsFiles)> {
+    pub fn grpc(&self) -> Option<GrpcSettings> {
         let g = self.grpc.as_ref()?;
-        Some((
-            g.listen,
-            TlsFiles {
-                ca_file: g.client_ca_file.clone()?,
-                cert_file: g.cert_file.clone()?,
-                key_file: g.key_file.clone()?,
+        let certificate = match (&g.cert_file, &g.key_file) {
+            (Some(cert_file), Some(key_file)) => GrpcCertificate::Files {
+                cert_file: cert_file.clone(),
+                key_file: key_file.clone(),
             },
-        ))
+            (None, None) if !g.server_names.is_empty() => GrpcCertificate::SelfIssued,
+            _ => return None,
+        };
+        Some(GrpcSettings {
+            listen: g.listen,
+            certificate,
+            server_names: g.server_names.clone(),
+            client_ca_file: g.client_ca_file.clone(),
+        })
     }
 
     fn validate_tls(&self) -> Result<(), ConfigError> {
@@ -1127,21 +1208,42 @@ mod tests {
         )
         .unwrap();
         config.validate().unwrap();
-        let (listen, files) = config.grpc().unwrap();
-        assert_eq!(listen, "0.0.0.0:8444".parse().unwrap());
+        let settings = config.grpc().unwrap();
+        assert_eq!(settings.listen, "0.0.0.0:8444".parse().unwrap());
         assert_eq!(
-            files,
-            TlsFiles {
-                ca_file: "/etc/zefir/grpc/ca.pem".into(),
+            settings.certificate,
+            GrpcCertificate::Files {
                 cert_file: "/etc/zefir/grpc/server.pem".into(),
                 key_file: "/etc/zefir/grpc/server.key".into(),
             }
         );
+        assert_eq!(
+            settings.client_ca_file.as_deref(),
+            Some(Path::new("/etc/zefir/grpc/ca.pem"))
+        );
+        assert_eq!(settings.url(), None, "no server name");
 
-        // Every file is required: there is no plaintext mode.
+        // Without files, the internal CA issues the certificate for the
+        // server names; the client CA defaults to the internal CA.
+        let config = Config::from_toml(
+            "[grpc]\nlisten = \"10.0.0.1:9444\"\nserver_names = [\"cp.example\", \"10.0.0.1\"]",
+        )
+        .unwrap();
+        config.validate().unwrap();
+        let settings = config.grpc().unwrap();
+        assert_eq!(settings.certificate, GrpcCertificate::SelfIssued);
+        assert_eq!(settings.client_ca_file, None);
+        assert_eq!(settings.url().as_deref(), Some("https://cp.example:9444"));
+
+        // There is no plaintext mode: a certificate source is required.
         let config = Config::from_toml("[grpc]\nlisten = \"10.0.0.1:9444\"").unwrap();
         let err = config.validate().unwrap_err().to_string();
-        assert!(err.contains("grpc.client_ca_file"), "{err}");
+        assert!(err.contains("grpc.server_names"), "{err}");
+        let config = Config::from_toml("[grpc]\ncert_file = \"/run/server.pem\"").unwrap();
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("both"), "{err}");
+        let config = Config::from_toml("[grpc]\nserver_names = [\" \"]").unwrap();
+        assert!(config.validate().is_err(), "an empty name");
         assert!(Config::from_toml("[grpc]\nplaintext = true").is_err());
 
         // Any variable enables the section.
@@ -1156,9 +1258,12 @@ mod tests {
             .apply_env(|k| env.get(k).map(|v| (*v).to_owned()))
             .unwrap();
         config.validate().unwrap();
-        let (listen, files) = config.grpc().unwrap();
-        assert_eq!(listen, "[::]:9444".parse().unwrap());
-        assert_eq!(files.ca_file, Path::new("/run/ca.pem"));
+        let settings = config.grpc().unwrap();
+        assert_eq!(settings.listen, "[::]:9444".parse().unwrap());
+        assert_eq!(
+            settings.client_ca_file.as_deref(),
+            Some(Path::new("/run/ca.pem"))
+        );
         assert!(
             config
                 .apply_env(|k| (k == "ZEFIR_GRPC_LISTEN").then(|| "nope".to_owned()))
@@ -1169,6 +1274,19 @@ mod tests {
             .apply_env(|k| (k == "ZEFIR_GRPC_CERT_FILE").then(|| "/run/server.pem".to_owned()))
             .unwrap();
         assert!(config.validate().is_err(), "a certificate alone");
+        let mut config = Config::default();
+        config
+            .apply_env(|k| (k == "ZEFIR_GRPC_SERVER_NAMES").then(|| "cp.example, ::1,".to_owned()))
+            .unwrap();
+        config.validate().unwrap();
+        let settings = config.grpc().unwrap();
+        assert_eq!(settings.server_names, ["cp.example", "::1"]);
+        assert_eq!(settings.url().as_deref(), Some("https://cp.example:8444"));
+        let ipv6 = GrpcSettings {
+            server_names: vec!["::1".to_owned()],
+            ..settings
+        };
+        assert_eq!(ipv6.url().as_deref(), Some("https://[::1]:8444"));
     }
 
     #[test]

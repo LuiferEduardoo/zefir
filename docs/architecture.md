@@ -24,7 +24,7 @@ flowchart TD
 | `zefir-domain` | Domain | Entities (`Project`, `Service`, `ServiceDomain`, `Release`, `Deployment`, `Secret`, `Node`), validated value objects (`ServiceName`, `Hostname`, `ImageRef`, …), policies (deploy state machine, monitoring, alerting, `shedding::HysteresisController`, `EnrollPolicy` for one-time enrollment tokens, `CertificatePolicy` for node certificate lifetimes and renewal at two thirds), resource naming, and the **ports**. Pure: no I/O, no async runtime. |
 | `zefir-adapters` | Adapters | Implementations of the ports, each behind a cargo feature: `docker` (bollard), `caddy` (Caddy Admin API via reqwest), `sqlite` (sqlx + migrations), `crypto` (XChaCha20-Poly1305 secret cipher), `probe` (TCP/HTTP readiness probes), `host` (procfs metrics), `notify` (notifiers), `tls` (the PEM files, fingerprints and rustls configurations of the agent ↔ Control Plane mutual TLS), `pki` (the fleet's internal CA with rcgen: CA generation, CSR signing, the Control Plane's server certificate, node CSRs). |
 | `zefir-agent` | Application | Per-node use cases: `Deployer` (blue-green deployments, rollback, crash recovery, image pruning; see [`deployments.md`](deployments.md)), `ServiceManager` (start/stop/restart/remove, route sync), `monitor::Monitor` (metrics, health, crash loops, heartbeats; see [`monitoring.md`](monitoring.md)) and `Shedder` (Priority Shedding; see [`shedding.md`](shedding.md)). `node` holds a node's configuration (`NodeConfig`), its wiring to the real adapters (`NodeRuntime`) and the shed-aware operations every transport delegates to (`NodeOps`). `remote` holds a remote node's autonomy: `LocalWorkloads` (services from the cached desired state), the idempotent `CommandExecutor`, the `OutboxDeploymentRepository` decorator, startup recovery of interrupted deployments and the `Session` with the Control Plane (`Hello`, outbox flush and `Ack`, command/query dispatch, prioritized log streams, reconnect with backoff; the monitor reports through its `StreamLink`). `remote::TlsDial` dials the Control Plane over TCP and mutual TLS, and `remote::AgentConfig` is the binary's configuration. The `test-support` feature exports in-memory port doubles (`testing`). Library + binary (`zefir-agent run`, a remote node's agent). |
-| `zefir-control` | Application | Control Plane: HTTP API (axum), signed deploy webhooks, API tokens, deploy queue, crash recovery at startup, alert routing, and the embedded [dashboard](dashboard.md) (built from `web/`, served as the router fallback). Talks to agents through the `NodeAgent` seam (`InProcessAgent` in all-in-one mode, a thin wrapper over `zefir_agent::node::NodeOps`; `fleet::RemoteAgent` for a remote node). `fleet` serves the gRPC `AgentService` to remote agents (`FleetServer`), writes node liveness, upserts their deployment snapshots (`ProgressSink`) and holds the `AgentDirectory` the use cases route through (see [The fleet](#the-fleet)). `grpc` serves it on the `[grpc]` listener over mutual TLS and identifies nodes by their client certificate (`CertificateAuthenticator`). Library + binary. |
+| `zefir-control` | Application | Control Plane: HTTP API (axum), signed deploy webhooks, API tokens, deploy queue, crash recovery at startup, alert routing, and the embedded [dashboard](dashboard.md) (built from `web/`, served as the router fallback). Talks to agents through the `NodeAgent` seam (`InProcessAgent` in all-in-one mode, a thin wrapper over `zefir_agent::node::NodeOps`; `fleet::RemoteAgent` for a remote node). `fleet` serves the gRPC `AgentService` to remote agents (`FleetServer`), writes node liveness, upserts their deployment snapshots (`ProgressSink`) and holds the `AgentDirectory` the use cases route through (see [The fleet](#the-fleet)). `grpc` serves it on the `[grpc]` listener over mutual TLS, with a server certificate the internal CA issues and renews in memory (`SelfIssuedCertificate`) or operator files, and identifies nodes by their client certificate (`CertificateAuthenticator`). `app::enroll` holds node enrollment (one-time tokens, the `Enroll` and `RenewCertificate` use cases behind the `fleet::Enrollment` seam) and `app::fleet` node revocation. Library + binary. |
 | `zefir-proto` | Protocol | The `zefir.agent.v1` gRPC `AgentService` for remote agents: the `.proto` file and the generated tonic/prost code. |
 | `zefir-cli` | Application | The `zefir` command-line client: a token client of the HTTP API (see [CLI](cli.md)). |
 
@@ -219,11 +219,17 @@ local). Every node is a `nodes` row:
   or renames the local row and marks it online, assigns deployments recorded
   before the fleet existed (`node_id` NULL) to it, and adds its
   `InProcessAgent` to the directory.
-- **Remote nodes** are registered by the operator with their client
-  certificate (`zefir-control node add`, manual PKI). With `[grpc]` configured,
-  `ControlPlane::attach_remote_nodes` adds every one that is not revoked to the
-  directory at startup with its `RemoteAgent`; they stay in it while offline
-  (their agent then answers `503`).
+- **Remote nodes** enroll with a one-time token (`Enroll`: the internal CA
+  signs the node's CSR and the node is recorded with its certificate while the
+  token is marked used, in one transaction) or are registered by the operator
+  with their client certificate (`zefir-control node add`, manual PKI). With
+  `[grpc]` configured, `ControlPlane::attach_remote_nodes` adds every one that
+  is not revoked to the directory at startup with its `RemoteAgent` and keeps
+  the `FleetServer`, so a node enrolled later joins at once; they stay in it
+  while offline (their agent then answers `503`). `ControlPlane::revoke_node`
+  marks a node revoked, removes it from the directory and closes its session;
+  the fleet server also ends the session of a node it finds revoked at a
+  heartbeat (a revocation by another process).
 
 Operations without a node (every route today) target the default node: the
 local node, otherwise the only node; with several remote nodes and no local one

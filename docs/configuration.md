@@ -46,9 +46,7 @@ key_file = "/etc/zefir/tls/key.pem"
 
 [grpc]                  # remote agents (optional)
 listen = "0.0.0.0:8444"
-cert_file = "/etc/zefir/grpc/server.pem"
-key_file = "/etc/zefir/grpc/server.key"
-client_ca_file = "/etc/zefir/grpc/ca.pem"
+server_names = ["cp.example.com"]
 
 [shedding]
 enabled = true
@@ -176,17 +174,24 @@ With TLS, keep `auth.cookie_secure = true` and set `auth.public_url` to the
 
 The listener [remote agents](multi-server.md) connect to, over mutual TLS
 (rustls, TLS 1.3 only, HTTP/2 keepalive pings every 30 s). Without a `[grpc]`
-section (and no `ZEFIR_GRPC_*` variable) there is no such listener and the
-Control Plane behaves as an all-in-one install. Any `ZEFIR_GRPC_*` variable
-enables it. There is no plaintext mode: every file is required, and the files
-are read at start (restart after renewing them).
+section (and no `ZEFIR_GRPC_*` variable) there is no such listener, node
+enrollment is disabled (`503`) and the Control Plane behaves as an all-in-one
+install. Any `ZEFIR_GRPC_*` variable enables it. There is no plaintext mode.
+
+The server certificate comes from the internal CA (generated in `cp.db` on
+first use, key sealed with the master key) for `server_names`: issued at every
+start, valid 30 days and renewed in memory at two thirds of its lifetime, with
+no restart. Set `cert_file` and `key_file` (both) to present your own
+certificate instead; operator files are read at start (restart after renewing
+them). Node certificates issued by the internal CA are always accepted.
 
 | Option | Environment | Default | Description |
 |---|---|---|---|
 | `grpc.listen` | `ZEFIR_GRPC_LISTEN` | `0.0.0.0:8444` | Address of the gRPC listener. Expose it to the nodes only. |
-| `grpc.cert_file` | `ZEFIR_GRPC_CERT_FILE` | — | PEM certificate chain of the Control Plane, leaf first; its subject alternative name must match the host in the agents' `control_plane.url`. |
+| `grpc.server_names` | `ZEFIR_GRPC_SERVER_NAMES` (comma-separated) | — | DNS names or IP addresses agents dial: the subject alternative names of the self-issued server certificate. The first one forms the `grpc_url` of the enrollment install command (`https://<name>:<listen port>`). Required without `cert_file`. |
+| `grpc.cert_file` | `ZEFIR_GRPC_CERT_FILE` | — | PEM certificate chain of the Control Plane, leaf first, instead of the self-issued one; its subject alternative name must match the host in the agents' `control_plane.url`. Requires `key_file`. |
 | `grpc.key_file` | `ZEFIR_GRPC_KEY_FILE` | — | PEM private key of that certificate, mode `0600` (refused if group or others have any permission). |
-| `grpc.client_ca_file` | `ZEFIR_GRPC_CLIENT_CA_FILE` | — | PEM certificate of the fleet CA: only client certificates it issued complete the handshake. A node is then identified by its certificate's SHA-256 fingerprint ([`node add`](#commands)). |
+| `grpc.client_ca_file` | `ZEFIR_GRPC_CLIENT_CA_FILE` | — (the internal CA only) | PEM certificate of an extra CA whose client certificates complete the handshake (manual PKI). A node is then identified by its certificate's SHA-256 fingerprint ([`node add`](#commands)). |
 
 Notification channels (Telegram, Discord, Slack) are not configuration: they are
 created through the [API](api.md#alert-channels) and stored sealed in `cp.db`.
@@ -201,14 +206,25 @@ go to stderr.
 zefir-control keygen --out /etc/zefir/master.key     # once; back it up
 zefir-control token create --name ci --scope deploy  # prints the token once
 zefir-control user create --username admin           # prompts for the password
-zefir-control node add --name edge-1 --cert edge-1.pem [--tag prod]  # a remote node
+zefir-control node token create [--name edge-1] [--tag prod] [--ttl-mins 15]  # enroll a node
+zefir-control node revoke --name edge-1               # refuse a node from now on
+zefir-control node add --name edge-1 --cert edge-1.pem [--tag prod]  # a remote node (manual PKI)
 zefir-control serve --with-agent                      # all-in-one mode
 ```
+
+`node token create` needs `[grpc]`: it creates the internal CA if needed and
+prints a one-time enrollment token with its expiry, the CA's SHA-256
+fingerprint, the gRPC URL and the `zefir-agent enroll` command, and audits
+`enroll_token.create` (never the token). `node revoke` marks a remote node
+revoked and audits `node.revoke`; a running `serve` closes its session at the
+node's next heartbeat (the API closes it at once). See
+[multi-server](multi-server.md#enrollment).
 
 `node add` registers a remote node by its client certificate (manual PKI, see
 [multi-server](multi-server.md)): it stores the certificate's SHA-256
 fingerprint and expiry, prints the node id and audits `node.add`. Remote nodes
-join the fleet when `serve` starts.
+registered on the command line join the fleet when `serve` starts; enrolled
+nodes join it at once.
 
 `serve` without `--with-agent` and without remote nodes runs the API only;
 deploys and start/stop answer `503`. With `[grpc]`, every registered remote node

@@ -257,6 +257,60 @@ impl NodeRepository for SqliteNodeRepository {
         )
     }
 
+    async fn revoke(&self, id: NodeId) -> Result<bool, RepositoryError> {
+        let revoked = sqlx::query(
+            "UPDATE nodes SET status = 'revoked' \
+             WHERE id = ? AND local = 0 AND status <> 'revoked'",
+        )
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(map_err)?
+        .rows_affected();
+        if revoked > 0 {
+            return Ok(true);
+        }
+        match self.get(id).await? {
+            None => Err(not_found("node", &id)),
+            Some(record) if record.local => Err(RepositoryError::Conflict(
+                "the local node cannot be revoked".to_owned(),
+            )),
+            Some(_) => Ok(false),
+        }
+    }
+
+    async fn renew_certificate(
+        &self,
+        id: NodeId,
+        certificate: &NodeCertificate,
+    ) -> Result<(), RepositoryError> {
+        // Every `SET` expression reads the row as it was before the update.
+        let renewed = sqlx::query(
+            "UPDATE nodes SET \
+               prev_cert_fingerprint = cert_fingerprint, \
+               prev_cert_not_after = cert_not_after, \
+               cert_fingerprint = ?, \
+               cert_not_after = ? \
+             WHERE id = ? AND local = 0 AND status <> 'revoked'",
+        )
+        .bind(&certificate.fingerprint)
+        .bind(certificate.not_after.as_millis())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(map_err)?
+        .rows_affected();
+        if renewed > 0 {
+            return Ok(());
+        }
+        match self.get(id).await? {
+            None => Err(not_found("node", &id)),
+            Some(_) => Err(RepositoryError::Conflict(
+                "a local or revoked node gets no certificate".to_owned(),
+            )),
+        }
+    }
+
     async fn register_local(
         &self,
         name: &NodeName,

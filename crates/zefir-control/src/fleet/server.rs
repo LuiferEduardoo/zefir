@@ -14,10 +14,14 @@ use zefir_agent::monitor::{ControlLink, Heartbeat};
 use zefir_agent::wire::proto::agent_service_server::AgentService;
 use zefir_agent::wire::{AgentMessage, ControlMessage, Hello, Welcome, proto};
 use zefir_domain::ports::{Clock, NodeRepository, RepositoryError, SecretCipher};
-use zefir_domain::{NodeId, NodeName, NodeRecord, OutboxPayload};
+use zefir_domain::{EnrollClaim, NodeId, NodeName, NodeRecord, NodeTag, OutboxPayload};
+use zeroize::Zeroizing;
 
 use super::link::{NodeLink, Sessions};
-use super::{Authenticate, DesiredSource, FleetConfig, ProgressSink, RemoteAgent, major};
+use super::{
+    Authenticate, DesiredSource, Enrollment, EnrollmentRequest, FleetConfig, ProgressSink,
+    RemoteAgent, major,
+};
 
 /// What a [`FleetServer`] needs.
 #[derive(Clone)]
@@ -46,12 +50,15 @@ type ControlStream = Pin<Box<dyn Stream<Item = Result<proto::ControlMessage, Sta
 /// that reach them (see the [module docs](super)).
 ///
 /// Mount it with `AgentServiceServer::from_arc` and keep the `Arc` to create
-/// agents. `Enroll` and `RenewCertificate` answer `UNIMPLEMENTED` until the
-/// internal CA exists.
+/// agents. `Enroll` and `RenewCertificate` answer `UNIMPLEMENTED` unless an
+/// [`Enrollment`] is attached ([`Self::with_enrollment`]). `Enroll` needs no
+/// client certificate; `RenewCertificate` and `Connect` are authenticated by
+/// one.
 pub struct FleetServer {
     ports: FleetPorts,
     config: FleetConfig,
     sessions: Arc<Sessions>,
+    enrollment: Option<Arc<dyn Enrollment>>,
 }
 
 impl std::fmt::Debug for FleetServer {
@@ -71,7 +78,33 @@ impl FleetServer {
             ports,
             config,
             sessions: Arc::new(Sessions::default()),
+            enrollment: None,
         }
+    }
+
+    /// Serves `Enroll` and `RenewCertificate` with `enrollment`.
+    #[must_use]
+    pub fn with_enrollment(mut self, enrollment: Arc<dyn Enrollment>) -> Self {
+        self.enrollment = Some(enrollment);
+        self
+    }
+
+    fn enrollment(&self) -> Result<&Arc<dyn Enrollment>, Status> {
+        self.enrollment
+            .as_ref()
+            .ok_or_else(|| Status::unimplemented("enrollment is not enabled on this control plane"))
+    }
+
+    /// Refuses an agent of another major version than the Control Plane's.
+    fn check_version(&self, agent_version: &str) -> Result<(), Status> {
+        let ours = major(&self.config.version);
+        if ours.is_none() || major(agent_version) != ours {
+            return Err(Status::failed_precondition(format!(
+                "agent version {agent_version} is incompatible with control plane version {}",
+                self.config.version
+            )));
+        }
+        Ok(())
     }
 
     /// The agent of `node` (whose name appears in errors). It works whenever
@@ -150,13 +183,7 @@ impl FleetServer {
             }
             Err(err) => return Err(Status::invalid_argument(err.to_string())),
         };
-        let ours = major(&self.config.version);
-        if ours.is_none() || major(&hello.agent_version) != ours {
-            return Err(Status::failed_precondition(format!(
-                "agent version {} is incompatible with control plane version {}",
-                hello.agent_version, self.config.version
-            )));
-        }
+        self.check_version(&hello.agent_version)?;
         Ok(hello)
     }
 
@@ -211,6 +238,8 @@ enum SessionEnd {
     Stream(Box<Status>),
     #[error("cannot record a deployment snapshot: {0}")]
     Storage(RepositoryError),
+    #[error("the node was revoked")]
+    Revoked,
 }
 
 /// One admitted session being served.
@@ -232,7 +261,7 @@ impl Session<'_> {
             AgentMessage::Hello(_) => {
                 debug!(node = %self.link.name(), "ignoring a repeated `Hello`");
             }
-            AgentMessage::Heartbeat { .. } => self.heartbeat().await,
+            AgentMessage::Heartbeat { .. } => self.heartbeat().await?,
             AgentMessage::Metrics(metrics) => {
                 self.ports
                     .monitoring
@@ -262,11 +291,17 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// Liveness, on the Control Plane clock (the agent's may be skewed).
-    async fn heartbeat(&self) {
+    /// Liveness, on the Control Plane clock (the agent's may be skewed). Ends
+    /// the session of a node revoked since it connected (for example from the
+    /// command line of another process).
+    async fn heartbeat(&self) -> Result<(), SessionEnd> {
         let now = self.ports.clock.now();
-        if let Err(err) = self.ports.nodes.record_seen(self.link.node(), now).await {
-            warn!(node = %self.link.name(), error = %err, "cannot record a heartbeat");
+        match self.ports.nodes.record_seen(self.link.node(), now).await {
+            Ok(status) if status.is_revoked() => return Err(SessionEnd::Revoked),
+            Ok(_) => {}
+            Err(err) => {
+                warn!(node = %self.link.name(), error = %err, "cannot record a heartbeat");
+            }
         }
         self.ports
             .monitoring
@@ -275,7 +310,23 @@ impl Session<'_> {
                 at: now,
             })
             .await;
+        Ok(())
     }
+}
+
+/// The name and tags an `Enroll` request asks for (an empty name lets the
+/// token decide).
+fn claim(name: &str, tags: &[String]) -> Result<EnrollClaim, Status> {
+    let invalid = |err: zefir_domain::ValidationError| Status::invalid_argument(err.to_string());
+    let node_name = match name.trim() {
+        "" => None,
+        name => Some(NodeName::new(name).map_err(invalid)?),
+    };
+    let tags = tags
+        .iter()
+        .map(|tag| NodeTag::new(tag.as_str()).map_err(invalid))
+        .collect::<Result<_, _>>()?;
+    Ok(EnrollClaim { node_name, tags })
 }
 
 fn internal(err: &RepositoryError) -> Status {
@@ -287,18 +338,47 @@ fn internal(err: &RepositoryError) -> Status {
 impl AgentService for FleetServer {
     async fn enroll(
         &self,
-        _request: Request<proto::EnrollRequest>,
+        request: Request<proto::EnrollRequest>,
     ) -> Result<Response<proto::EnrollResponse>, Status> {
-        Err(Status::unimplemented("enrollment is not available yet"))
+        let enrollment = self.enrollment()?;
+        let peer = self.ports.authenticator.peer(request.extensions());
+        let mut request = request.into_inner();
+        // Moved, not copied: the token's only buffer is zeroed on drop.
+        let token = Zeroizing::new(std::mem::take(&mut request.token));
+        self.check_version(&request.agent_version)?;
+        let claim = claim(&request.name, &request.tags)?;
+        let enrolled = enrollment
+            .enroll(EnrollmentRequest {
+                token,
+                claim,
+                csr_pem: request.csr_pem,
+                agent_version: request.agent_version,
+                peer,
+            })
+            .await?;
+        Ok(Response::new(proto::EnrollResponse {
+            node_id: enrolled.node.id.to_string(),
+            node_name: enrolled.node.name.as_str().to_owned(),
+            certificate_pem: enrolled.certificate.pem,
+            ca_certificate_pem: enrolled.ca_certificate_pem,
+            not_after: enrolled.certificate.validity.not_after.as_millis(),
+        }))
     }
 
     async fn renew_certificate(
         &self,
-        _request: Request<proto::RenewRequest>,
+        request: Request<proto::RenewRequest>,
     ) -> Result<Response<proto::RenewResponse>, Status> {
-        Err(Status::unimplemented(
-            "certificate renewal is not available yet",
-        ))
+        let enrollment = self.enrollment()?;
+        let peer = self.ports.authenticator.peer(request.extensions());
+        let record = self.admit(request.extensions()).await?;
+        let issued = enrollment
+            .renew(&record, &request.into_inner().csr_pem, peer)
+            .await?;
+        Ok(Response::new(proto::RenewResponse {
+            not_after: issued.validity.not_after.as_millis(),
+            certificate_pem: issued.pem,
+        }))
     }
 
     type ConnectStream = ControlStream;

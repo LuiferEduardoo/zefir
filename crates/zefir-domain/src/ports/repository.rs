@@ -452,6 +452,27 @@ pub trait NodeRepository: Send + Sync {
     /// no node holds a session yet, so `online` rows were left by a previous
     /// process (a crash skips the offline transition).
     async fn reset_online(&self) -> Result<u64, RepositoryError>;
+    /// Revokes a remote node: [`NodeStatus::Revoked`] is terminal, so every
+    /// later connection of its agent is refused. Returns `false` if it was
+    /// already revoked.
+    ///
+    /// [`RepositoryError::NotFound`] for an unknown node,
+    /// [`RepositoryError::Conflict`] for the local node (it has no
+    /// certificate to revoke).
+    async fn revoke(&self, id: NodeId) -> Result<bool, RepositoryError>;
+    /// Records a renewed certificate of a remote node: its current
+    /// certificate becomes the previous one (still accepted until it expires,
+    /// [`NodeRecord::authenticates`]) and `certificate` the current one, in one
+    /// atomic update.
+    ///
+    /// [`RepositoryError::NotFound`] for an unknown node,
+    /// [`RepositoryError::Conflict`] if the node is local or revoked, or if the
+    /// certificate is taken.
+    async fn renew_certificate(
+        &self,
+        id: NodeId,
+        certificate: &NodeCertificate,
+    ) -> Result<(), RepositoryError>;
     /// Registers the node the Control Plane runs on (the single
     /// [`NodeRecord::local`] node) as online at `at`, running `version`:
     /// creates it named `name` the first time, otherwise renames it to `name`.

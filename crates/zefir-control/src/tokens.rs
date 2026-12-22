@@ -1,4 +1,5 @@
-//! Generation and hashing of API tokens, session secrets and webhook secrets.
+//! Generation and hashing of API tokens, node enrollment tokens, session secrets
+//! and webhook secrets.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -7,6 +8,9 @@ use zeroize::Zeroizing;
 
 /// Prefix of every API token, so leaked tokens are easy to recognize and scan for.
 pub const TOKEN_PREFIX: &str = "zft_";
+
+/// Prefix of every node enrollment token (`zefir-agent enroll --token`).
+pub const ENROLL_TOKEN_PREFIX: &str = "zfe_";
 
 /// The operating system's random number generator failed.
 #[derive(Debug, thiserror::Error)]
@@ -28,6 +32,20 @@ pub fn generate_token() -> Result<Zeroizing<String>, RandomError> {
     let bytes = random::<32>()?;
     Ok(Zeroizing::new(format!(
         "{TOKEN_PREFIX}{}",
+        URL_SAFE_NO_PAD.encode(bytes.as_slice())
+    )))
+}
+
+/// A new node enrollment token: `zfe_` followed by 256 random bits
+/// (base64url). Like API tokens, only its [`hash_token`] is stored.
+///
+/// # Errors
+///
+/// Returns [`RandomError`] if the OS random number generator fails.
+pub fn generate_enroll_token() -> Result<Zeroizing<String>, RandomError> {
+    let bytes = random::<32>()?;
+    Ok(Zeroizing::new(format!(
+        "{ENROLL_TOKEN_PREFIX}{}",
         URL_SAFE_NO_PAD.encode(bytes.as_slice())
     )))
 }
@@ -74,6 +92,15 @@ mod tests {
         assert_ne!(*a, *b);
         assert_eq!(hash_token(&a), hash_token(&a));
         assert_ne!(hash_token(&a), hash_token(&b));
+        assert_eq!(hash_token(&a).len(), 32);
+    }
+
+    #[test]
+    fn enroll_tokens_have_their_own_prefix() {
+        let a = generate_enroll_token().unwrap();
+        assert!(a.starts_with(ENROLL_TOKEN_PREFIX));
+        assert_eq!(a.len(), ENROLL_TOKEN_PREFIX.len() + 43);
+        assert_ne!(*a, *generate_enroll_token().unwrap());
         assert_eq!(hash_token(&a).len(), 32);
     }
 

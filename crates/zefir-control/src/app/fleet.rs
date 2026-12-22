@@ -1,11 +1,14 @@
 //! The fleet: node liveness and the local node at startup, remote nodes
-//! registered by the operator (manual PKI) and attached to the directory.
+//! registered by the operator (manual PKI) or enrolled ([`super::enroll`]),
+//! attached to the directory, and their revocation.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use tracing::info;
-use zefir_domain::{Node, NodeCertificate, NodeId, NodeName, NodeRecord, NodeTag, ValidationError};
+use zefir_domain::{
+    Node, NodeCertificate, NodeId, NodeName, NodeRecord, NodeStatus, NodeTag, ValidationError,
+};
 
 use super::{AppError, ControlPlane};
 use crate::agent::NodeAgent;
@@ -90,7 +93,8 @@ impl ControlPlane {
 
     /// Registers a remote node whose agent authenticates with `certificate`
     /// (manual PKI: the operator issued it from the fleet CA). The node is
-    /// pending until its agent connects; it joins [`Self::fleet`] at the next
+    /// pending until its agent connects; it joins [`Self::fleet`] at once when
+    /// this process serves remote agents, otherwise at the next
     /// [`Self::attach_remote_nodes`] (Control Plane startup).
     ///
     /// # Errors
@@ -130,18 +134,77 @@ impl ControlPlane {
                 other => other,
             })?;
         info!(node = %node.name, id = %node.id, fingerprint = %certificate.fingerprint, "remote node registered");
+        self.attach_remote(&node);
         Ok(node)
+    }
+
+    /// Adds a remote node to [`Self::fleet`], reached through the fleet
+    /// server, if this process serves remote agents (a command-line process
+    /// does not: the server attaches the node at its next start).
+    pub(super) fn attach_remote(&self, node: &Node) {
+        if let Some(server) = self.remote.get() {
+            self.fleet.insert(DirectoryEntry {
+                id: node.id,
+                name: node.name.clone(),
+                local: false,
+                agent: Arc::new(server.agent(node.id, node.name.clone())),
+            });
+        }
+    }
+
+    /// Revokes the remote node named `name`: it is marked revoked (its
+    /// certificates are refused from now on), leaves [`Self::fleet`] and its
+    /// open session, if any, is closed. Revoking a revoked node changes
+    /// nothing. A revocation recorded by another process (the command line)
+    /// closes the session at the node's next heartbeat.
+    ///
+    /// Returns the node's record, revoked.
+    ///
+    /// # Errors
+    ///
+    /// `Invalid` for a malformed name, `NotFound` for an unknown node,
+    /// `Conflict` for the local node, persistence failures.
+    pub async fn revoke_node(&self, name: &str) -> Result<NodeRecord, AppError> {
+        let name = NodeName::new(name)?;
+        let mut record = self
+            .repos
+            .nodes
+            .list()
+            .await?
+            .into_iter()
+            .find(|record| record.node.name == name)
+            .ok_or_else(|| AppError::NotFound(format!("node `{name}`")))?;
+        if record.local {
+            return Err(AppError::Conflict(
+                "the local node cannot be revoked".to_owned(),
+            ));
+        }
+        let id = record.node.id;
+        let changed = self.repos.nodes.revoke(id).await?;
+        self.fleet.remove(id);
+        let disconnected = self
+            .remote
+            .get()
+            .is_some_and(|server| server.disconnect(id));
+        if changed {
+            info!(node = %name, %id, disconnected, "node revoked");
+        }
+        record.status = NodeStatus::Revoked;
+        Ok(record)
     }
 
     /// Adds every remote node that is not revoked to [`Self::fleet`], reached
     /// through `server` (its agent answers `Unavailable` while the node has no
-    /// session). Call once at startup, after [`Self::start_fleet`]. Returns
-    /// how many were attached.
+    /// session), and keeps `server` to attach nodes enrolled or registered
+    /// later and to disconnect revoked ones. Call once at startup, after
+    /// [`Self::start_fleet`]. Returns how many were attached.
     ///
     /// # Errors
     ///
     /// Persistence failures.
-    pub async fn attach_remote_nodes(&self, server: &FleetServer) -> Result<usize, AppError> {
+    pub async fn attach_remote_nodes(&self, server: &Arc<FleetServer>) -> Result<usize, AppError> {
+        // Only the first server is kept: there is one listener per process.
+        let _ = self.remote.set(Arc::clone(server));
         let mut attached = 0;
         for record in self.repos.nodes.list().await? {
             if record.local || record.status.is_revoked() {

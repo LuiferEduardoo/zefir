@@ -101,18 +101,26 @@ Remote agents connect to a separate listener, `[grpc]` (`0.0.0.0:8444` when
 configured; absent otherwise), see [multi-server](multi-server.md):
 
 - **Mutual TLS only**, no plaintext mode: rustls with aws-lc-rs, TLS 1.3 only,
-  HTTP/2 over ALPN `h2`. Client certificates must chain to the fleet CA
-  (`grpc.client_ca_file`) or the handshake fails. A client certificate is
-  optional at the TLS layer (enrollment will not have one), but `Connect`
-  requires one: without it the call is refused with `UNAUTHENTICATED`.
+  HTTP/2 over ALPN `h2`. Client certificates must chain to the internal CA (or
+  to `grpc.client_ca_file`, manual PKI) or the handshake fails. A client
+  certificate is optional at the TLS layer (`Enroll` has none), but `Connect`
+  and `RenewCertificate` require one: without it the call is refused with
+  `UNAUTHENTICATED`.
+- **Server certificate**: unless `grpc.cert_file`/`key_file` are set, the
+  internal CA issues it for `grpc.server_names` at every start (30 days, a
+  fresh key held in memory only) and renews it in memory at two thirds of its
+  lifetime; the presented chain ends with the CA certificate agents pin.
 - **Identity from the certificate only**: the SHA-256 fingerprint of the
   client's leaf certificate is looked up in `nodes` (the current certificate,
-  or the previous one until it expires). Unknown certificates and revoked
-  nodes get `PERMISSION_DENIED`; refusals are logged with the peer address and
-  the fingerprint. The agent's `Hello` and `node_name` are never trusted for
-  identity.
-- **Agents pin the fleet CA**: no system roots, and the Control Plane's
-  certificate must name the dialed host.
+  or the previous one until it expires). Unknown or expired certificates and
+  revoked nodes get `PERMISSION_DENIED`; refusals are logged with the peer
+  address and the fingerprint. The agent's `Hello` and `node_name` are never
+  trusted for identity.
+- **Revocation** (`DELETE /api/v1/nodes/{node}`, `zefir-control node revoke`)
+  is terminal: the open session is closed at once (from another process, at
+  the node's next heartbeat) and every later connection or renewal is refused.
+- **Agents pin the CA**: no system roots, and the Control Plane's certificate
+  must name the dialed host.
 - **Bounded handshakes**: at most 64 in progress, 10 s each, off the accept
   loop, so a silent client cannot block others. HTTP/2 keepalive pings (30 s,
   20 s timeout) on both ends drop half-open connections.
@@ -123,11 +131,10 @@ configured; absent otherwise), see [multi-server](multi-server.md):
 - Secrets travel in plaintext **only** inside this mTLS stream and are
   re-sealed with the node key before the agent stores them.
 
-### Internal CA and enrollment (M6b, storage only)
+### Internal CA and enrollment
 
-The building blocks of automatic enrollment exist; the API, the `Enroll` RPC and
-the agent's `enroll` command come with the next units, and until then nodes use
-the manual PKI above.
+See [multi-server](multi-server.md#enrollment) for the flow; the agent's
+`enroll` command and its renewal loop come with the next unit of M6b.
 
 - **Internal CA** (`zefir_adapters::pki`): ECDSA P-256, self-signed, valid 10
   years, may sign end-entity certificates only (path length 0). Generated on
@@ -148,7 +155,24 @@ the manual PKI above.
   minutes by default (1 minute to 24 hours) and enrolls **one** node: it is
   marked used in the same transaction that inserts the node, by a conditional
   update that also re-checks expiry, so concurrent redemptions enroll a single
-  node. The token's name and tags win over what the agent asks for.
+  node. The token's name and tags win over what the agent asks for. Tokens
+  are `zfe_` + 256 random bits, created by `admin` principals
+  (`POST /api/v1/nodes/enroll-tokens`) or on the server's command line, and
+  shown once with the internal CA's SHA-256 fingerprint, which the agent pins
+  (no trust on first use). Unused expired tokens are purged hourly; redeemed
+  ones are kept as the record of who enrolled each node.
+- **Redemption** (`Enroll`, no client certificate): an unknown, expired or
+  used token gets one generic answer (`PERMISSION_DENIED`), so a caller learns
+  nothing about tokens; the audit log keeps the exact reason. Those failures
+  are throttled per client address with the login throttle (5 free attempts,
+  then 1 s doubling to 15 minutes, `RESOURCE_EXHAUSTED`); throttled attempts
+  are logged but not audited, so the audit log cannot be flooded. A bad CSR, a
+  name or tags the token does not allow, or a taken name does not consume the
+  token. The token travels only inside TLS, is zeroed after use and never
+  logged (`Debug` of the request redacts it).
+- **Renewal** (`RenewCertificate`, authenticated by the node's current or
+  previous certificate): a new 30-day certificate from a fresh CSR becomes
+  current and the old one stays valid until it expires.
 - `Debug` output of the CA, of issued server keys and of node CSRs never
   prints a private key; errors never carry key material.
 
@@ -206,11 +230,14 @@ wrong field, so keep access to the audit log to administrators.
 
 | Recorded | Actor | Action |
 |---|---|---|
-| Every `POST`/`PUT`/`PATCH`/`DELETE` of an authenticated session or token, including ones refused for a missing scope (`403`) | `user` or `token` | `<resource>.<verb>`, for example `project.create`, `service.update`, `service.deploy`, `service.rollback`, `secret.set`, `webhook_secret.rotate`, `alert_channel.create`, `shedding.pause`, `user.delete`, `user.password_change`, `token.create`, `session.revoke`, `auth.logout` |
+| Every `POST`/`PUT`/`PATCH`/`DELETE` of an authenticated session or token, including ones refused for a missing scope (`403`) | `user` or `token` | `<resource>.<verb>`, for example `project.create`, `service.update`, `service.deploy`, `service.rollback`, `secret.set`, `webhook_secret.rotate`, `alert_channel.create`, `shedding.pause`, `user.delete`, `user.password_change`, `token.create`, `enroll_token.create`, `enroll_token.delete`, `node.revoke`, `session.revoke`, `auth.logout` |
 | Successful and failed logins | `user`, or `anonymous` named after the claimed username | `auth.login`, `auth.login_failed` (`429` when throttled) |
 | First-run setup attempts | `user` or `anonymous` | `auth.setup` |
 | Accepted deploy webhooks | `webhook` (service id, `project/service`) | `service.deploy`, with the deployment id |
 | `zefir-control user create` / `token create` | `system` | `user.create` / `token.create`, with the name and scopes |
+| `zefir-control node token create` / `node revoke` / `node add` | `system` | `enroll_token.create` (token id, name, tags, expiry) / `node.revoke` / `node.add` |
+| Enrollments (`Enroll`) | `anonymous` named after the node, with its id | `node.enroll` (node id, name, tags, token id, certificate fingerprint, agent version), `node.enroll_refused` (`reason`: `unknown_token`, `expired_token`, `used_token`, `name_required`, `name_mismatch`, `tags_mismatch`, `name_taken`; the token id when known) |
+| Certificate renewals (`RenewCertificate`) | `anonymous` named after the node, with its id | `node.renew_certificate` (new and previous fingerprints) |
 
 Requests rejected before authentication (`401`, failed CSRF checks) and rejected
 webhooks are only logged, so unauthenticated clients cannot fill the table. A
@@ -260,8 +287,7 @@ must only be reachable by the agent:
 
 - No rate limiting on the API or webhook beyond login throttling (put a reverse
   proxy in front).
-- Remote nodes use operator-managed certificates (manual PKI): the internal
-  CA and enrollment tokens are stored but not served yet (no enrollment,
-  automatic renewal or revocation API until the rest of M6b), and a revoked
-  node's open session lasts until the Control Plane restarts.
+- Agents do not enroll or renew by themselves yet (`zefir-agent enroll` and
+  the renewal loop come with the next unit of M6b).
+- Revocation keeps the node's row: its name cannot be reused by a new node.
 - The internal CA certificate (10 years) has no rotation procedure yet.
