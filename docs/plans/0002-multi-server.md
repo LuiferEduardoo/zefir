@@ -162,7 +162,7 @@ Each line is one atomic commit that builds with `CARGO_BUILD_JOBS=4` and passes 
 - **Cutover, per service.**
   1. Zefir deploys the new container (its own name and labels) attached to the same volumes, and probes it.
   2. The old container is stopped, not removed.
-  3. Traffic moves to Caddy (see open decision 6 for the ports 80/443 hand-over).
+  3. Traffic moves to Caddy (ports 80/443 hand-over: decision 6).
   4. On failure the old container is started again and the nginx site is restored.
 - **Rollback.** Before any change the installer writes a backup under `/var/lib/zefir/migration/<timestamp>/`: `nginx -T` output, the original files of every touched site, and `docker inspect` of every touched container. `zefir migrate rollback` restores them and restarts the old containers. Old containers are removed only by an explicit `zefir migrate finalize`.
 - **Safety.** The migration never deletes volumes, images or nginx files, never touches containers the operator did not select, and records every step in the audit log.
@@ -195,9 +195,7 @@ Approved defaults:
 4. **Protobuf codegen:** `build.rs` with `tonic-prost-build` + `protoc-bin-vendored` (hermetic, no `protoc` in CI).
 5. **CA key storage:** sealed with the master key in `cp.db.pki`; 30-day node certificates renewed at 2/3. Backup stays "`cp.db` + master key".
 
-Open:
-
-6. **Ports 80/443 when only some services are migrated:** Caddy needs 80/443, and nginx keeps serving the sites that were not migrated.
+6. **Ports 80/443 when only some services are migrated:** Caddy takes 80/443. nginx keeps the sites that were not migrated, rebound to loopback (`127.0.0.1:8080` by default, `--nginx-port` to change it): the installer rewrites their `listen` directives (backed up first; restored by `zefir migrate rollback`) and validates with `nginx -t` before reloading. Caddy gets a fallback route that forwards every domain it does not manage to nginx, preserving `Host` and adding `X-Forwarded-For`/`X-Forwarded-Proto`. TLS for those domains moves to Caddy (ACME); nginx serves them in plain HTTP on loopback only: `listen 443 ssl` becomes the loopback port without `ssl`, and server blocks that only redirect HTTP to HTTPS are disabled (Caddy redirects), since keeping them would loop. Sites whose config depends on `$scheme` or `$https` are marked `needs_review`. When nginx has no sites left, the installer offers to stop and disable it and removes the fallback route.
 
 ## Deviations
 
