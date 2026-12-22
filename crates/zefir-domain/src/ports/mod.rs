@@ -17,6 +17,7 @@ mod agent_state;
 mod clock;
 mod discovery;
 mod metrics;
+mod migration;
 mod notify;
 mod pki;
 mod probe;
@@ -31,8 +32,13 @@ use futures_core::Stream;
 
 pub use agent_state::{AppliedCommandRepository, DesiredStateRepository, OutboxRepository};
 pub use clock::{Clock, ManualClock};
-pub use discovery::{ContainerDiscovery, DiscoveryError, NginxConfigSource};
+pub use discovery::{
+    ContainerDiscovery, DiscoveryError, HostInspector, HostListener, NginxConfigSource,
+};
 pub use metrics::{DiskUsage, HostMetrics, MetricsError, MetricsSource};
+pub use migration::{
+    MigrationError, MigrationEvent, MigrationExecutor, MigrationOutcome, MigrationProgress,
+};
 pub use notify::{HeartbeatPinger, Notifier, NotifyError};
 pub use pki::{CertificateIssuer, IssueError, IssuedCertificate};
 pub use probe::{ProbeOutcome, ProbeTarget, Prober};
@@ -58,7 +64,7 @@ pub use secrets::{CipherError, PasswordHasher, SecretCipher};
 pub use {
     agent_state::{MockAppliedCommandRepository, MockDesiredStateRepository, MockOutboxRepository},
     clock::MockClock,
-    discovery::{MockContainerDiscovery, MockNginxConfigSource},
+    discovery::{MockContainerDiscovery, MockHostInspector, MockNginxConfigSource},
     metrics::MockMetricsSource,
     notify::{MockHeartbeatPinger, MockNotifier},
     pki::MockCertificateIssuer,

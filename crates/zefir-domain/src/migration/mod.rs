@@ -27,11 +27,16 @@
 //!   redirect-only blocks go with the candidates whose domains they redirect,
 //!   and [`SitePlan::findings_if_kept`] tells what to review in a site that
 //!   stays in nginx behind Caddy (`$scheme`/`$https`, decision 6 of plan 0002).
+//! - **Selection.** The operator's choice is a [`MigrationSelection`]
+//!   (importable candidates only, where nginx runs — see
+//!   [`find_nginx_container`] — and the loopback port nginx keeps its other
+//!   sites on), which a [`crate::ports::MigrationExecutor`] carries out.
 
 mod container;
 mod nginx;
 mod planner;
 mod secrets;
+mod selection;
 
 #[cfg(test)]
 mod tests;
@@ -50,3 +55,7 @@ pub use planner::{
     Planner, SiteKind, SitePlan,
 };
 pub use secrets::looks_like_secret;
+pub use selection::{
+    DEFAULT_NGINX_PORT, MigrationSelection, NginxHost, SelectionError, find_nginx_container,
+    is_nginx_image,
+};

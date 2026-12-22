@@ -1,5 +1,7 @@
-//! The read-only discovery ports of the migration (implemented with bollard and
-//! `nginx -T` in `zefir_adapters::discovery`).
+//! The read-only discovery ports of the migration (implemented with bollard,
+//! `nginx -T` and `/proc` in `zefir_adapters::discovery`).
+
+use std::net::IpAddr;
 
 use async_trait::async_trait;
 use thiserror::Error;
@@ -37,4 +39,32 @@ pub trait ContainerDiscovery: Send + Sync {
 pub trait NginxConfigSource: Send + Sync {
     /// The standard output of `nginx -T`.
     async fn dump(&self) -> Result<String, DiscoveryError>;
+}
+
+/// A TCP socket listening on the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostListener {
+    /// The local address it is bound to (`0.0.0.0` or `::` for every
+    /// interface).
+    pub address: IpAddr,
+    /// The port.
+    pub port: u16,
+    /// The name of the process owning it (`nginx`, `docker-proxy`, …) when it
+    /// can be found (finding another user's process needs root).
+    pub process: Option<String>,
+}
+
+/// Read-only facts about the host's network: its own addresses (so the
+/// [`crate::migration::Planner`] knows which `proxy_pass` addresses reach
+/// published ports) and its listening TCP sockets (so the installer knows who
+/// holds ports 80, 443, 8443 and 8444).
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait HostInspector: Send + Sync {
+    /// The host's own unicast addresses, loopback excluded, without
+    /// duplicates.
+    async fn addresses(&self) -> Result<Vec<IpAddr>, DiscoveryError>;
+
+    /// The TCP sockets in the `LISTEN` state.
+    async fn listeners(&self) -> Result<Vec<HostListener>, DiscoveryError>;
 }
