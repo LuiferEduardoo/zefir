@@ -15,6 +15,7 @@ authors = ["LuiferEduardoo"]
 zefir-domain = { path = "crates/zefir-domain" }
 zefir-adapters = { path = "crates/zefir-adapters" }
 zefir-agent = { path = "crates/zefir-agent" }
+zefir-proto = { path = "crates/zefir-proto" }
 
 # Errors
 anyhow = "1.0.105"

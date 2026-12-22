@@ -44,4 +44,8 @@ pub enum AgentError {
     /// The agent cannot serve this request (for example monitoring is disabled).
     #[error("{0}")]
     Unavailable(String),
+    /// Any other failure, reported by a remote agent: only its message crosses
+    /// the wire (see [`crate::wire`]).
+    #[error("{0}")]
+    Remote(String),
 }

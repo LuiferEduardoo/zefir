@@ -19,6 +19,8 @@
 //! - [`node`]: a node's configuration ([`node::NodeConfig`]), its wiring to the
 //!   real adapters ([`node::NodeRuntime`]) and the shed-aware operations it serves
 //!   ([`node::NodeOps`]).
+//! - [`wire`]: the mapping between the `zefir.agent.v1` protocol and these types,
+//!   shared with the Control Plane.
 //!
 //! The `test-support` feature exports [`testing`]: in-memory doubles of the
 //! runtime-facing ports for tests of this crate and its dependents.
@@ -31,6 +33,7 @@ pub mod node;
 pub mod services;
 pub mod shedding;
 mod spec;
+pub mod wire;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

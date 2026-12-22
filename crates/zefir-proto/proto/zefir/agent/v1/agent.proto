@@ -181,7 +181,8 @@ message DesiredService {
   int64 revision = 2;
 }
 
-// Everything an agent needs to run one service (`zefir_agent::ServiceDefinition`).
+// Everything an agent needs to run one service, with plaintext secrets
+// (`zefir_agent::wire::PlainDefinition`).
 message ServiceDefinition {
   // The owning project.
   Project project = 1;
@@ -311,11 +312,13 @@ message ServiceDomain {
   int64 created_at = 4;
 }
 
-// A secret with its plaintext value. Never logged; re-sealed with the node key
-// before the agent persists it.
+// A secret with its plaintext value (`zefir_domain::DesiredSecret`). Never
+// logged; re-sealed with the node key before the agent persists it. Its id and
+// timestamps stay on the Control Plane: the agent assigns its own when it seals
+// the value.
 message Secret {
-  // Secret id.
-  string id = 1;
+  reserved 1, 6, 7;
+  reserved "id", "created_at", "updated_at";
   // Who it belongs to.
   oneof scope {
     // Shared by every service of this project.
@@ -327,10 +330,6 @@ message Secret {
   string key = 4;
   // Plaintext value.
   bytes value = 5;
-  // Creation time.
-  int64 created_at = 6;
-  // Last change.
-  int64 updated_at = 7;
 }
 
 // ---------------------------------------------------------------------------
@@ -582,7 +581,7 @@ message DeploymentSnapshot {
 // Outbox and monitoring
 // ---------------------------------------------------------------------------
 
-// A durable entry of the agent's outbox.
+// A durable entry of the agent's outbox (`zefir_domain::OutboxEntry`).
 message Outbox {
   // Strictly increasing per node.
   uint64 seq = 1;
@@ -593,6 +592,8 @@ message Outbox {
     // A deployment changed.
     DeploymentSnapshot deployment = 3;
   }
+  // When the agent wrote the entry.
+  int64 created_at = 4;
 }
 
 // Identifies a service in events (`zefir_domain::monitor::ServiceRef`).

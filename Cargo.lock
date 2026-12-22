@@ -3887,6 +3887,8 @@ dependencies = [
  "async-trait",
  "futures-util",
  "mockall",
+ "proptest",
+ "prost",
  "serde",
  "serde_json",
  "sqlx",
@@ -3895,9 +3897,11 @@ dependencies = [
  "tokio-util",
  "toml",
  "tracing",
+ "uuid",
  "zefir-adapters",
  "zefir-agent",
  "zefir-domain",
+ "zefir-proto",
 ]
 
 [[package]]

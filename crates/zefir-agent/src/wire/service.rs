@@ -1,0 +1,356 @@
+//! Service definitions and desired state.
+
+use std::num::{NonZeroU16, NonZeroU32};
+use std::time::Duration;
+
+use zefir_domain::{
+    DesiredSecret, DesiredService, DesiredSnapshot, DesiredSpec, DesiredState, EnvKey, EnvVars,
+    Exposure, ProbeKind, ProbeSpec, Project, SecretRef, SecretScope, SecretValue, Service,
+    ServiceDomain, Tier,
+};
+use zefir_proto::v1 as pb;
+
+use super::{FromProto, IntoProto, WireError, at, decode_all, encode_all, enum_mapping, millis};
+use super::{parse, required};
+
+enum_mapping! {
+    /// [`Tier`].
+    decode_tier, encode_tier, pb::Tier => Tier {
+        Critical <=> Tier::Critical,
+        Normal <=> Tier::Normal,
+        Expendable <=> Tier::Expendable,
+    }
+}
+
+enum_mapping! {
+    /// [`DesiredState`].
+    decode_desired_state, encode_desired_state, pb::DesiredState => DesiredState {
+        Running <=> DesiredState::Running,
+        Stopped <=> DesiredState::Stopped,
+    }
+}
+
+/// Everything an agent needs to run one service, with **plaintext** secrets: the
+/// payload of the `Deploy`, `Recover` and lifecycle commands
+/// (`zefir.agent.v1.ServiceDefinition`).
+///
+/// The Control Plane opens its sealed secrets to build one; the agent re-seals
+/// them with the node key before it keeps them (see
+/// [`crate::ServiceDefinition`], which only holds sealed secrets). `Debug` never
+/// shows a secret value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlainDefinition {
+    /// The owning project.
+    pub project: Project,
+    /// The service.
+    pub service: Service,
+    /// Hostnames routed to the service (public services only).
+    pub domains: Vec<ServiceDomain>,
+    /// The secrets the service references, from its project and itself.
+    pub secrets: Vec<DesiredSecret>,
+}
+
+impl PlainDefinition {
+    /// The definition as one service of a desired-state snapshot, at `revision`.
+    #[must_use]
+    pub fn into_desired(self, revision: i64) -> DesiredService {
+        DesiredService {
+            spec: DesiredSpec {
+                project: self.project,
+                service: self.service,
+                domains: self.domains,
+                revision,
+            },
+            secrets: self.secrets,
+        }
+    }
+}
+
+impl From<DesiredService> for PlainDefinition {
+    /// Drops the revision.
+    fn from(desired: DesiredService) -> Self {
+        Self {
+            project: desired.spec.project,
+            service: desired.spec.service,
+            domains: desired.spec.domains,
+            secrets: desired.secrets,
+        }
+    }
+}
+
+impl FromProto<pb::ServiceDefinition> for PlainDefinition {
+    fn from_proto(proto: pb::ServiceDefinition) -> Result<Self, WireError> {
+        Ok(Self {
+            project: Project::from_proto(required("definition.project", proto.project)?)?,
+            service: Service::from_proto(required("definition.service", proto.service)?)?,
+            domains: decode_all(proto.domains)?,
+            secrets: decode_all(proto.secrets)?,
+        })
+    }
+}
+
+impl IntoProto<pb::ServiceDefinition> for PlainDefinition {
+    fn into_proto(self) -> pb::ServiceDefinition {
+        pb::ServiceDefinition {
+            project: Some(self.project.into_proto()),
+            service: Some(self.service.into_proto()),
+            domains: encode_all(self.domains),
+            secrets: encode_all(self.secrets),
+        }
+    }
+}
+
+impl FromProto<pb::Project> for Project {
+    fn from_proto(proto: pb::Project) -> Result<Self, WireError> {
+        Ok(Self {
+            id: parse("project.id", &proto.id)?,
+            name: parse("project.name", &proto.name)?,
+            internal_network: proto.internal_network,
+            created_at: at(proto.created_at),
+        })
+    }
+}
+
+impl IntoProto<pb::Project> for Project {
+    fn into_proto(self) -> pb::Project {
+        pb::Project {
+            id: self.id.to_string(),
+            name: self.name.to_string(),
+            internal_network: self.internal_network,
+            created_at: self.created_at.as_millis(),
+        }
+    }
+}
+
+impl FromProto<pb::Service> for Service {
+    fn from_proto(proto: pb::Service) -> Result<Self, WireError> {
+        let env = proto
+            .env
+            .into_iter()
+            .map(|(key, value)| Ok((parse::<EnvKey>("service.env", &key)?, value)))
+            .collect::<Result<EnvVars, WireError>>()?;
+        let secrets = proto
+            .secret_keys
+            .iter()
+            .map(|key| {
+                Ok(SecretRef {
+                    key: parse("service.secret_keys", key)?,
+                })
+            })
+            .collect::<Result<_, WireError>>()?;
+        Ok(Self {
+            id: parse("service.id", &proto.id)?,
+            project_id: parse("service.project_id", &proto.project_id)?,
+            name: parse("service.name", &proto.name)?,
+            image: parse("service.image", &proto.image)?,
+            tier: decode_tier("service.tier", proto.tier)?,
+            exposure: Exposure::from_proto(required("service.exposure", proto.exposure)?)?,
+            env,
+            secrets,
+            probe: proto.probe.map(ProbeSpec::from_proto).transpose()?,
+            migrate_cmd: proto.migrate_cmd.map(|argv| argv.args),
+            stop_grace: Duration::from_millis(proto.stop_grace_ms),
+            desired_state: decode_desired_state("service.desired_state", proto.desired_state)?,
+            shed: proto.shed,
+            created_at: at(proto.created_at),
+            updated_at: at(proto.updated_at),
+        })
+    }
+}
+
+impl IntoProto<pb::Service> for Service {
+    fn into_proto(self) -> pb::Service {
+        pb::Service {
+            id: self.id.to_string(),
+            project_id: self.project_id.to_string(),
+            name: self.name.to_string(),
+            image: self.image.to_string(),
+            tier: encode_tier(self.tier),
+            exposure: Some(self.exposure.into_proto()),
+            env: self
+                .env
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_owned()))
+                .collect(),
+            secret_keys: self.secrets.iter().map(|r| r.key.to_string()).collect(),
+            probe: self.probe.map(IntoProto::into_proto),
+            migrate_cmd: self.migrate_cmd.map(|args| pb::service::Argv { args }),
+            stop_grace_ms: millis(self.stop_grace),
+            desired_state: encode_desired_state(self.desired_state),
+            shed: self.shed,
+            created_at: self.created_at.as_millis(),
+            updated_at: self.updated_at.as_millis(),
+        }
+    }
+}
+
+/// A TCP/HTTP port: 1 to 65535.
+fn port(field: &'static str, value: u32) -> Result<NonZeroU16, WireError> {
+    u16::try_from(value)
+        .ok()
+        .and_then(NonZeroU16::new)
+        .ok_or(WireError::OutOfRange {
+            field,
+            value: u64::from(value),
+            expected: "1-65535",
+        })
+}
+
+/// A count of at least one.
+fn at_least_one(field: &'static str, value: u32) -> Result<NonZeroU32, WireError> {
+    NonZeroU32::new(value).ok_or(WireError::OutOfRange {
+        field,
+        value: 0,
+        expected: ">= 1",
+    })
+}
+
+impl FromProto<pb::Exposure> for Exposure {
+    fn from_proto(proto: pb::Exposure) -> Result<Self, WireError> {
+        match required("exposure.kind", proto.kind)? {
+            pb::exposure::Kind::Internal(pb::Empty {}) => Ok(Self::Internal),
+            pb::exposure::Kind::PublicPort(value) => Ok(Self::Public {
+                port: port("exposure.public_port", value)?,
+            }),
+        }
+    }
+}
+
+impl IntoProto<pb::Exposure> for Exposure {
+    fn into_proto(self) -> pb::Exposure {
+        let kind = match self {
+            Self::Internal => pb::exposure::Kind::Internal(pb::Empty {}),
+            Self::Public { port } => pb::exposure::Kind::PublicPort(u32::from(port.get())),
+        };
+        pb::Exposure { kind: Some(kind) }
+    }
+}
+
+impl FromProto<pb::ProbeSpec> for ProbeSpec {
+    fn from_proto(proto: pb::ProbeSpec) -> Result<Self, WireError> {
+        let kind = match required("probe.kind", proto.kind)? {
+            pb::probe_spec::Kind::HttpPath(path) => ProbeKind::Http { path },
+            pb::probe_spec::Kind::Tcp(pb::Empty {}) => ProbeKind::Tcp,
+        };
+        Ok(Self {
+            kind,
+            port: proto.port.map(|p| port("probe.port", p)).transpose()?,
+            interval: Duration::from_millis(proto.interval_ms),
+            timeout: Duration::from_millis(proto.timeout_ms),
+            healthy_threshold: at_least_one("probe.healthy_threshold", proto.healthy_threshold)?,
+            unhealthy_threshold: at_least_one(
+                "probe.unhealthy_threshold",
+                proto.unhealthy_threshold,
+            )?,
+        })
+    }
+}
+
+impl IntoProto<pb::ProbeSpec> for ProbeSpec {
+    fn into_proto(self) -> pb::ProbeSpec {
+        let kind = match self.kind {
+            ProbeKind::Http { path } => pb::probe_spec::Kind::HttpPath(path),
+            ProbeKind::Tcp => pb::probe_spec::Kind::Tcp(pb::Empty {}),
+        };
+        pb::ProbeSpec {
+            kind: Some(kind),
+            port: self.port.map(|p| u32::from(p.get())),
+            interval_ms: millis(self.interval),
+            timeout_ms: millis(self.timeout),
+            healthy_threshold: self.healthy_threshold.get(),
+            unhealthy_threshold: self.unhealthy_threshold.get(),
+        }
+    }
+}
+
+impl FromProto<pb::ServiceDomain> for ServiceDomain {
+    fn from_proto(proto: pb::ServiceDomain) -> Result<Self, WireError> {
+        Ok(Self {
+            id: parse("domain.id", &proto.id)?,
+            service_id: parse("domain.service_id", &proto.service_id)?,
+            hostname: parse("domain.hostname", &proto.hostname)?,
+            created_at: at(proto.created_at),
+        })
+    }
+}
+
+impl IntoProto<pb::ServiceDomain> for ServiceDomain {
+    fn into_proto(self) -> pb::ServiceDomain {
+        pb::ServiceDomain {
+            id: self.id.to_string(),
+            service_id: self.service_id.to_string(),
+            hostname: self.hostname.to_string(),
+            created_at: self.created_at.as_millis(),
+        }
+    }
+}
+
+impl FromProto<pb::Secret> for DesiredSecret {
+    fn from_proto(proto: pb::Secret) -> Result<Self, WireError> {
+        // Wrap the plaintext first, so it is zeroed on every error path below.
+        let value = SecretValue::new(proto.value);
+        let scope = match required("secret.scope", proto.scope)? {
+            pb::secret::Scope::ProjectId(id) => {
+                SecretScope::Project(parse("secret.project_id", &id)?)
+            }
+            pb::secret::Scope::ServiceId(id) => {
+                SecretScope::Service(parse("secret.service_id", &id)?)
+            }
+        };
+        Ok(Self {
+            scope,
+            key: parse("secret.key", &proto.key)?,
+            value,
+        })
+    }
+}
+
+impl IntoProto<pb::Secret> for DesiredSecret {
+    fn into_proto(self) -> pb::Secret {
+        let scope = match self.scope {
+            SecretScope::Project(id) => pb::secret::Scope::ProjectId(id.to_string()),
+            SecretScope::Service(id) => pb::secret::Scope::ServiceId(id.to_string()),
+        };
+        pb::Secret {
+            scope: Some(scope),
+            key: self.key.to_string(),
+            value: self.value.expose().to_vec(),
+        }
+    }
+}
+
+impl FromProto<pb::DesiredService> for DesiredService {
+    fn from_proto(proto: pb::DesiredService) -> Result<Self, WireError> {
+        let definition =
+            PlainDefinition::from_proto(required("desired.definition", proto.definition)?)?;
+        Ok(definition.into_desired(proto.revision))
+    }
+}
+
+impl IntoProto<pb::DesiredService> for DesiredService {
+    fn into_proto(self) -> pb::DesiredService {
+        let revision = self.spec.revision;
+        pb::DesiredService {
+            definition: Some(PlainDefinition::from(self).into_proto()),
+            revision,
+        }
+    }
+}
+
+impl FromProto<pb::DesiredSnapshot> for DesiredSnapshot {
+    fn from_proto(proto: pb::DesiredSnapshot) -> Result<Self, WireError> {
+        Ok(Self {
+            services: decode_all(proto.services)?,
+            complete: proto.complete,
+        })
+    }
+}
+
+impl IntoProto<pb::DesiredSnapshot> for DesiredSnapshot {
+    fn into_proto(self) -> pb::DesiredSnapshot {
+        pb::DesiredSnapshot {
+            services: encode_all(self.services),
+            complete: self.complete,
+        }
+    }
+}

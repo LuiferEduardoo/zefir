@@ -1,5 +1,7 @@
 //! Domain errors.
 
+use std::borrow::Cow;
+
 use thiserror::Error;
 
 /// A value or an aggregate violates a domain rule.
@@ -9,8 +11,9 @@ use thiserror::Error;
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("invalid {kind} `{value}`: {reason}")]
 pub struct ValidationError {
-    /// What was being validated (for example `"service name"`).
-    pub kind: &'static str,
+    /// What was being validated (for example `"service name"`). Usually a
+    /// literal; owned when the error was decoded from a remote agent's reply.
+    pub kind: Cow<'static, str>,
     /// The offending input (never a secret value).
     pub value: String,
     /// Human-readable explanation of the violated rule.
@@ -20,9 +23,13 @@ pub struct ValidationError {
 impl ValidationError {
     /// Builds a new validation error.
     #[must_use]
-    pub fn new(kind: &'static str, value: impl Into<String>, reason: impl Into<String>) -> Self {
+    pub fn new(
+        kind: impl Into<Cow<'static, str>>,
+        value: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Self {
         Self {
-            kind,
+            kind: kind.into(),
             value: value.into(),
             reason: reason.into(),
         }

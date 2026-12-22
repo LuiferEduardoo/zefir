@@ -12,8 +12,9 @@
 //! certificates.
 //!
 //! This crate holds the wire types only: no mapping, no validation and no
-//! dependency on `zefir-domain`. The conversions live in `zefir_agent::wire`.
-//! The generated client and server stubs are transport-agnostic (no
+//! dependency on `zefir-domain`. The `Debug` output of the messages that carry
+//! plaintext secrets (`Secret`, `EnrollRequest`) redacts them. The conversions
+//! live in `zefir_agent::wire`. The generated client and server stubs are transport-agnostic (no
 //! `tonic::transport`), so callers choose the channel or listener.
 
 /// Version 1 of the protocol (package `zefir.agent.v1`).
@@ -26,6 +27,40 @@
 )]
 pub mod v1 {
     tonic::include_proto!("zefir.agent.v1");
+}
+
+// `Debug` of the messages that carry plaintext secrets: the secret is replaced
+// by its length, so logging a message (or a struct holding one) never leaks it.
+
+impl std::fmt::Debug for v1::Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Secret")
+            .field("scope", &self.scope)
+            .field("key", &self.key)
+            .field("value_len", &self.value.len())
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for v1::secret::Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ProjectId(id) => f.debug_tuple("ProjectId").field(id).finish(),
+            Self::ServiceId(id) => f.debug_tuple("ServiceId").field(id).finish(),
+        }
+    }
+}
+
+impl std::fmt::Debug for v1::EnrollRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EnrollRequest")
+            .field("token", &"<redacted>")
+            .field("name", &self.name)
+            .field("tags", &self.tags)
+            .field("csr_pem", &self.csr_pem)
+            .field("agent_version", &self.agent_version)
+            .finish()
+    }
 }
 
 #[cfg(test)]
@@ -63,7 +98,6 @@ mod tests {
                     "0190f0a0-0000-7000-8000-000000000002".to_owned(),
                 )),
                 value: b"s3cr3t".to_vec(),
-                ..Secret::default()
             }],
         }
     }
@@ -107,6 +141,20 @@ mod tests {
             let bytes = message.encode_to_vec();
             assert_eq!(AgentMessage::decode(bytes.as_slice()).unwrap(), message);
         }
+    }
+
+    #[test]
+    fn debug_never_prints_secret_material() {
+        let printed = format!("{:?}", definition());
+        assert!(!printed.contains("s3cr3t"), "{printed}");
+        assert!(!printed.contains("115, 51"), "{printed}");
+        assert!(printed.contains("value_len: 6"), "{printed}");
+
+        let enroll = super::v1::EnrollRequest {
+            token: "enroll-token-canary".to_owned(),
+            ..super::v1::EnrollRequest::default()
+        };
+        assert!(!format!("{enroll:?}").contains("canary"));
     }
 
     #[test]

@@ -13,6 +13,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         .build_transport(false)
         // Deterministic map ordering, like the domain's `BTreeMap`s.
         .btree_map(".")
+        // Messages carrying plaintext secrets get a hand-written, redacting
+        // `Debug` in `lib.rs`.
+        .skip_debug([".zefir.agent.v1.Secret", ".zefir.agent.v1.EnrollRequest"])
         .compile_with_config(config, &[proto], &["proto"])?;
     Ok(())
 }
