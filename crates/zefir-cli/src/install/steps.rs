@@ -11,6 +11,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use zefir_domain::NodeTag;
+use zefir_domain::migration::DiscoveredContainer;
 
 use super::facts::{HostFacts, web_ports_available};
 use super::options::{DEFAULT_DATA_DIR, EnrollToken, InstallOptions, Mode, shell_quote};
@@ -441,11 +442,8 @@ fn plan_edge(plan: &mut InstallPlan, facts: &HostFacts, mode: Mode) {
         "Create the edge network",
         Action::EnsureEdgeNetwork,
     ));
-    if facts.caddy_container().is_some() {
-        plan.notes.push(format!(
-            "the Caddy container `{}` exists: it is kept",
-            paths::CADDY_CONTAINER
-        ));
+    if let Some(caddy) = facts.caddy_container() {
+        plan_existing_caddy(plan, caddy);
     } else if web_ports_available(facts) {
         let args = caddy_run_args();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -458,6 +456,75 @@ fn plan_edge(plan: &mut InstallPlan, facts: &HostFacts, mode: Mode) {
             "Caddy is not started: ports 80/443 are held by another server; the migration hands them over from nginx, or free them and run `zefir install` again".to_owned(),
         );
     }
+}
+
+/// Why an existing Caddy container differs from the one [`caddy_run_args`]
+/// creates (an older installer ran `caddy:2`, a floating tag, without
+/// `--resume`), or `None` when it is current.
+#[must_use]
+pub fn caddy_outdated(caddy: &DiscoveredContainer) -> Option<String> {
+    let mut why = Vec::new();
+    if caddy.image != paths::CADDY_IMAGE {
+        why.push(format!(
+            "it runs `{}` instead of `{}`",
+            caddy.image,
+            paths::CADDY_IMAGE
+        ));
+    }
+    let resumes = caddy
+        .command
+        .as_ref()
+        .is_some_and(|c| c.iter().any(|a| a == "--resume"));
+    if !resumes {
+        why.push("it does not resume its configuration after a restart".to_owned());
+    }
+    (!why.is_empty()).then(|| why.join(" and "))
+}
+
+/// An existing Caddy container: kept when current; recreated when it is
+/// outdated, running and Zefir's own (labeled); otherwise kept with a
+/// warning.
+///
+/// Recreating it is safe for the routes: the old container already mounted
+/// the `zefir-caddy-config` volume, where Caddy autosaves every configuration
+/// change, and the new one starts with `--resume` from that autosave (the
+/// dashboard route is also re-asserted by the Control Plane). The image is
+/// pulled before the old container is removed, so a failed download leaves
+/// it running.
+fn plan_existing_caddy(plan: &mut InstallPlan, caddy: &DiscoveredContainer) {
+    let name = paths::CADDY_CONTAINER;
+    let Some(why) = caddy_outdated(caddy) else {
+        plan.notes
+            .push(format!("the Caddy container `{name}` exists: it is kept"));
+        return;
+    };
+    let ours = caddy.labels.contains_key(super::facts::INFRA_LABEL);
+    if !(ours && caddy.running) {
+        let state = if ours {
+            "stopped"
+        } else {
+            "not labeled as Zefir's"
+        };
+        plan.notes.push(format!(
+            "the Caddy container `{name}` is outdated ({why}) but {state}: it is kept; \
+             remove it (`docker rm -f {name}`) and run `zefir install` again to recreate it"
+        ));
+        return;
+    }
+    plan.steps.push(Step::new(
+        format!("Download the Caddy image {}", paths::CADDY_IMAGE),
+        run("docker", &["pull", paths::CADDY_IMAGE]),
+    ));
+    plan.steps.push(Step::new(
+        format!("Remove the outdated Caddy container ({why})"),
+        run("docker", &["rm", "--force", name]),
+    ));
+    let args = caddy_run_args();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    plan.steps.push(Step::new(
+        "Start Caddy again (its routes resume from the autosaved configuration)",
+        run("docker", &args),
+    ));
 }
 
 fn plan_control_plane(plan: &mut InstallPlan, options: &InstallOptions, facts: &HostFacts) {
@@ -670,11 +737,7 @@ mod tests {
             PathBuf::from(paths::TMPFILES),
             paths::tmpfiles(Mode::AllInOne),
         );
-        let mut caddy = container("zefir-caddy", "caddy:2", &[80, 443]);
-        caddy
-            .labels
-            .insert("dev.zefir.infra".into(), "caddy".into());
-        host.docker = Ok(vec![caddy]);
+        host.docker = Ok(vec![current_caddy()]);
         let plan = plan_steps(&all_in_one(), &host).unwrap();
         assert_eq!(
             titles(&plan),
@@ -690,6 +753,108 @@ mod tests {
             ]
         );
         assert_eq!(plan.notes.len(), 6, "{:?}", plan.notes);
+    }
+
+    /// The Caddy container this installer creates.
+    fn current_caddy() -> DiscoveredContainer {
+        let mut caddy = container("zefir-caddy", paths::CADDY_IMAGE, &[80, 443]);
+        caddy
+            .labels
+            .insert("dev.zefir.infra".into(), "caddy".into());
+        caddy.command = Some(["caddy", "run", "--resume"].map(str::to_owned).to_vec());
+        caddy
+    }
+
+    /// The Caddy container installers before plan 0004 created.
+    fn old_caddy() -> DiscoveredContainer {
+        let mut caddy = current_caddy();
+        caddy.image = "caddy:2".into();
+        caddy.command = Some(["caddy", "run"].map(str::to_owned).to_vec());
+        caddy
+    }
+
+    #[test]
+    fn detects_an_outdated_caddy_container() {
+        assert_eq!(caddy_outdated(&current_caddy()), None);
+        assert_eq!(
+            caddy_outdated(&old_caddy()).unwrap(),
+            "it runs `caddy:2` instead of `caddy:2.11` and it does not resume its configuration after a restart"
+        );
+        let mut default_command = current_caddy();
+        default_command.command = None;
+        assert_eq!(
+            caddy_outdated(&default_command).unwrap(),
+            "it does not resume its configuration after a restart"
+        );
+        let mut floating = current_caddy();
+        floating.image = "caddy:latest".into();
+        assert_eq!(
+            caddy_outdated(&floating).unwrap(),
+            "it runs `caddy:latest` instead of `caddy:2.11`"
+        );
+    }
+
+    #[test]
+    fn recreates_an_outdated_caddy_container_after_pulling_its_image() {
+        let mut host = facts();
+        host.docker = Ok(vec![old_caddy()]);
+        let plan = plan_steps(&all_in_one(), &host).unwrap();
+        let docker: Vec<String> = plan
+            .steps
+            .iter()
+            .filter_map(|s| match &s.action {
+                Action::Run { program, args, .. } if program == Path::new("docker") => {
+                    Some(args[0].clone())
+                }
+                _ => None,
+            })
+            .collect();
+        // Pull first: a failed download leaves the old container running.
+        assert_eq!(docker, ["pull", "rm", "run"]);
+        let at = |prefix: &str| {
+            plan.steps
+                .iter()
+                .position(|s| s.title.starts_with(prefix))
+                .unwrap()
+        };
+        assert!(at("Download the Caddy image") < at("Remove the outdated Caddy container"));
+        assert!(at("Remove the outdated Caddy container") < at("Start Caddy again"));
+        assert_eq!(
+            plan.steps[at("Remove")].action.to_string(),
+            "run docker rm --force zefir-caddy"
+        );
+        let Action::Run { args, .. } = &plan.steps[at("Start Caddy again")].action else {
+            panic!("not a run");
+        };
+        assert_eq!(*args, caddy_run_args());
+        assert!(!plan.notes.iter().any(|n| n.contains("zefir-caddy")));
+    }
+
+    #[test]
+    fn keeps_an_outdated_caddy_container_it_does_not_own_or_that_is_stopped() {
+        let mut foreign = old_caddy();
+        foreign.labels.clear();
+        let mut stopped = old_caddy();
+        stopped.running = false;
+        for (caddy, state) in [(foreign, "not labeled as Zefir's"), (stopped, "stopped")] {
+            let mut host = facts();
+            host.docker = Ok(vec![caddy]);
+            let plan = plan_steps(&all_in_one(), &host).unwrap();
+            assert!(
+                !titles(&plan)
+                    .iter()
+                    .any(|t| t.contains("Caddy") && !t.contains("socket")),
+                "{:?}",
+                titles(&plan)
+            );
+            let note = plan
+                .notes
+                .iter()
+                .find(|n| n.contains("is outdated"))
+                .unwrap();
+            assert!(note.contains(state), "{note}");
+            assert!(note.contains("docker rm -f zefir-caddy"), "{note}");
+        }
     }
 
     #[test]

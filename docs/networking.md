@@ -199,7 +199,10 @@ services:
   **directory** keeps everyone else out: `/run/zefir/caddy` with mode `0750`,
   owned by `root:zefir` (and recreated so at boot by `tmpfiles.d`, see
   [security](security.md#caddy-admin-api)). `--resume` restarts Caddy from the
-  configuration it autosaved in `/config`, so routes survive a restart. The
+  configuration it autosaved in `/config`, so routes survive a restart.
+  `zefir install` recreates a `zefir-caddy` started by an older installer
+  without `--resume` (see
+  [installation](installation.md#what-it-changes)). The
   integration test `admin_api_over_a_unix_socket` exercises this setup.
 - A TCP admin listener inside a Caddy container on `zefir-edge` (`0.0.0.0:2019`)
   is reachable by every public service container on that network. Only the

@@ -191,9 +191,15 @@ configuration files, the master key and an enrolled identity.
    `zefir-caddy-config`, Admin API on `/run/zefir/caddy/caddy-admin.sock`
    with mode `0666` and no TCP listener, as in
    [networking](networking.md#admin-api-exposure)). An existing
-   `zefir-caddy` is kept (remove it and re-run the installer to get the
-   pinned image and `--resume`). When nginx holds 80/443, Caddy is not started:
-   the migration hands the ports over.
+   `zefir-caddy` is kept when it is current. One created by an older
+   installer (`caddy:2`, no `--resume`) is recreated: the pinned image is
+   pulled first (a failed download leaves the old container running), then
+   the container is removed and started again with the arguments above. Its
+   routes survive: Caddy autosaves every configuration change in the
+   `zefir-caddy-config` volume, and the new container resumes from it. An
+   outdated container that is stopped or not labeled `dev.zefir.infra=caddy`
+   is kept with a note (remove it and re-run the installer). When nginx holds
+   80/443, Caddy is not started: the migration hands the ports over.
 5. All-in-one: `zefir-control keygen --out /etc/zefir/master.key` (back it
    up) and, when absent, `/etc/zefir/zefir.toml` (`0640`, `root:zefir`):
 
