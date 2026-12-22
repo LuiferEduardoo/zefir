@@ -9,7 +9,8 @@
 //!   they are written; `Ack{up_to}` deletes them;
 //! - a heartbeat goes out every [`SessionConfig::heartbeat_interval`], and the
 //!   latest metrics of the [`StreamLink`] as they change;
-//! - `DesiredSnapshot`s are applied to the desired state;
+//! - `DesiredSnapshot`s are applied to the desired state; a complete one also
+//!   removes the services the node no longer runs;
 //! - commands run on the [`CommandExecutor`] (at most once per id) and queries
 //!   on [`NodeOps`]; each answers with a `Reply`;
 //! - `OpenLogs`/`CloseLogs` start and stop log streams.
@@ -394,7 +395,9 @@ impl Served<'_> {
             ControlMessage::Welcome(_) => debug!("ignoring a repeated `Welcome`"),
             ControlMessage::Ack { up_to } => self.ack(up_to).await,
             ControlMessage::DesiredSnapshot(snapshot) => {
-                if let Err(err) = self.session.ports.desired.apply(&snapshot).await {
+                // A complete snapshot also removes the services this node no
+                // longer runs (see `CommandExecutor::apply_snapshot`).
+                if let Err(err) = self.session.ports.executor.apply_snapshot(&snapshot).await {
                     warn!(error = %err, "could not apply the desired state");
                 }
             }

@@ -212,11 +212,16 @@ Control Plane is away. The Control Plane sends the complete set:
   node's tags change.
 
 A node that stops matching a placement (the placement or the node's tags
-changed) gets a `Remove` for the service: its containers and route go away.
-This is best effort: a node that is offline at that moment keeps the
-containers until it is told again (the service still leaves its cached desired
-state on its next session). A node that starts matching runs the service after
-its next deploy.
+changed) gets a `Remove` for the service: its containers and route go away. A
+node that is offline at that moment catches up on its next session: the
+complete set it receives after `Welcome` no longer lists the service, so the
+agent removes the service's containers and route itself and forgets it. The
+same happens to a service deleted while the node was away. The agent only
+removes services it had in its cached desired state, through their Zefir
+labels, so containers Zefir does not manage are never touched; a service with
+a deployment still running on the node is kept, and a removal that fails is
+retried with the next complete set. A node that starts matching runs the
+service after its next deploy.
 
 ### Rollouts
 

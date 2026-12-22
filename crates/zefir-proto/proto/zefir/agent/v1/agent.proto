@@ -163,8 +163,9 @@ message Empty {}
 // Desired state and service definitions
 // ---------------------------------------------------------------------------
 
-// The services assigned to a node. Authoritative for the agent's desired state
-// only: containers are removed only by an explicit `Remove` command.
+// The services assigned to a node. A complete snapshot is authoritative: the
+// agent removes the containers of every service of its desired state that the
+// snapshot does not list (never containers Zefir does not manage).
 message DesiredSnapshot {
   // Services, with their revisions.
   repeated DesiredService services = 1;

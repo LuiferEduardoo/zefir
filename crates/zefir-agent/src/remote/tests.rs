@@ -17,12 +17,15 @@ use zefir_domain::ports::{
     AppliedCommandRepository, Clock as _, DeploymentRepository, DesiredStateRepository,
     ManualClock, OutboxRepository, ReleaseRepository, SecretCipher,
 };
+use zefir_domain::ports::{
+    ContainerSpec, ContainerState, Labels, NetworkAttachment, RestartPolicy,
+};
 use zefir_domain::{
     AppliedCommand, CommandId, DeployTrigger, Deployment, DeploymentEvent, DeploymentId,
     DeploymentSnapshot, DeploymentStatus, DesiredSecret, DesiredSnapshot, DomainId, EnvKey,
-    Exposure, Hostname, ImageRef, OutboxBound, OutboxPayload, OutboxSeq, Project, ProjectId,
-    ProjectName, Release, ReleaseId, SecretRef, SecretScope, SecretValue, Service, ServiceDomain,
-    ServiceId, ServiceName, Timestamp,
+    EnvVars, Exposure, Hostname, ImageRef, OutboxBound, OutboxPayload, OutboxSeq, Project,
+    ProjectId, ProjectName, Release, ReleaseId, SecretRef, SecretScope, SecretValue, Service,
+    ServiceDomain, ServiceId, ServiceName, Timestamp,
 };
 
 use super::{
@@ -510,6 +513,111 @@ async fn commands_keep_their_definition_in_the_desired_state() {
     assert!(matches!(decode(reply), ReplyResult::Ok));
     assert_eq!(n.runtime.names(), Vec::<String>::new());
     assert_eq!(n.desired.get(definition.service.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_complete_snapshot_removes_the_services_it_no_longer_lists() {
+    let n = node().await;
+    let shop = project("shop");
+    let kept = plain(&shop, "kept");
+    let moved = plain(&shop, "moved");
+    let deploying = plain(&shop, "deploying");
+    for definition in [&kept, &moved] {
+        let (deploy, _) = deploy_command(definition, "acme/api:1");
+        assert_eq!(
+            deployed(n.executor.execute(deploy).await).status,
+            DeploymentStatus::Succeeded
+        );
+    }
+    // A deployment of `deploying` is queued on this node, not started yet.
+    let release = release(&deploying, "acme/api:1");
+    n.releases.insert(&release).await.unwrap();
+    n.deployments.insert(&queued(&release)).await.unwrap();
+    n.desired
+        .apply(&DesiredSnapshot {
+            services: vec![deploying.clone().into_desired(500)],
+            complete: false,
+        })
+        .await
+        .unwrap();
+    // A container Zefir does not manage (no service label).
+    n.runtime.insert(
+        ContainerSpec {
+            name: "postgres".to_owned(),
+            image: ImageRef::new("postgres:16").unwrap(),
+            cmd: None,
+            env: EnvVars::new(),
+            labels: Labels::new(),
+            networks: vec![NetworkAttachment {
+                network: "bridge".into(),
+                aliases: vec![],
+            }],
+            published_ports: vec![],
+            mounts: vec![],
+            restart_policy: RestartPolicy::UnlessStopped,
+            stop_grace: Duration::from_secs(10),
+            memory_limit_bytes: None,
+        },
+        ContainerState::Running,
+    );
+    let containers = |name: &str| {
+        n.runtime
+            .names()
+            .into_iter()
+            .filter(|c| c.contains(name))
+            .count()
+    };
+    assert_eq!(containers("moved"), 1);
+    n.take_ops();
+
+    // An upsert removes nothing.
+    let removed = n
+        .executor
+        .apply_snapshot(&DesiredSnapshot {
+            services: vec![kept.clone().into_desired(500)],
+            complete: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(removed, Vec::<ServiceId>::new());
+    assert_eq!(containers("moved"), 1);
+
+    // The complete snapshot lists `kept` only: `moved` is removed, the
+    // service being deployed and the unmanaged container stay.
+    let removed = n
+        .executor
+        .apply_snapshot(&DesiredSnapshot {
+            services: vec![kept.clone().into_desired(500)],
+            complete: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(removed, [moved.service.id]);
+    assert_eq!(containers("moved"), 0);
+    assert_eq!(containers("kept"), 1);
+    assert!(n.runtime.container("postgres").is_some());
+    assert_eq!(n.desired.get(moved.service.id).await.unwrap(), None);
+    assert!(n.desired.get(kept.service.id).await.unwrap().is_some());
+    assert!(n.desired.get(deploying.service.id).await.unwrap().is_some());
+    assert!(
+        n.take_ops().iter().all(|op| !op.contains("postgres")),
+        "the unmanaged container is never touched"
+    );
+
+    // An invalid snapshot changes nothing.
+    let err = n
+        .executor
+        .apply_snapshot(&DesiredSnapshot {
+            services: vec![
+                kept.clone().into_desired(500),
+                kept.clone().into_desired(500),
+            ],
+            complete: true,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AgentError::Invalid(_)), "{err}");
+    assert_eq!(containers("kept"), 1);
 }
 
 #[tokio::test]

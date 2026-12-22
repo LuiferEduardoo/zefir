@@ -136,8 +136,9 @@ pub struct DesiredSnapshot {
     pub services: Vec<DesiredService>,
     /// `true` when `services` is the complete set: any stored service not listed
     /// is dropped from the desired state. `false` for an upsert of the listed
-    /// services only. Containers are never removed because of a snapshot; only an
-    /// explicit `Remove` command does that.
+    /// services only. The repository only changes the desired state; the agent
+    /// also removes the containers of the services a complete snapshot drops
+    /// (`CommandExecutor::apply_snapshot` in `zefir-agent`).
     pub complete: bool,
 }
 

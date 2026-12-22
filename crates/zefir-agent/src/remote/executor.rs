@@ -1,19 +1,19 @@
 //! The idempotent executor of the Control Plane's commands.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use prost::Message as _;
 use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 use zefir_domain::ports::{
     AppliedCommandRepository, Clock, DeploymentRepository, DesiredStateRepository,
     ReleaseRepository, RepositoryError,
 };
 use zefir_domain::{
-    AppliedCommand, CommandId, Deployment, DeploymentStatus, DesiredSnapshot, Release,
+    AppliedCommand, CommandId, Deployment, DeploymentStatus, DesiredSnapshot, Release, ServiceId,
     ValidationError,
 };
 
@@ -301,6 +301,73 @@ impl CommandExecutor {
             return Ok(known);
         }
         self.ops.recover(known, definition).await
+    }
+
+    /// Applies a `DesiredSnapshot` of the Control Plane to the desired state.
+    ///
+    /// A complete snapshot is authoritative for the services this node runs:
+    /// every service of the stored desired state it does not list (moved to
+    /// other nodes or deleted while this node was offline) has its containers
+    /// and route removed, then leaves the desired state, exactly like a
+    /// `Remove` command. Only services of the desired state are touched, and
+    /// only through their Zefir labels, so containers Zefir does not manage
+    /// are never removed. A service with an active deployment on this node is
+    /// kept (a snapshot built before the deploy was queued must not stop it);
+    /// a service whose removal fails is kept too, and the next complete
+    /// snapshot tries again. An upsert (`complete: false`) removes nothing.
+    ///
+    /// Returns the services removed.
+    ///
+    /// # Errors
+    ///
+    /// The repositories' errors; the snapshot is then not applied.
+    pub async fn apply_snapshot(
+        &self,
+        snapshot: &DesiredSnapshot,
+    ) -> Result<Vec<ServiceId>, AgentError> {
+        snapshot.validate()?;
+        let stored = self.ports.desired.revisions().await?;
+        let dropped = snapshot.removals(stored.into_iter().map(|(id, _)| id));
+        let mut removed = Vec::with_capacity(dropped.len());
+        if !dropped.is_empty() {
+            let deploying: HashSet<ServiceId> = self
+                .ports
+                .deployments
+                .list_active()
+                .await?
+                .into_iter()
+                .map(|d| d.service_id)
+                .collect();
+            for id in dropped {
+                if deploying.contains(&id) {
+                    warn!(service = %id, "kept a service left out of the desired state: it is being deployed");
+                    continue;
+                }
+                let Some(definition) = self.workloads.definition(id).await? else {
+                    continue;
+                };
+                let name = definition.service.name.clone();
+                match self.ops.remove(definition).await {
+                    Ok(()) => {
+                        self.ports.desired.remove(id).await?;
+                        info!(service = %name, "removed a service this node no longer runs");
+                        removed.push(id);
+                    }
+                    Err(err) => {
+                        warn!(service = %name, error = %err, "could not remove a service this node no longer runs; retried at the next snapshot");
+                    }
+                }
+            }
+        }
+        // The removals are done; services kept above stay in the desired state.
+        self.ports
+            .desired
+            .apply(&DesiredSnapshot {
+                services: snapshot.services.clone(),
+                complete: false,
+            })
+            .await?;
+        Ok(removed)
     }
 
     /// Removes the service's containers and route, then drops it from the

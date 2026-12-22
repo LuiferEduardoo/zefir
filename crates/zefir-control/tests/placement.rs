@@ -9,10 +9,12 @@ mod support;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tonic::transport::Channel;
 use zefir_adapters::crypto::Argon2idHasher;
 use zefir_adapters::sqlite::{
     SqliteApiTokenRepository, SqliteAuditRepository, SqliteDomainRepository,
@@ -20,6 +22,7 @@ use zefir_adapters::sqlite::{
     SqliteSessionRepository, SqliteUserRepository, SqliteWebhookRepository,
 };
 use zefir_agent::monitor::WorkloadSource as _;
+use zefir_agent::remote::{Dial, SessionError};
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
 use zefir_control::agent::NodeAgent;
 use zefir_control::app::Rollout;
@@ -80,7 +83,7 @@ struct Harness {
     network: Arc<Network>,
     edge1: Node,
     edge2: Node,
-    _cp: Cp,
+    cp: Cp,
     _dir: TempDir,
 }
 
@@ -145,7 +148,7 @@ async fn harness(local: bool) -> Harness {
         network,
         edge1,
         edge2,
-        _cp: cp,
+        cp,
         _dir: dir,
     }
 }
@@ -708,5 +711,74 @@ async fn webhook_targets_narrow_the_placement_and_never_widen_it() {
         [("edge-1".to_owned(), DeploymentStatus::Queued)]
     );
     finished(&h, &rollout).await;
+    h.app.shutdown().await;
+}
+
+/// A dial over the test network that can be unplugged: the node cannot
+/// reconnect while it is.
+struct Plug {
+    network: Arc<Network>,
+    node: NodeId,
+    up: AtomicBool,
+}
+
+#[async_trait]
+impl Dial for Plug {
+    async fn dial(&self) -> Result<Channel, SessionError> {
+        if !self.up.load(Ordering::SeqCst) {
+            return Err(SessionError::Dial("unplugged".to_owned()));
+        }
+        self.network
+            .channel(self.node)
+            .await
+            .map_err(|err| SessionError::Dial(err.to_string()))
+    }
+}
+
+#[tokio::test]
+async fn a_node_offline_when_it_lost_a_service_removes_it_on_reconnect() {
+    let h = harness(false).await;
+    let _edge1 = h.connect(&h.edge1).await;
+    let plug = Arc::new(Plug {
+        network: Arc::clone(&h.network),
+        node: h.edge2.id,
+        up: AtomicBool::new(true),
+    });
+    let edge2 = RemoteNode::start_with_dial(h.edge2.id, plug.clone()).await;
+    eventually("edge-2 to connect", || async {
+        h.cp.fleet.is_connected(h.edge2.id)
+    })
+    .await;
+    let api = h.service("api", json!("node:edge-2")).await;
+    let rollout = h
+        .app
+        .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap();
+    assert_eq!(
+        finished(&h, &rollout).await.status(),
+        RolloutStatus::Succeeded
+    );
+    assert_eq!(edge2.fakes.running().len(), 1);
+
+    // edge-2 drops off the network; the service moves to edge-1 meanwhile
+    // (the `Remove` sent to edge-2 cannot reach it).
+    plug.up.store(false, Ordering::SeqCst);
+    assert!(h.cp.fleet.disconnect(h.edge2.id));
+    eventually("edge-2 to be offline", || async {
+        !h.cp.fleet.is_connected(h.edge2.id)
+    })
+    .await;
+    h.place("api", json!("node:edge-1")).await;
+    assert_eq!(edge2.fakes.running().len(), 1, "edge-2 still runs it");
+    assert!(caches(&edge2, api).await);
+
+    // Back online: the complete snapshot after `Welcome` no longer lists the
+    // service, so edge-2 removes its containers and forgets it.
+    plug.up.store(true, Ordering::SeqCst);
+    eventually("edge-2 to remove the service it lost", || async {
+        !caches(&edge2, api).await && edge2.fakes.running().is_empty()
+    })
+    .await;
     h.app.shutdown().await;
 }
