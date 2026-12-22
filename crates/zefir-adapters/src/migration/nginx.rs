@@ -306,7 +306,6 @@ mod tests {
 
     impl Fakes {
         fn new(has_unit: bool) -> Self {
-            use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
             let log = dir.path().join("log");
             for (name, extra) in [
@@ -323,16 +322,13 @@ mod tests {
                     "[ \"$1\" = -t ] && [ -e \"$0.broken\" ] && { echo 'emerg: bad' >&2; exit 1; }\n",
                 ),
             ] {
-                let path = dir.path().join(name);
-                std::fs::write(
-                    &path,
-                    format!(
+                crate::test_script::write_executable(
+                    &dir.path().join(name),
+                    &format!(
                         "#!/bin/sh\necho \"{name} $*\" >> {}\n{extra}exit 0\n",
                         log.display()
                     ),
-                )
-                .unwrap();
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                );
             }
             Self { dir }
         }

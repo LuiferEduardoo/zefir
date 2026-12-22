@@ -558,12 +558,10 @@ fn the_architecture_is_detected_from_uname() {
         ("riscv64", None),
     ] {
         let uname = bin.join("uname");
-        fs::write(
+        write_executable(
             &uname,
-            format!("#!/bin/sh\nif [ \"$1\" = -m ]; then echo {machine}; else echo Linux; fi\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&uname, fs::Permissions::from_mode(0o755)).unwrap();
+            &format!("#!/bin/sh\nif [ \"$1\" = -m ]; then echo {machine}; else echo Linux; fi\n"),
+        );
         let output = f
             .command(&["--dry-run"])
             .env_remove("ZEFIR_TARGET")
@@ -936,4 +934,19 @@ fn a_missing_docker_is_installed_unless_refused() {
         ],
     );
     assert!(stderr(&output).contains("Docker is not installed: install it"));
+}
+
+/// Writes `contents` to `path` as an executable (mode 0755) that can be run
+/// right away. A `cp` child process writes it, so this process never holds it
+/// open for writing: a `fork` in another test thread would inherit that
+/// descriptor until its `exec`, and running the script then fails with
+/// `ETXTBSY` ("Text file busy").
+fn write_executable(path: &Path, contents: &str) {
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(".staging");
+    fs::write(&staging, contents).unwrap();
+    let status = Command::new("cp").arg(&staging).arg(path).status().unwrap();
+    assert!(status.success(), "cp {} failed", path.display());
+    fs::remove_file(&staging).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }

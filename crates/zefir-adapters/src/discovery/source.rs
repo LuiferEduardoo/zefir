@@ -245,10 +245,8 @@ mod tests {
     async fn host_nginx_runs_the_binary_and_reports_failures() {
         let dir = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
-            use std::os::unix::fs::PermissionsExt;
             let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_script::write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
             path
         };
         let ok = script(

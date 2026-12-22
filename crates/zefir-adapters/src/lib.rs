@@ -32,6 +32,8 @@ pub mod pki;
 pub mod probe;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
+#[cfg(all(test, any(feature = "discovery", feature = "migration")))]
+mod test_script;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 #[cfg(feature = "tls")]
