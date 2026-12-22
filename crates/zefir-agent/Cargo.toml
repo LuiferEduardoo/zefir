@@ -20,6 +20,7 @@ test-support = []
 zefir-domain.workspace = true
 zefir-adapters.workspace = true
 zefir-proto.workspace = true
+prost.workspace = true
 serde.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
@@ -37,7 +38,6 @@ zefir-adapters = { workspace = true, features = ["test-support"] }
 zefir-agent = { path = ".", features = ["test-support"] }
 mockall.workspace = true
 proptest.workspace = true
-prost.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 sqlx.workspace = true

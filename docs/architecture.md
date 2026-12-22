@@ -23,7 +23,7 @@ flowchart TD
 |---|---|---|
 | `zefir-domain` | Domain | Entities (`Project`, `Service`, `ServiceDomain`, `Release`, `Deployment`, `Secret`, `Node`), validated value objects (`ServiceName`, `Hostname`, `ImageRef`, …), policies (deploy state machine, monitoring, alerting, `shedding::HysteresisController`), resource naming, and the **ports**. Pure: no I/O, no async runtime. |
 | `zefir-adapters` | Adapters | Implementations of the ports, each behind a cargo feature: `docker` (bollard), `caddy` (Caddy Admin API via reqwest), `sqlite` (sqlx + migrations), `crypto` (XChaCha20-Poly1305 secret cipher), `probe` (TCP/HTTP readiness probes). Later: procfs, notifiers. |
-| `zefir-agent` | Application | Per-node use cases: `Deployer` (blue-green deployments, rollback, crash recovery, image pruning; see [`deployments.md`](deployments.md)), `ServiceManager` (start/stop/restart/remove, route sync), `monitor::Monitor` (metrics, health, crash loops, heartbeats; see [`monitoring.md`](monitoring.md)) and `Shedder` (Priority Shedding; see [`shedding.md`](shedding.md)). `node` holds a node's configuration (`NodeConfig`), its wiring to the real adapters (`NodeRuntime`) and the shed-aware operations every transport delegates to (`NodeOps`). The `test-support` feature exports in-memory port doubles (`testing`). Library + binary. |
+| `zefir-agent` | Application | Per-node use cases: `Deployer` (blue-green deployments, rollback, crash recovery, image pruning; see [`deployments.md`](deployments.md)), `ServiceManager` (start/stop/restart/remove, route sync), `monitor::Monitor` (metrics, health, crash loops, heartbeats; see [`monitoring.md`](monitoring.md)) and `Shedder` (Priority Shedding; see [`shedding.md`](shedding.md)). `node` holds a node's configuration (`NodeConfig`), its wiring to the real adapters (`NodeRuntime`) and the shed-aware operations every transport delegates to (`NodeOps`). `remote` holds a remote node's autonomy: `LocalWorkloads` (services from the cached desired state), the idempotent `CommandExecutor`, the `OutboxDeploymentRepository` decorator and startup recovery of interrupted deployments. The `test-support` feature exports in-memory port doubles (`testing`). Library + binary. |
 | `zefir-control` | Application | Control Plane: HTTP API (axum), signed deploy webhooks, API tokens, deploy queue, crash recovery at startup, alert routing, and the embedded [dashboard](dashboard.md) (built from `web/`, served as the router fallback). Talks to agents through the `NodeAgent` seam (`InProcessAgent` in all-in-one mode, a thin wrapper over `zefir_agent::node::NodeOps`). Library + binary. |
 | `zefir-proto` | Protocol | gRPC `AgentService` for remote agents. Placeholder until M6. |
 | `zefir-cli` | Application | The `zefir` command-line client: a token client of the HTTP API (see [CLI](cli.md)). |
@@ -99,8 +99,8 @@ heartbeat and cleanup loops (pure policies live in `zefir_domain::monitor` and
 `zefir_domain::alert`). It depends on two traits that keep it transport-neutral:
 
 - `WorkloadSource`: the services assigned to the node (in all-in-one mode
-  `zefir_control::app::RepositoryWorkloads` reads `cp.db`; remote agents will read
-  their `desired_services`);
+  `zefir_control::app::RepositoryWorkloads` reads `cp.db`; remote agents read
+  their `desired_services` through `zefir_agent::remote::LocalWorkloads`);
 - `ControlLink`: heartbeats, events and metric snapshots sent upward
   (`zefir_control::monitoring::MonitoringHub` in-process; a gRPC stream in M6).
 
@@ -132,6 +132,13 @@ have the same columns as in `cp.db` but no foreign keys, so
 database. The outbox keeps at most 10 000 entries; when it is full the oldest
 monitor events are dropped first, deployment snapshots only when nothing else is
 left.
+
+A remote agent writes its deployments through `OutboxDeploymentRepository`, which
+appends a full deployment snapshot (deployment, events, release) to the outbox on
+every insert, update and event, so the Control Plane catches up after an outage.
+Every command it applies is recorded in `applied_commands` with its encoded reply
+(failures included): a replayed command id gets that reply without running again.
+Records are pruned after 7 days.
 
 Connections use WAL journaling, `foreign_keys = ON`, `synchronous = NORMAL` and a busy
 timeout. Timestamps are stored as integer Unix milliseconds and identifiers as UUID

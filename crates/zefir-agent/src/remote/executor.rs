@@ -1,0 +1,332 @@
+//! The idempotent executor of the Control Plane's commands.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use prost::Message as _;
+use tokio::sync::OnceCell;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, warn};
+use zefir_domain::ports::{
+    AppliedCommandRepository, Clock, DeploymentRepository, DesiredStateRepository,
+    ReleaseRepository, RepositoryError,
+};
+use zefir_domain::{
+    AppliedCommand, CommandId, Deployment, DeploymentStatus, DesiredSnapshot, Release,
+    ValidationError,
+};
+
+use super::LocalWorkloads;
+use crate::node::NodeOps;
+use crate::wire::{
+    Command, CommandKind, IntoProto as _, PlainDefinition, Reply, ReplyResult, RequestId, proto,
+};
+use crate::{AgentError, DeployRequest, ServiceDefinition};
+
+/// The ports a [`CommandExecutor`] needs besides the node's [`NodeOps`].
+#[derive(Clone)]
+pub struct ExecutorPorts {
+    /// The node's desired state: command definitions are upserted into it, which
+    /// re-seals their secrets with the node key.
+    pub desired: Arc<dyn DesiredStateRepository>,
+    /// The record of applied commands.
+    pub applied: Arc<dyn AppliedCommandRepository>,
+    /// The node's deployments: the same (outbox-decorated) repository as the
+    /// deployer's.
+    pub deployments: Arc<dyn DeploymentRepository>,
+    /// The node's releases: the same repository as the deployer's.
+    pub releases: Arc<dyn ReleaseRepository>,
+    /// Timestamps of applied commands and the pruning cutoff.
+    pub clock: Arc<dyn Clock>,
+}
+
+/// A command being applied: callers with the same id share its reply.
+type InFlight = Arc<OnceCell<proto::Reply>>;
+
+/// Applies the Control Plane's [`Command`]s on this node, each [`CommandId`] at
+/// most once.
+///
+/// The reply of every command (including a failure) is encoded as a protocol
+/// `Reply` and recorded under its id before it is returned. A replayed id, after
+/// a reconnect or concurrently with the first delivery, gets the recorded reply
+/// and nothing runs again. Records older than
+/// [`AppliedCommand::RETENTION`] are dropped by [`Self::prune`]. A reply that
+/// cannot be recorded is still returned (and logged); a later replay of that id
+/// runs the command again, which every command tolerates (a finished deployment
+/// is answered from its record).
+///
+/// Definitions carried by commands have plaintext secrets: they are upserted
+/// into the desired state (sealing the secrets with the node key) and read back
+/// sealed, so the node keeps running the latest definition while the Control
+/// Plane is away. `Remove` drops the service from the desired state once its
+/// containers are gone.
+pub struct CommandExecutor {
+    ops: NodeOps,
+    workloads: LocalWorkloads,
+    ports: ExecutorPorts,
+    in_flight: Mutex<HashMap<CommandId, InFlight>>,
+}
+
+impl std::fmt::Debug for CommandExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandExecutor")
+            .field("ops", &self.ops)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CommandExecutor {
+    /// Applies commands with `ops`.
+    #[must_use]
+    pub fn new(ops: NodeOps, ports: ExecutorPorts) -> Self {
+        Self {
+            ops,
+            workloads: LocalWorkloads::new(Arc::clone(&ports.desired)),
+            ports,
+            in_flight: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Applies `command` unless its id was already applied, and returns its
+    /// reply (the recorded one for a replay). Never fails: errors are replies.
+    pub async fn execute(&self, command: Command) -> proto::Reply {
+        let id = command.id;
+        let cell = Arc::clone(
+            self.in_flight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(id)
+                .or_default(),
+        );
+        let reply = cell.get_or_init(|| self.apply_once(command)).await.clone();
+        let mut in_flight = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if in_flight.get(&id).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
+            in_flight.remove(&id);
+        }
+        reply
+    }
+
+    /// Forgets the commands applied before [`AppliedCommand::prune_cutoff`];
+    /// returns how many were removed.
+    ///
+    /// # Errors
+    ///
+    /// The repository's error.
+    pub async fn prune(&self) -> Result<u64, AgentError> {
+        let cutoff = AppliedCommand::prune_cutoff(self.ports.clock.now());
+        Ok(self.ports.applied.prune(cutoff).await?)
+    }
+
+    /// Runs [`Self::prune`] now and then every `every` until `shutdown`. Failures
+    /// are logged and retried at the next tick.
+    pub async fn prune_periodically(&self, every: Duration, shutdown: CancellationToken) {
+        let mut ticks = tokio::time::interval(every);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                _ = ticks.tick() => {}
+            }
+            match self.prune().await {
+                Ok(0) => {}
+                Ok(removed) => debug!(removed, "pruned applied commands"),
+                Err(err) => warn!(error = %err, "could not prune applied commands"),
+            }
+        }
+    }
+
+    /// Returns the recorded reply of `command`, or applies it and records the
+    /// reply. Runs at most once at a time per id (see [`Self::execute`]).
+    async fn apply_once(&self, command: Command) -> proto::Reply {
+        let request_id = RequestId::from(command.id);
+        match self.ports.applied.get(command.id).await {
+            Ok(Some(applied)) => {
+                debug!(command = %command.id, kind = %applied.kind, "replayed command");
+                return proto::Reply::decode(applied.outcome.as_slice()).unwrap_or_else(|err| {
+                    error_reply(
+                        request_id,
+                        AgentError::Repository(RepositoryError::Corrupt(format!(
+                            "applied command {}: {err}",
+                            command.id
+                        ))),
+                    )
+                });
+            }
+            Ok(None) => {}
+            // Never run a command whose record cannot be read: it may have run.
+            Err(err) => return error_reply(request_id, err.into()),
+        }
+
+        let kind = command.kind.name();
+        let result = self
+            .apply(command.kind)
+            .await
+            .unwrap_or_else(ReplyResult::Error);
+        let reply = Reply { request_id, result }.into_proto();
+        let record = AppliedCommand {
+            id: command.id,
+            kind: kind.to_owned(),
+            outcome: reply.encode_to_vec(),
+            applied_at: self.ports.clock.now(),
+        };
+        match self.ports.applied.record(&record).await {
+            Ok(true) => {}
+            Ok(false) => warn!(command = %command.id, "command was already recorded"),
+            Err(err) => warn!(command = %command.id, error = %err, "could not record command"),
+        }
+        reply
+    }
+
+    async fn apply(&self, kind: CommandKind) -> Result<ReplyResult, AgentError> {
+        let ops = &self.ops;
+        Ok(match kind {
+            CommandKind::Deploy {
+                deployment,
+                release,
+                definition,
+            } => ReplyResult::Deployment(self.deploy(deployment, release, definition).await?),
+            CommandKind::Recover {
+                deployment,
+                definition,
+            } => ReplyResult::Deployment(self.recover(deployment, definition).await?),
+            CommandKind::Start(definition) => {
+                ops.start(self.definition(definition).await?).await?;
+                ReplyResult::Ok
+            }
+            CommandKind::Stop(definition) => {
+                ops.stop(self.definition(definition).await?).await?;
+                ReplyResult::Ok
+            }
+            CommandKind::Restart(definition) => {
+                ops.restart(self.definition(definition).await?).await?;
+                ReplyResult::Ok
+            }
+            CommandKind::SyncRoute(definition) => {
+                ops.sync_route(self.definition(definition).await?).await?;
+                ReplyResult::Ok
+            }
+            CommandKind::Remove(definition) => {
+                self.remove(definition).await?;
+                ReplyResult::Ok
+            }
+            CommandKind::SetShedPolicy(policy) => {
+                ReplyResult::ShedStatus(ops.set_shed_policy(policy).await?)
+            }
+            CommandKind::ResetShedPolicy => ReplyResult::ShedStatus(ops.reset_shed_policy().await?),
+            CommandKind::ReleaseAllShed => ReplyResult::ShedStatus(ops.release_all_shed().await?),
+            CommandKind::PauseShedding(paused) => {
+                ReplyResult::ShedStatus(ops.pause_shedding(paused).await?)
+            }
+        })
+    }
+
+    /// Upserts a command's definition into the desired state and reads it back
+    /// with its secrets sealed by the node key.
+    async fn definition(&self, plain: PlainDefinition) -> Result<ServiceDefinition, AgentError> {
+        // The revision of a definition is its service's `updated_at`.
+        let revision = plain.service.updated_at.as_millis();
+        let desired = plain.into_desired(revision);
+        desired.validate()?;
+        let id = desired.id();
+        self.ports
+            .desired
+            .apply(&DesiredSnapshot {
+                services: vec![desired],
+                complete: false,
+            })
+            .await?;
+        self.workloads.definition(id).await?.ok_or_else(|| {
+            AgentError::Repository(RepositoryError::NotFound {
+                entity: "desired service",
+                id: id.to_string(),
+            })
+        })
+    }
+
+    /// Records the deployment and its release on this node, then runs it. A
+    /// deployment this node already finished is answered as it is.
+    async fn deploy(
+        &self,
+        deployment: Deployment,
+        release: Release,
+        definition: PlainDefinition,
+    ) -> Result<Deployment, AgentError> {
+        let definition = self.definition(definition).await?;
+        if let Some(known) = self.ports.deployments.get(deployment.id).await? {
+            if known.status.is_terminal() {
+                return Ok(known);
+            }
+            return Err(already_running(&known));
+        }
+        if deployment.status != DeploymentStatus::Queued {
+            return Err(AgentError::Invalid(ValidationError::new(
+                "deploy request",
+                deployment.id.to_string(),
+                "the deployment must be queued",
+            )));
+        }
+        if self.ports.releases.get(release.id).await?.is_none() {
+            self.ports.releases.insert(&release).await?;
+        }
+        self.ports.deployments.insert(&deployment).await?;
+        self.ops
+            .deploy(DeployRequest {
+                deployment,
+                release,
+                definition,
+            })
+            .await
+    }
+
+    /// Recovers a deployment of this node from its local record (the node's
+    /// copy is authoritative). A finished deployment is answered as it is.
+    async fn recover(
+        &self,
+        deployment: Deployment,
+        definition: PlainDefinition,
+    ) -> Result<Deployment, AgentError> {
+        let definition = self.definition(definition).await?;
+        let Some(known) = self.ports.deployments.get(deployment.id).await? else {
+            return Err(AgentError::Invalid(ValidationError::new(
+                "deployment",
+                deployment.id.to_string(),
+                "is not known on this node",
+            )));
+        };
+        if known.status.is_terminal() {
+            return Ok(known);
+        }
+        self.ops.recover(known, definition).await
+    }
+
+    /// Removes the service's containers and route, then drops it from the
+    /// desired state. Secrets are not needed to remove containers.
+    async fn remove(&self, plain: PlainDefinition) -> Result<(), AgentError> {
+        let id = plain.service.id;
+        let mut definition = ServiceDefinition::new(plain.project, plain.service);
+        definition.domains = plain.domains;
+        self.ops.remove(definition).await?;
+        self.ports.desired.remove(id).await?;
+        Ok(())
+    }
+}
+
+fn already_running(deployment: &Deployment) -> AgentError {
+    AgentError::Invalid(ValidationError::new(
+        "deployment",
+        deployment.id.to_string(),
+        format!("is already {} on this node", deployment.status),
+    ))
+}
+
+fn error_reply(request_id: RequestId, error: AgentError) -> proto::Reply {
+    Reply {
+        request_id,
+        result: ReplyResult::Error(error),
+    }
+    .into_proto()
+}

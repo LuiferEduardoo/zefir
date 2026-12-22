@@ -1,0 +1,30 @@
+//! A remote node's autonomy: the pieces that let an agent on its own server run
+//! from its local database (`agent.db`) and serve the Control Plane over the
+//! `zefir.agent.v1` stream (see [`crate::wire`]).
+//!
+//! - [`LocalWorkloads`]: the [`WorkloadSource`](crate::monitor::WorkloadSource)
+//!   of a remote node, built from the cached desired state, so the monitor, the
+//!   shedder and the deployer run unchanged while the Control Plane is away.
+//! - [`CommandExecutor`]: applies each [`Command`](crate::wire::Command) at most
+//!   once. The encoded reply is recorded under its command id, so a replayed id
+//!   gets the stored reply without running again; records are pruned after
+//!   [`AppliedCommand::RETENTION`](zefir_domain::AppliedCommand::RETENTION).
+//! - [`OutboxDeploymentRepository`]: a decorator of the node's deployment
+//!   repository that writes a full [`DeploymentSnapshot`](zefir_domain::DeploymentSnapshot)
+//!   into the outbox on every change, so the Control Plane learns about remote
+//!   deployments even when it was down while they ran.
+//! - [`recover_interrupted`]: at startup the agent recovers its own interrupted
+//!   deployments (the Control Plane only recovers the local node's).
+
+mod executor;
+mod outbox;
+mod recovery;
+mod workloads;
+
+#[cfg(test)]
+mod tests;
+
+pub use executor::{CommandExecutor, ExecutorPorts};
+pub use outbox::OutboxDeploymentRepository;
+pub use recovery::recover_interrupted;
+pub use workloads::LocalWorkloads;

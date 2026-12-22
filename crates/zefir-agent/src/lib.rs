@@ -19,6 +19,10 @@
 //! - [`node`]: a node's configuration ([`node::NodeConfig`]), its wiring to the
 //!   real adapters ([`node::NodeRuntime`]) and the shed-aware operations it serves
 //!   ([`node::NodeOps`]).
+//! - [`remote`]: a remote node's autonomy: [`remote::LocalWorkloads`] from the
+//!   cached desired state, the idempotent [`remote::CommandExecutor`], the
+//!   [`remote::OutboxDeploymentRepository`] and startup recovery of interrupted
+//!   deployments.
 //! - [`wire`]: the mapping between the `zefir.agent.v1` protocol and these types,
 //!   shared with the Control Plane.
 //!
@@ -30,6 +34,7 @@ pub mod deploy;
 mod error;
 pub mod monitor;
 pub mod node;
+pub mod remote;
 pub mod services;
 pub mod shedding;
 mod spec;
