@@ -30,6 +30,7 @@ use zefir_adapters::test_support::{CADDY, TestScope, https_client};
 use zefir_control::app::{ControlOptions, ControlPlane, Repositories};
 use zefir_control::edge::{DashboardRoute, HSTS, dashboard_route};
 use zefir_control::http::auth::Client;
+use zefir_control::http::dashboard::Dashboard;
 use zefir_control::server::{bind_proxy_socket, serve_proxy};
 use zefir_domain::ports::{
     BindMount, ContainerRuntime as _, ContainerSpec, NetworkAttachment, NetworkSpec, PortProtocol,
@@ -214,9 +215,16 @@ async fn caddy_publishes_the_dashboard_and_the_route_survives_a_restart() {
             );
             assert_eq!(response.text().await.unwrap(), "ok");
 
-            // The dashboard.
+            // The dashboard: the built one, or the 503 placeholder page when
+            // `web/build` was missing at compile time (as in the CI
+            // integration job, which builds no dashboard).
             let page = client.get(format!("{base}/")).send().await.unwrap();
-            assert_eq!(page.status().as_u16(), 200);
+            let expected = if Dashboard::embedded().is_built() {
+                200
+            } else {
+                503
+            };
+            assert_eq!(page.status().as_u16(), expected);
             assert!(
                 page.headers()["content-type"]
                     .to_str()
