@@ -54,3 +54,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cd web && npm ci && npm run build        # dashboard (embedded into zefir-control)
 ```
+
+## Build resources
+
+The development machine runs WSL2 with limited host disk space. A cold build of the workspace writes many gigabytes and has crashed the whole WSL VM before. Therefore:
+
+- Never build in a fresh `target/` directory. When verifying in a separate git worktree (or any other checkout), reuse the main build cache: `CARGO_TARGET_DIR=/home/luifereduardoo/personalProjects/zefir/target cargo ...`.
+- Limit parallelism for full workspace builds and tests: `CARGO_BUILD_JOBS=4`.
+- Remove temporary worktrees when done (`git worktree remove <path>`).
