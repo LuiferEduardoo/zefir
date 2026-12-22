@@ -1,0 +1,7 @@
+# Written by `zefir install`; see docs/configuration.md.
+listen = "127.0.0.1:8443"
+data_dir = "/var/lib/zefir"
+master_key_file = "/etc/zefir/master.key"
+
+[caddy]
+admin_socket = "/run/zefir/caddy/caddy-admin.sock"

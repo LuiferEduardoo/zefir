@@ -3,11 +3,13 @@
 //! with `--dry-run`) it changes nothing.
 
 use std::io::Write;
+use std::sync::Arc;
 
 use super::exec::{HostActions, ProgressEvent};
-use super::facts::{HostProbe, blocked, evaluate};
+use super::facts::{Check, HostProbe, blocked, evaluate};
 use super::migrate::{badge, describe, select, summary_notes};
 use super::options::{InstallOptions, RawOptions};
+use super::ready::ReadyProbe;
 use super::steps::plan_steps;
 use super::{Confirmed, Discovery, Executors, Update, discover, execute};
 use crate::error::CliError;
@@ -54,7 +56,21 @@ fn print_discovery(
     Ok(())
 }
 
-/// Runs the non-interactive installer.
+/// The DNS preflight of `options` ([`super::dns::checked_domain`]).
+pub async fn dns_checks(
+    options: &InstallOptions,
+    probe: &dyn HostProbe,
+    discovery: &Discovery,
+) -> Vec<Check> {
+    let Some(domain) = super::dns::checked_domain(options) else {
+        return Vec::new();
+    };
+    let resolved = probe.resolve(domain).await;
+    super::dns::preflight(options, domain, &resolved, &discovery.facts.addresses)
+}
+
+/// Runs the non-interactive installer; all-in-one, it then waits for the
+/// Control Plane through `ready` and prints the final message.
 ///
 /// # Errors
 ///
@@ -65,6 +81,7 @@ pub async fn run(
     yes: bool,
     probe: &dyn HostProbe,
     executors: &Executors,
+    ready: Arc<dyn ReadyProbe>,
     actions: Box<dyn HostActions>,
     out: &mut dyn Write,
 ) -> Result<(), CliError> {
@@ -75,7 +92,8 @@ pub async fn run(
     }
     let options = InstallOptions::from_raw(&raw).map_err(|e| CliError::usage(e.to_string()))?;
     let discovery = discover(probe, &options.data_dir).await;
-    let checks = evaluate(&discovery.facts, options.mode, options.dry_run);
+    let mut checks = evaluate(&discovery.facts, options.mode, options.dry_run);
+    checks.extend(dns_checks(&options, probe, &discovery).await);
     print_discovery(out, &discovery, &checks)?;
     if blocked(&checks) {
         return Err(CliError::Failed(
@@ -143,6 +161,7 @@ pub async fn run(
         },
         actions,
         executor,
+        ready,
         sender,
     ));
     let mut outcome = Err("the installation stopped".to_owned());
@@ -157,6 +176,7 @@ pub async fn run(
             }
             Update::Step(ProgressEvent::Done(_) | ProgressEvent::Finished) => {}
             Update::Migration(line) => writeln!(out, "  migration: {line}")?,
+            Update::Waiting(line) => writeln!(out, "  {line}")?,
             Update::Finished(result) => outcome = result,
         }
     }

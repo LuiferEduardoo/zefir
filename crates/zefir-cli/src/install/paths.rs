@@ -27,6 +27,14 @@ pub const CADDY_SOCKET_DIR: &str = "/run/zefir/caddy";
 /// The directory of the Control Plane's proxy socket (`[proxy] socket`),
 /// inside [`CADDY_SOCKET_DIR`] so Caddy reaches it through the same mount.
 pub const CONTROL_SOCKET_DIR: &str = "/run/zefir/caddy/control";
+/// The Control Plane's proxy-only socket (`[proxy] socket`): Caddy dials it
+/// as `unix//run/zefir/control/http.sock` through its `/run/zefir` mount.
+pub const CONTROL_SOCKET: &str = "/run/zefir/caddy/control/http.sock";
+/// The Control Plane's loopback listener (`listen`).
+pub const CONTROL_LISTEN: &str = "127.0.0.1:8443";
+/// The file under the data directory holding the first-run setup token
+/// while no user exists (written by `zefir-control`).
+pub const SETUP_TOKEN_FILE: &str = "setup-token";
 /// The `tmpfiles.d` entry that recreates the runtime directories at boot,
 /// before Docker restarts the Caddy container.
 pub const TMPFILES: &str = "/etc/tmpfiles.d/zefir.conf";

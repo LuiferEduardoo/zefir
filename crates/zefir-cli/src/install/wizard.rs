@@ -3,11 +3,13 @@
 //! [`Effect`] the terminal loop must start. Nothing here touches the host.
 
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 
+use zefir_domain::Hostname;
 use zefir_domain::migration::{MigrationSelection, NginxHost};
 
 use super::exec::ProgressEvent;
-use super::facts::{Check, blocked, evaluate};
+use super::facts::{Check, Level, blocked, evaluate};
 use super::migrate::{choose, is_named};
 use super::options::{Field, InstallOptions, MigrateChoice, Mode, RawOptions};
 use super::steps::{InstallPlan, plan_steps};
@@ -79,8 +81,9 @@ pub enum Effect {
     None,
     /// Run the read-only discovery, then send [`Msg::Discovered`].
     Discover,
-    /// Run the executor's preflight, then send [`Msg::Preflight`].
-    Preflight(MigrationSelection),
+    /// Run the executor's preflight, then send [`Msg::Preflight`]; resolve
+    /// the domain when one is given, then send [`Msg::Resolved`].
+    Preflight(MigrationSelection, Option<Hostname>),
     /// Apply the installation, sending [`Msg::Update`]s.
     Execute(Box<Confirmed>),
     /// Leave the interface.
@@ -96,6 +99,8 @@ pub enum Msg {
     Discovered(Box<Discovery>),
     /// The executor's preflight answered.
     Preflight(Result<(), String>),
+    /// The domain resolved (the DNS preflight).
+    Resolved(Result<Vec<IpAddr>, String>),
     /// The installation progressed.
     Update(Update),
 }
@@ -172,6 +177,9 @@ pub struct SummaryState {
     pub selection: MigrationSelection,
     /// The executor's preflight answer, once known.
     pub preflight: Option<Result<(), String>>,
+    /// The DNS preflight's checks, once known (empty when the domain is not
+    /// checked).
+    pub dns: Option<Vec<Check>>,
 }
 
 /// The whole interface state.
@@ -307,6 +315,24 @@ impl Wizard {
             Msg::Preflight(result) => {
                 if let Some(summary) = &mut self.summary {
                     summary.preflight = Some(result);
+                }
+                Effect::None
+            }
+            Msg::Resolved(resolved) => {
+                let local = self
+                    .discovery
+                    .as_ref()
+                    .map(|d| d.facts.addresses.clone())
+                    .unwrap_or_default();
+                if let Some(summary) = &mut self.summary
+                    && let Some(domain) = super::dns::checked_domain(&summary.options)
+                {
+                    summary.dns = Some(super::dns::preflight(
+                        &summary.options,
+                        domain,
+                        &resolved,
+                        &local,
+                    ));
                 }
                 Effect::None
             }
@@ -581,14 +607,20 @@ impl Wizard {
                 return Effect::None;
             }
         };
+        let domain = super::dns::checked_domain(&options).cloned();
         self.summary = Some(SummaryState {
             options,
             plan,
             selection: selection.clone(),
             preflight: None,
+            dns: if domain.is_some() {
+                None
+            } else {
+                Some(Vec::new())
+            },
         });
         self.screen = Screen::Summary;
-        Effect::Preflight(selection)
+        Effect::Preflight(selection, domain)
     }
 
     fn summary_key(&mut self, key: Key) -> Effect {
@@ -597,6 +629,19 @@ impl Wizard {
                 let Some(summary) = &self.summary else {
                     return Effect::None;
                 };
+                let dns_failed = summary
+                    .dns
+                    .iter()
+                    .flatten()
+                    .find(|c| c.level == Level::Fail);
+                if summary.dns.is_none() {
+                    self.status = Some("checking the domain…".into());
+                    return Effect::None;
+                }
+                if let Some(check) = dns_failed {
+                    self.status = Some(format!("{}: go back (Esc) to change it", check.detail));
+                    return Effect::None;
+                }
                 match &summary.preflight {
                     None => {
                         self.status = Some("checking the migration…".into());
@@ -683,7 +728,9 @@ impl Wizard {
                 set(&mut self.progress.steps, i, StepState::Failed);
                 self.progress.log.push(format!("error: {error}"));
             }
-            Update::Step(ProgressEvent::Log(line)) | Update::Migration(line) => {
+            Update::Step(ProgressEvent::Log(line))
+            | Update::Migration(line)
+            | Update::Waiting(line) => {
                 self.progress.log.push(line);
             }
             Update::Step(ProgressEvent::Finished) => {}
@@ -755,6 +802,18 @@ pub(crate) mod tests {
         wizard
     }
 
+    /// An address of no interface of the test host: the DNS check warns.
+    pub fn resolved() -> Msg {
+        Msg::Resolved(Ok(vec!["203.0.113.7".parse().unwrap()]))
+    }
+
+    /// [`at_config`] in all-in-one with the domain typed.
+    pub fn at_all_in_one_config(discovery: Discovery) -> Wizard {
+        let mut wizard = at_config(Mode::AllInOne, discovery);
+        typed(&mut wizard, "cp.example.com");
+        wizard
+    }
+
     #[test]
     fn walks_an_all_in_one_install_with_a_migration() {
         let mut wizard = at_config(Mode::AllInOne, discovery());
@@ -778,14 +837,20 @@ pub(crate) mod tests {
             MigrateChoice::Only(vec!["web".into()])
         );
 
-        let Effect::Preflight(selection) = keys(&mut wizard, &[Key::Enter]) else {
+        let Effect::Preflight(selection, domain) = keys(&mut wizard, &[Key::Enter]) else {
             panic!("no preflight");
         };
         assert_eq!(selection.selected(), [2]);
+        assert_eq!(domain.unwrap().as_str(), "cp.example.com");
         assert_eq!(wizard.screen, Screen::Summary);
-        // Nothing runs before the preflight answers.
+        // Nothing runs before the preflight and the DNS check answer.
         assert!(matches!(keys(&mut wizard, &[Key::Enter]), Effect::None));
         wizard.update(Msg::Preflight(Ok(())));
+        assert!(matches!(keys(&mut wizard, &[Key::Enter]), Effect::None));
+        assert_eq!(wizard.status.as_deref(), Some("checking the domain…"));
+        wizard.update(resolved());
+        let dns = wizard.summary.as_ref().unwrap().dns.clone().unwrap();
+        assert_eq!(dns[0].level, Level::Warn, "{dns:?}");
         let Effect::Execute(confirmed) = keys(&mut wizard, &[Key::Enter]) else {
             panic!("not confirmed");
         };
@@ -819,15 +884,16 @@ pub(crate) mod tests {
 
     #[test]
     fn a_refused_preflight_blocks_the_confirmation() {
-        let mut wizard = at_config(Mode::AllInOne, discovery());
+        let mut wizard = at_all_in_one_config(discovery());
         keys(&mut wizard, &[Key::Enter, Key::Enter, Key::Enter]);
         assert_eq!(wizard.screen, Screen::Migration);
         keys(&mut wizard, &[Key::Char('a')]);
         assert_eq!(wizard.selected(), [0, 2]);
         assert!(matches!(
             keys(&mut wizard, &[Key::Enter]),
-            Effect::Preflight(_)
+            Effect::Preflight(..)
         ));
+        wizard.update(resolved());
         wizard.update(Msg::Preflight(Err("not available".into())));
         assert!(matches!(keys(&mut wizard, &[Key::Enter]), Effect::None));
         assert!(wizard.status.as_deref().unwrap().contains("not available"));
@@ -835,8 +901,9 @@ pub(crate) mod tests {
         keys(&mut wizard, &[Key::Esc, Key::Char('s')]);
         assert!(matches!(
             keys(&mut wizard, &[Key::Enter]),
-            Effect::Preflight(_)
+            Effect::Preflight(..)
         ));
+        wizard.update(resolved());
         wizard.update(Msg::Preflight(Ok(())));
         assert!(matches!(
             keys(&mut wizard, &[Key::Char('y')]),
@@ -916,12 +983,81 @@ pub(crate) mod tests {
         let mut empty = discovery();
         empty.facts.docker = Ok(Vec::new());
         empty.plan = migrate::plan(&empty.facts, None, None);
-        let mut wizard = at_config(Mode::AllInOne, empty);
+        let mut wizard = at_all_in_one_config(empty);
         let effect = keys(&mut wizard, &[Key::Enter, Key::Enter, Key::Enter]);
-        assert!(matches!(effect, Effect::Preflight(_)));
+        assert!(matches!(effect, Effect::Preflight(..)));
         assert_eq!(wizard.screen, Screen::Summary);
         keys(&mut wizard, &[Key::Esc]);
         assert_eq!(wizard.screen, Screen::Config);
         assert!(matches!(keys(&mut wizard, &[Key::Interrupt]), Effect::Quit));
+    }
+
+    #[test]
+    fn all_in_one_needs_a_domain() {
+        let mut wizard = at_config(Mode::AllInOne, discovery());
+        keys(&mut wizard, &[Key::Enter, Key::Enter, Key::Enter]);
+        assert_eq!(wizard.screen, Screen::Config);
+        let (field, message) = wizard.form_error.clone().unwrap();
+        assert_eq!(field, Some(Field::Domain));
+        assert!(message.contains("--no-domain"), "{message}");
+        assert_eq!(fields(wizard.mode)[wizard.focus], Field::Domain);
+
+        // --no-domain on the command line: no domain, no DNS check.
+        let mut empty = discovery();
+        empty.facts.docker = Ok(Vec::new());
+        empty.plan = migrate::plan(&empty.facts, None, None);
+        let mut wizard = Wizard::new(RawOptions {
+            no_domain: true,
+            ..RawOptions::default()
+        });
+        keys(&mut wizard, &[Key::Enter]);
+        wizard.update(Msg::Discovered(Box::new(empty)));
+        let effect = keys(
+            &mut wizard,
+            &[Key::Enter, Key::Enter, Key::Enter, Key::Enter],
+        );
+        assert!(matches!(effect, Effect::Preflight(_, None)), "{effect:?}");
+        assert_eq!(wizard.summary.as_ref().unwrap().dns, Some(Vec::new()));
+        wizard.update(Msg::Preflight(Ok(())));
+        assert!(matches!(
+            keys(&mut wizard, &[Key::Enter]),
+            Effect::Execute(_)
+        ));
+    }
+
+    #[test]
+    fn a_domain_that_does_not_resolve_blocks_the_confirmation() {
+        let mut empty = discovery();
+        empty.facts.docker = Ok(Vec::new());
+        empty.plan = migrate::plan(&empty.facts, None, None);
+        let mut wizard = at_all_in_one_config(empty);
+        keys(&mut wizard, &[Key::Enter, Key::Enter, Key::Enter]);
+        assert_eq!(wizard.screen, Screen::Summary);
+        wizard.update(Msg::Preflight(Ok(())));
+        wizard.update(Msg::Resolved(Err("no such host".into())));
+        assert!(matches!(keys(&mut wizard, &[Key::Enter]), Effect::None));
+        let status = wizard.status.clone().unwrap();
+        assert!(status.contains("does not resolve"), "{status}");
+        assert!(status.contains("go back (Esc)"), "{status}");
+
+        // A dry run only warns.
+        let mut empty = discovery();
+        empty.facts.docker = Ok(Vec::new());
+        empty.plan = migrate::plan(&empty.facts, None, None);
+        let mut wizard = Wizard::new(RawOptions {
+            dry_run: true,
+            ..RawOptions::default()
+        });
+        keys(&mut wizard, &[Key::Enter]);
+        wizard.update(Msg::Discovered(Box::new(empty)));
+        keys(&mut wizard, &[Key::Enter]);
+        typed(&mut wizard, "cp.example.com");
+        keys(&mut wizard, &[Key::Enter, Key::Enter, Key::Enter]);
+        wizard.update(Msg::Preflight(Ok(())));
+        wizard.update(Msg::Resolved(Err("no such host".into())));
+        assert!(matches!(
+            keys(&mut wizard, &[Key::Enter]),
+            Effect::Execute(_)
+        ));
     }
 }

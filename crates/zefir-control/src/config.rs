@@ -1011,6 +1011,42 @@ mod tests {
         assert!(err.contains("proxy.socket"), "{err}");
     }
 
+    /// The files `zefir install` writes (golden files of its tests) are
+    /// valid here: the domain one publishes the dashboard on its domain
+    /// through the proxy socket Caddy dials by default.
+    #[test]
+    fn the_installer_configurations_are_valid() {
+        let domain = Config::from_toml(include_str!(
+            "../../zefir-cli/tests/golden/zefir-domain.toml"
+        ))
+        .unwrap();
+        domain.validate().unwrap();
+        assert_eq!(
+            domain.dashboard_host().unwrap(),
+            Some(Hostname::new("cp.example.com").unwrap())
+        );
+        assert_eq!(
+            domain.proxy.socket.as_deref(),
+            Some(Path::new("/run/zefir/caddy/control/http.sock"))
+        );
+        // `/run/zefir/caddy` is mounted at `/run/zefir` in the Caddy
+        // container: the default upstream is the same socket.
+        assert_eq!(domain.dashboard.upstream, DEFAULT_DASHBOARD_UPSTREAM);
+        assert_eq!(
+            domain.auth.public_url.as_deref(),
+            Some("https://cp.example.com")
+        );
+        assert!(domain.grpc().is_some());
+
+        let bare = Config::from_toml(include_str!(
+            "../../zefir-cli/tests/golden/zefir-no-domain.toml"
+        ))
+        .unwrap();
+        bare.validate().unwrap();
+        assert_eq!(bare.dashboard_host().unwrap(), None);
+        assert!(bare.grpc().is_none());
+    }
+
     #[test]
     fn dashboard_publishing_needs_an_https_domain_and_the_proxy() {
         let config = Config::default();

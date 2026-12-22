@@ -75,9 +75,13 @@ Services are always addressed as `<project>/<service>`. Every command has `--hel
 `zefir install` is the one command that talks to the local host instead of
 the API: run as root, it checks the server, writes the configuration, starts
 `zefir-control` (all-in-one) or enrolls and starts `zefir-agent`, and lists
-the Docker + nginx workloads it could migrate. On a terminal it is a
-full-screen installer (ratatui) that prints the equivalent command at the
-end; with flags and `--yes` it runs unattended; `--dry-run` only prints. The
+the Docker + nginx workloads it could migrate. All-in-one, it needs a
+domain (`--domain`, checked in DNS; or `--no-domain`), publishes the
+dashboard on `https://<domain>/`, waits for the Control Plane and its
+certificate, and prints the dashboard's address and the setup token. On a
+terminal it is a full-screen installer (ratatui) that prints the equivalent
+command at the end; with flags and `--yes` it runs unattended; `--dry-run`
+only prints. The
 enrollment token comes from `ZEFIR_ENROLL_TOKEN` (or `--token` typed on the
 command line, never from `ZEFIR_TOKEN`). See [installation](installation.md).
 

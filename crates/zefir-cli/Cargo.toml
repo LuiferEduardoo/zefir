@@ -26,7 +26,7 @@ reqwest = { workspace = true, features = ["rustls", "stream", "query"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-std", "io-util", "process", "signal", "sync"] }
+tokio = { workspace = true, features = ["io-std", "io-util", "net", "process", "signal", "sync"] }
 toml.workspace = true
 rpassword.workspace = true
 

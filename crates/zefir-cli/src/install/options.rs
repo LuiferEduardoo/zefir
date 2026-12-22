@@ -138,6 +138,7 @@ pub struct Enrollment {
 }
 
 /// The values exactly as typed (flags or form fields); empty means unset.
+#[allow(clippy::struct_excessive_bools)] // Independent command-line flags.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RawOptions {
     /// `--mode`.
@@ -166,6 +167,11 @@ pub struct RawOptions {
     pub nginx_port: String,
     /// `--dry-run`.
     pub dry_run: bool,
+    /// `--no-domain`: an all-in-one install without a domain (the dashboard
+    /// stays on `127.0.0.1:8443`).
+    pub no_domain: bool,
+    /// `--skip-dns-check`.
+    pub skip_dns_check: bool,
 }
 
 /// A form field (or flag) a validation error is about.
@@ -240,8 +246,9 @@ impl FieldError {
 pub struct InstallOptions {
     /// The mode.
     pub mode: Mode,
-    /// The Control Plane's public name (all-in-one): the gRPC server name
-    /// agents dial.
+    /// The Control Plane's public name (all-in-one): the dashboard is
+    /// published on it (`https://<domain>/`) and agents dial it. Required in
+    /// all-in-one unless `--no-domain` is given.
     pub domain: Option<Hostname>,
     /// The ACME account email for Caddy.
     pub acme_email: Option<String>,
@@ -255,7 +262,14 @@ pub struct InstallOptions {
     pub nginx_port: NonZeroU16,
     /// Print what would change instead of changing it.
     pub dry_run: bool,
+    /// Skip the DNS preflight of the domain (`--skip-dns-check`).
+    pub skip_dns_check: bool,
 }
+
+/// Why an all-in-one install needs a domain, and how to do without one.
+pub const DOMAIN_REQUIRED: &str = "the dashboard is published on this domain with a Let's \
+Encrypt certificate: enter a name whose A record points to this server (or pass --no-domain to \
+keep the dashboard on 127.0.0.1:8443)";
 
 fn text(value: &str) -> Option<&str> {
     let value = value.trim();
@@ -346,6 +360,18 @@ impl InstallOptions {
         let domain = text(&raw.domain)
             .map(|d| Hostname::new(d).map_err(|e| FieldError::new(Field::Domain, e.to_string())))
             .transpose()?;
+        if mode == Mode::AllInOne {
+            match (&domain, raw.no_domain) {
+                (None, false) => return Err(FieldError::new(Field::Domain, DOMAIN_REQUIRED)),
+                (Some(_), true) => {
+                    return Err(FieldError::new(
+                        Field::Domain,
+                        "give a domain or --no-domain, not both",
+                    ));
+                }
+                _ => {}
+            }
+        }
         let acme_email = text(&raw.acme_email).map(validate_email).transpose()?;
         let data_dir = validate_data_dir(text(&raw.data_dir))?;
         let enrollment = match mode {
@@ -421,6 +447,7 @@ impl InstallOptions {
             migrate,
             nginx_port,
             dry_run: raw.dry_run,
+            skip_dns_check: raw.skip_dns_check,
         })
     }
 
@@ -433,6 +460,9 @@ impl InstallOptions {
             words.push("ZEFIR_ENROLL_TOKEN=<token>".to_owned());
         }
         words.extend(["zefir", "install", "--mode", self.mode.as_str()].map(str::to_owned));
+        if self.mode == Mode::AllInOne && self.domain.is_none() {
+            words.push("--no-domain".to_owned());
+        }
         let mut flag = |name: &str, value: &str| {
             words.push(name.to_owned());
             words.push(shell_quote(value));
@@ -465,6 +495,9 @@ impl InstallOptions {
         }
         if self.enrollment.as_ref().is_some_and(|e| e.force) {
             words.push("--force".to_owned());
+        }
+        if self.skip_dns_check {
+            words.push("--skip-dns-check".to_owned());
         }
         words.push("--yes".to_owned());
         words.join(" ")
@@ -534,6 +567,26 @@ mod tests {
     fn reports_the_invalid_field() {
         let field = |raw: RawOptions| InstallOptions::from_raw(&raw).unwrap_err().field;
         assert_eq!(field(RawOptions::default()), Field::Mode);
+        // All-in-one needs a domain, or --no-domain (not both).
+        let all_in_one = RawOptions {
+            mode: Some(Mode::AllInOne),
+            ..RawOptions::default()
+        };
+        let error = InstallOptions::from_raw(&all_in_one).unwrap_err();
+        assert_eq!(error.field, Field::Domain);
+        assert!(error.to_string().contains("--no-domain"), "{error}");
+        let both = RawOptions {
+            domain: "cp.example.com".into(),
+            no_domain: true,
+            ..all_in_one.clone()
+        };
+        assert_eq!(field(both), Field::Domain);
+        let none = InstallOptions::from_raw(&RawOptions {
+            no_domain: true,
+            ..all_in_one
+        })
+        .unwrap();
+        assert_eq!(none.domain, None);
         let with = |f: &dyn Fn(&mut RawOptions)| {
             let mut raw = agent();
             f(&mut raw);
@@ -641,6 +694,17 @@ mod tests {
             all_in_one.equivalent_command(),
             "zefir install --mode all-in-one --domain cp.example.com \
              --acme-email ops+zefir@example.com --migrate all --yes"
+        );
+        let bare = InstallOptions::from_raw(&RawOptions {
+            mode: Some(Mode::AllInOne),
+            no_domain: true,
+            skip_dns_check: true,
+            ..RawOptions::default()
+        })
+        .unwrap();
+        assert_eq!(
+            bare.equivalent_command(),
+            "zefir install --mode all-in-one --no-domain --migrate none --skip-dns-check --yes"
         );
     }
 

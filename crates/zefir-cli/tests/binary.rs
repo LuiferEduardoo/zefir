@@ -84,6 +84,7 @@ fn install_refuses_missing_or_invalid_values_first() {
             "install",
             "--mode",
             "all-in-one",
+            "--no-domain",
             "--nginx-port",
             "443",
             "--no-tui",
@@ -91,13 +92,35 @@ fn install_refuses_missing_or_invalid_values_first() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains("--nginx-port"));
+    // All-in-one needs a domain (or --no-domain), and not both.
+    zefir(home.path())
+        .args(["install", "--mode", "all-in-one", "--no-tui"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "--domain: the dashboard is published",
+        ));
+    zefir(home.path())
+        .args([
+            "install",
+            "--mode",
+            "all-in-one",
+            "--domain",
+            "cp.example.com",
+            "--no-domain",
+        ])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("cannot be used with"));
     zefir(home.path())
         .args(["install", "--help"])
         .assert()
         .success()
         .stdout(
             predicate::str::contains("ZEFIR_ENROLL_TOKEN")
-                .and(predicate::str::contains("--migrate")),
+                .and(predicate::str::contains("--migrate"))
+                .and(predicate::str::contains("--no-domain"))
+                .and(predicate::str::contains("--skip-dns-check")),
         );
 }
 

@@ -31,8 +31,8 @@ sudo zefir install
 sudo zefir install --mode all-in-one --domain cp.example.com \
   --acme-email ops@example.com --yes
 
-# 3. First administrator (the installer does not create one)
-sudo -u zefir zefir-control --config /etc/zefir/zefir.toml user create --username admin
+# 3. Open the https://cp.example.com/ link it prints and paste the setup
+#    token it prints to create the first administrator
 ```
 
 **Another server joining the fleet** (agent): on the Control Plane create an
@@ -125,14 +125,15 @@ sudo zefir install
 |---|---|
 | Welcome | Choose all-in-one or agent. |
 | System checks | Architecture (`x86_64`, `aarch64`), root, systemd, Docker reachable, ports 80 and 443 (and 8443, 8444 all-in-one) free or held by nginx, free disk in the data directory (fails below 1 GiB, warns below 5 GiB), the binary of the mode, and where nginx runs. A failed check blocks the installation; `r` checks again. |
-| Configuration | All-in-one: domain (the Control Plane's public name, dialed by agents), ACME email, data directory. Agent: Control Plane URL, enrollment token (masked), CA fingerprint, node name, ACME email, data directory. Invalid values are reported on their field. |
+| Configuration | All-in-one: domain (required: the dashboard is published on `https://<domain>/`, and agents dial it; `--no-domain` on the command line installs without one), ACME email, data directory. Agent: Control Plane URL, enrollment token (masked), CA fingerprint, node name, ACME email, data directory. Invalid values are reported on their field. |
 | Migration | Shown when Docker runs containers Zefir does not manage: each candidate with its image, service name, domains, port, volumes, secret-looking variables, classification (`ready`, `needs_review`, `unsupported`) and every finding with the exact nginx directive. Answer **Migrate all**, **Choose services** (space ticks a candidate; unsupported ones cannot be ticked) or **Skip** (the default). See [migration](migration.md). |
-| Summary | Every change, in order, with the exact command or file; what is kept (existing configuration, key, identity, Caddy container); the migration, its downtime and, for a partial one, what to review in the sites nginx keeps. Enter applies it. |
-| Installation | Each step as it runs, its output, then the migration. |
+| Summary | The [DNS check](#dns-check) of the domain; every change, in order, with the exact command or file; what is kept (existing configuration, key, identity, Caddy container); the migration, its downtime and, for a partial one, what to review in the sites nginx keeps. Enter applies it (not while the domain does not resolve). |
+| Installation | Each step as it runs, its output, then the migration; all-in-one, the [wait for the Control Plane](#after-installing-all-in-one) and the final message with the dashboard's address and the setup token. |
 
-On exit it prints the equivalent non-interactive command, so the same
-installation can be repeated (the token is never printed: the command reads
-it from `ZEFIR_ENROLL_TOKEN`).
+On exit it prints the final message again (the screen is cleared) and the
+equivalent non-interactive command, so the same installation can be
+repeated (the enrollment token is never printed: the command reads it from
+`ZEFIR_ENROLL_TOKEN`).
 
 Keys: arrows and Tab move, Enter continues, Esc goes back, `q` or Ctrl+C
 quits (except while the installation runs).
@@ -156,7 +157,9 @@ sudo ZEFIR_ENROLL_TOKEN=zfe_… zefir install --mode agent \
 | Flag | Meaning |
 |---|---|
 | `--mode all-in-one\|agent` | The mode (required without a terminal). |
-| `--domain HOST` | All-in-one: the Control Plane's public name; enables the `[grpc]` listener for agents with this server name. |
+| `--domain HOST` | All-in-one: the dashboard and the API are published on `https://HOST/` through Caddy with a Let's Encrypt certificate (`[auth] public_url`, `[proxy] socket`, `[dashboard] publish`), and the `[grpc]` listener for agents uses this server name. Required all-in-one, unless `--no-domain`. |
+| `--no-domain` | All-in-one without a domain: the dashboard stays on `127.0.0.1:8443` (reach it through an SSH tunnel) and no `[grpc]` listener is opened. |
+| `--skip-dns-check` | Do not check that the domain resolves to this server (split DNS, a record created later). |
 | `--acme-email EMAIL` | Let's Encrypt account email (`caddy.acme_email`). |
 | `--data-dir DIR` | Data directory (default `/var/lib/zefir`); another one gets a systemd drop-in that makes it writable. |
 | `--cp URL`, `--ca-sha256 HEX`, `--name NAME`, `--tags A,B`, `--force` | Agent enrollment, as for `zefir-agent enroll`. |
@@ -208,6 +211,15 @@ configuration files, the master key and an enrolled identity.
    data_dir = "/var/lib/zefir"
    master_key_file = "/etc/zefir/master.key"
 
+   [auth]                       # with --domain
+   public_url = "https://cp.example.com"
+
+   [proxy]                      # with --domain
+   socket = "/run/zefir/caddy/control/http.sock"
+
+   [dashboard]                  # with --domain
+   publish = true
+
    [caddy]
    admin_socket = "/run/zefir/caddy/caddy-admin.sock"
    acme_email = "ops@example.com"
@@ -216,6 +228,10 @@ configuration files, the master key and an enrolled identity.
    listen = "0.0.0.0:8444"
    server_names = ["cp.example.com"]
    ```
+
+   An existing `zefir.toml` is kept as it is; the summary says which
+   settings publish the dashboard when they are missing (see
+   [dashboard](dashboard.md#access-on-a-domain)).
 
    Agent: `zefir-agent enroll` (token through the environment) unless the
    node is enrolled (`<data_dir>/tls/node.pem`, or `--force`), then
@@ -242,26 +258,66 @@ systemctl status zefir-control        # or zefir-agent
 journalctl -u zefir-control -f
 ```
 
+## DNS check
+
+All-in-one with a domain, before changing anything, the installer resolves
+the domain (A and AAAA records, through the system resolver) and compares the
+addresses with this server's own:
+
+| Result | Outcome |
+|---|---|
+| No address | Fails: create an A record pointing to this server, then run the installer again (or `--skip-dns-check`). A dry run only warns. |
+| One address is this server's | Passes. |
+| Only other addresses | Warns and continues: fine behind 1:1 NAT (most clouds, where the public address is not on an interface), otherwise DNS points elsewhere and the certificate will fail. |
+| An AAAA record, but no global IPv6 address here | Warns: Let's Encrypt prefers IPv6, so validation would likely fail. |
+
+No third-party service is asked for the server's public address.
+
 ## After installing (all-in-one)
 
-1. **Create the first administrator.** Either on the command line:
+The installer waits, at most 90 seconds each, for:
+
+1. `http://127.0.0.1:8443/healthz` to answer (a failure ends the installer
+   with an error: check `journalctl -u zefir-control`);
+2. the one-time setup token, written by the Control Plane to
+   `<data_dir>/setup-token` (mode `0600`) while no user exists;
+3. with a domain, `https://<domain>/healthz` with a valid certificate,
+   requested from this server through Caddy on `127.0.0.1:443` (so it does
+   not depend on the router looping back to the public address).
+
+Then it prints:
+
+```text
+Zefir is running.
+
+  Dashboard:    https://cp.example.com/
+  Setup token:  Jq3…
+
+Open the dashboard and paste the setup token to create the first administrator.
+The token works once and changes if zefir-control restarts before you use it
+(read it again with: sudo cat /var/lib/zefir/setup-token).
+```
+
+1. **Create the first administrator** on the dashboard's setup page with that
+   token, or on the command line:
 
    ```bash
    sudo -u zefir zefir-control --config /etc/zefir/zefir.toml user create --username admin
    ```
 
-   or in the dashboard's setup page with the one-time setup token the server
-   writes while no user exists (removed once a user exists):
+   The token file is removed once a user exists; a re-run then says that an
+   administrator exists.
+
+2. **If the certificate is not issued yet**, the message says so: Caddy keeps
+   retrying on its own (the installer never retries, Let's Encrypt limits
+   failed validations to 5 per hour per hostname). The usual causes are DNS
+   not pointing to the server yet (or not propagated), and ports 80/443
+   closed by a cloud firewall or security group. See what Caddy reports with
+   `docker logs zefir-caddy`. Meanwhile, and always with `--no-domain`, the
+   dashboard is reachable through an SSH tunnel:
 
    ```bash
-   sudo cat /var/lib/zefir/setup-token
-   ```
-
-2. **Open the dashboard** through an SSH tunnel (the API listens on
-   `127.0.0.1:8443`; the installer does not publish it on the domain):
-
-   ```bash
-   ssh -L 8443:127.0.0.1:8443 root@server   # then http://127.0.0.1:8443
+   ssh -N -L 8443:127.0.0.1:8443 root@server   # then http://127.0.0.1:8443/
    ```
 
 3. **Add servers** with enrollment tokens (below).
@@ -329,10 +385,9 @@ if the old containers and nginx should serve again.
 - **The TUI summary does not scroll.** A long summary is cut at the bottom
   of the terminal; use a taller terminal, or `--no-tui` (without `--yes`)
   to print the whole summary without changing anything.
-- **No first administrator.** The installer does not create a user; see
+- **The first administrator is created in the browser.** The installer
+  prints the one-time setup token instead of creating a user; see
   [after installing](#after-installing-all-in-one).
-- **No public dashboard.** The dashboard is only reachable on
-  `127.0.0.1:8443`; publishing it on the domain is an open question.
 - **The migration's API token.** An all-in-one migration creates the admin
   API token `zefir-migration` (7 days) and stores it in
   `<data_dir>/migration/api-token` (`0600`, root) for `zefir migrate

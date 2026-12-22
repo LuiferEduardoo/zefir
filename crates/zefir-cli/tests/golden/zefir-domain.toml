@@ -1,0 +1,23 @@
+# Written by `zefir install`; see docs/configuration.md.
+listen = "127.0.0.1:8443"
+data_dir = "/var/lib/zefir"
+master_key_file = "/etc/zefir/master.key"
+
+# The dashboard and the API on https://<domain>/, through Caddy.
+[auth]
+public_url = "https://cp.example.com"
+
+[proxy]
+socket = "/run/zefir/caddy/control/http.sock"
+
+[dashboard]
+publish = true
+
+[caddy]
+admin_socket = "/run/zefir/caddy/caddy-admin.sock"
+acme_email = "ops@example.com"
+
+# Remote agents enroll and connect here (docs/multi-server.md).
+[grpc]
+listen = "0.0.0.0:8444"
+server_names = ["cp.example.com"]

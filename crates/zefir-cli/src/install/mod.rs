@@ -9,25 +9,30 @@
 //!    ports 80/443 (and 8443/8444 all-in-one) free or held by nginx, disk,
 //!    the binary to run. Everything is read-only, through the
 //!    [`facts::HostProbe`] port (Docker, `/proc`, `nginx -T`).
-//! 3. **Configuration** ([`options`]): domain, ACME email, data directory;
-//!    the Control Plane URL, token and CA fingerprint for an agent.
+//! 3. **Configuration** ([`options`]): domain (required all-in-one unless
+//!    `--no-domain`; its DNS is checked by [`dns`]), ACME email, data
+//!    directory; the Control Plane URL, token and CA fingerprint for an agent.
 //! 4. **Migration** ([`migrate`]), when unmanaged containers exist: the
 //!    candidates of the [`zefir_domain::migration::Planner`] with their
 //!    findings; migrate all, choose, or skip. The choice becomes a
 //!    [`MigrationSelection`] handed to a [`MigrationExecutor`].
 //! 5. **Summary**: the planned [`steps`]; nothing changes before it is
 //!    confirmed (`--yes` without a terminal).
-//! 6. **Progress** ([`exec`]): each step and its output, then the migration.
+//! 6. **Progress** ([`exec`]): each step and its output, then the migration;
+//!    all-in-one, [`ready`] waits for the Control Plane, its setup token and
+//!    the certificate, and prints where the dashboard is.
 //!
 //! [`wizard`] is the terminal interface's state machine (pure), [`view`] draws
 //! it with ratatui, [`tui`] runs it; [`batch`] is the flag-driven path.
 
 pub mod batch;
+pub mod dns;
 pub mod exec;
 pub mod facts;
 pub mod migrate;
 pub mod options;
 pub mod paths;
+pub mod ready;
 pub mod steps;
 pub mod system;
 pub mod tui;
@@ -47,6 +52,7 @@ use crate::error::CliError;
 use exec::{DryRunActions, HostActions, ProgressEvent, SystemActions, run_steps};
 use facts::{HostFacts, HostProbe};
 use options::{InstallOptions, RawOptions};
+use ready::ReadyProbe;
 use steps::InstallPlan;
 
 /// What the read-only discovery found.
@@ -102,6 +108,8 @@ pub enum Update {
     Step(ProgressEvent),
     /// A step of the migration.
     Migration(String),
+    /// Waiting for the Control Plane after the installation.
+    Waiting(String),
     /// Everything ended: a closing message, or the error.
     Finished(Result<String, String>),
 }
@@ -116,12 +124,15 @@ impl MigrationProgress for ChannelProgress {
 }
 
 /// Applies a confirmed installation with `actions`, then migrates its
-/// selection with `executor` (described only in a dry run), sending every
-/// [`Update`] to `updates` and ending with [`Update::Finished`].
+/// selection with `executor` (described only in a dry run) and, all-in-one,
+/// waits for the Control Plane through `ready` ([`ready::finish`]), sending
+/// every [`Update`] to `updates` and ending with [`Update::Finished`] (its
+/// message ends with the [`ready::banner`]).
 pub async fn execute(
     confirmed: Confirmed,
     mut actions: Box<dyn HostActions>,
     executor: Arc<dyn MigrationExecutor>,
+    ready: Arc<dyn ReadyProbe>,
     updates: UnboundedSender<Update>,
 ) {
     let Confirmed {
@@ -176,6 +187,20 @@ pub async fn execute(
             }
         }
     };
+    let finished = match finished {
+        Ok(message) => {
+            let sender = updates.clone();
+            let mut report = move |line: String| {
+                let _ = sender.send(Update::Waiting(line));
+            };
+            match ready::finish(&options, ready.as_ref(), &mut report).await {
+                None => Ok(message),
+                Some(Ok(banner)) => Ok(format!("{message}\n\n{banner}")),
+                Some(Err(error)) => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    };
     let _ = updates.send(Update::Finished(finished));
 }
 
@@ -210,6 +235,8 @@ pub fn raw_options(args: &InstallArgs, enroll_token: Option<String>) -> RawOptio
         migrate: args.migrate.clone().unwrap_or_default(),
         nginx_port: args.nginx_port.map(|p| p.to_string()).unwrap_or_default(),
         dry_run: args.dry_run,
+        no_domain: args.no_domain,
+        skip_dns_check: args.skip_dns_check,
     }
 }
 
@@ -264,7 +291,8 @@ pub fn actions(dry_run: bool) -> Box<dyn HostActions> {
 
 /// Runs `zefir install`: the terminal interface when stdin and stdout are
 /// terminals (and neither `--yes` nor `--no-tui` is given), the
-/// non-interactive path otherwise.
+/// non-interactive path otherwise. The final message (with the setup token)
+/// is printed after the interface closes.
 ///
 /// # Errors
 ///
@@ -279,22 +307,40 @@ pub async fn run(
     let raw = raw_options(args, enroll_token);
     let probe: Arc<dyn HostProbe> = Arc::new(system::SystemProbe);
     let executor = system_executors(api);
+    let ready: Arc<dyn ReadyProbe> = Arc::new(ready::SystemReady::default());
     let interactive = !args.yes
         && !args.no_tui
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal();
     if interactive {
         let dry_run = raw.dry_run;
-        let command = tui::run(wizard::Wizard::new(raw), &probe, &executor, move || {
-            actions(dry_run)
-        })?;
-        if let Some(command) = command {
+        let ended = tui::run(
+            wizard::Wizard::new(raw),
+            &probe,
+            &executor,
+            &ready,
+            move || actions(dry_run),
+        )?;
+        if let Some(message) = ended.message {
+            writeln!(out, "{message}")?;
+            writeln!(out)?;
+        }
+        if let Some(command) = ended.command {
             writeln!(out, "Repeat this installation without the interface:")?;
             writeln!(out, "  {command}")?;
         }
         Ok(())
     } else {
         let actions = actions(raw.dry_run);
-        batch::run(raw, args.yes, probe.as_ref(), &executor, actions, out).await
+        batch::run(
+            raw,
+            args.yes,
+            probe.as_ref(),
+            &executor,
+            ready,
+            actions,
+            out,
+        )
+        .await
     }
 }

@@ -2,10 +2,12 @@
 //! (`ProcHost`), the file system and `nginx -T`. Read-only.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 use std::path::Path;
 
 use async_trait::async_trait;
 use zefir_adapters::discovery::{ContainerNginx, DockerDiscovery, HostNginx, ProcHost, load};
+use zefir_domain::Hostname;
 use zefir_domain::migration::{NginxConfig, NginxHost};
 use zefir_domain::ports::{ContainerDiscovery, HostInspector};
 
@@ -64,6 +66,19 @@ impl HostProbe for SystemProbe {
             units,
             user_exists: user_exists(paths::SERVICE_USER),
         }
+    }
+
+    async fn resolve(&self, domain: &Hostname) -> Result<Vec<IpAddr>, String> {
+        let addresses = tokio::net::lookup_host((domain.as_str(), 443))
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut unique: Vec<IpAddr> = Vec::new();
+        for address in addresses.map(|a| a.ip()) {
+            if !unique.contains(&address) {
+                unique.push(address);
+            }
+        }
+        Ok(unique)
     }
 
     async fn nginx_config(&self, nginx: &NginxHost) -> Result<NginxConfig, String> {

@@ -213,9 +213,18 @@ pub struct InstallArgs {
     /// of an existing Control Plane.
     #[arg(long, value_enum)]
     pub mode: Option<Mode>,
-    /// The Control Plane's public name, dialed by agents (all-in-one).
+    /// The Control Plane's domain (all-in-one): the dashboard is published
+    /// on https://<HOST>/ with a Let's Encrypt certificate, and agents dial
+    /// it. Its A record must point to this server.
     #[arg(long, value_name = "HOST")]
     pub domain: Option<String>,
+    /// All-in-one without a domain: the dashboard stays on 127.0.0.1:8443
+    /// (reach it through an SSH tunnel).
+    #[arg(long, conflicts_with = "domain")]
+    pub no_domain: bool,
+    /// Do not check that the domain resolves to this server.
+    #[arg(long)]
+    pub skip_dns_check: bool,
     /// ACME (Let's Encrypt) account email for Caddy.
     #[arg(long, value_name = "EMAIL")]
     pub acme_email: Option<String>,

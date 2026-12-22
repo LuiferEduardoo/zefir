@@ -12,6 +12,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use zefir_domain::Hostname;
 use zefir_domain::migration::{DiscoveredContainer, NginxConfig, NginxHost, find_nginx_container};
 use zefir_domain::ports::HostListener;
 
@@ -138,6 +139,15 @@ pub trait HostProbe: Send + Sync {
     ///
     /// Returns why it could not be loaded.
     async fn nginx_config(&self, nginx: &NginxHost) -> Result<NginxConfig, String>;
+
+    /// The addresses `domain` resolves to (A and AAAA records, or the
+    /// resolver's other sources such as `/etc/hosts`), for the DNS preflight
+    /// ([`super::dns::classify`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns why it does not resolve.
+    async fn resolve(&self, domain: &Hostname) -> Result<Vec<IpAddr>, String>;
 }
 
 /// Who holds a TCP port.
@@ -219,7 +229,8 @@ pub struct Check {
 }
 
 impl Check {
-    fn new(name: impl Into<String>, level: Level, detail: impl Into<String>) -> Self {
+    /// A check named `name`.
+    pub fn new(name: impl Into<String>, level: Level, detail: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             level,

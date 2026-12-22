@@ -12,6 +12,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use super::exec::HostActions;
 use super::facts::HostProbe;
 use super::options::DEFAULT_DATA_DIR;
+use super::ready::ReadyProbe;
 use super::wizard::{Effect, Key, Msg, Wizard};
 use super::{Executors, discover, execute, view};
 use crate::error::CliError;
@@ -42,14 +43,26 @@ pub fn key(event: &event::KeyEvent) -> Option<Key> {
     })
 }
 
+/// The services the interface runs its effects with.
+struct Services<'a> {
+    probe: &'a Arc<dyn HostProbe>,
+    executors: &'a Executors,
+    ready: &'a Arc<dyn ReadyProbe>,
+    actions: &'a dyn Fn() -> Box<dyn HostActions>,
+}
+
 fn start(
     effect: Effect,
     wizard: &Wizard,
-    probe: &Arc<dyn HostProbe>,
-    executors: &Executors,
-    actions: &dyn Fn() -> Box<dyn HostActions>,
+    services: &Services<'_>,
     sender: &UnboundedSender<Msg>,
 ) -> bool {
+    let Services {
+        probe,
+        executors,
+        ready,
+        actions,
+    } = *services;
     let sender = sender.clone();
     match effect {
         Effect::None => {}
@@ -66,10 +79,18 @@ fn start(
                 let _ = sender.send(Msg::Discovered(Box::new(discovery)));
             });
         }
-        Effect::Preflight(selection) => {
+        Effect::Preflight(selection, domain) => {
             let Some(summary) = &wizard.summary else {
                 return true;
             };
+            if let Some(domain) = domain {
+                let probe = Arc::clone(probe);
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    let resolved = probe.resolve(&domain).await;
+                    let _ = sender.send(Msg::Resolved(resolved));
+                });
+            }
             let executor = executors(&summary.options);
             tokio::spawn(async move {
                 let result = executor
@@ -82,7 +103,13 @@ fn start(
         Effect::Execute(confirmed) => {
             let executor = executors(&confirmed.options);
             let (updates, mut receiver) = unbounded_channel();
-            tokio::spawn(execute(*confirmed, actions(), executor, updates));
+            tokio::spawn(execute(
+                *confirmed,
+                actions(),
+                executor,
+                Arc::clone(ready),
+                updates,
+            ));
             tokio::spawn(async move {
                 while let Some(update) = receiver.recv().await {
                     let _ = sender.send(Msg::Update(update));
@@ -93,8 +120,17 @@ fn start(
     true
 }
 
-/// Runs the interface until the operator quits. Returns the equivalent
-/// command line when an installation was confirmed.
+/// How the interface ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ended {
+    /// The command line equivalent to the confirmed installation.
+    pub command: Option<String>,
+    /// The installation's final message (with the setup token): printed
+    /// again once the interface is closed, since the screen is cleared.
+    pub message: Option<String>,
+}
+
+/// Runs the interface until the operator quits.
 ///
 /// # Errors
 ///
@@ -103,8 +139,15 @@ pub fn run(
     mut wizard: Wizard,
     probe: &Arc<dyn HostProbe>,
     executors: &Executors,
+    ready: &Arc<dyn ReadyProbe>,
     actions: impl Fn() -> Box<dyn HostActions>,
-) -> Result<Option<String>, CliError> {
+) -> Result<Ended, CliError> {
+    let services = Services {
+        probe,
+        executors,
+        ready,
+        actions: &actions,
+    };
     let mut terminal = ratatui::try_init()?;
     let (sender, mut receiver) = unbounded_channel();
     let result = loop {
@@ -130,14 +173,22 @@ pub fn run(
         }
         let keep = effects
             .into_iter()
-            .all(|effect| start(effect, &wizard, probe, executors, &actions, &sender));
+            .all(|effect| start(effect, &wizard, &services, &sender));
         if !keep {
             break Ok(());
         }
     };
     ratatui::try_restore()?;
     result?;
-    Ok(wizard.equivalent_command())
+    Ok(Ended {
+        command: wizard.equivalent_command(),
+        message: wizard
+            .progress
+            .outcome
+            .as_ref()
+            .and_then(|o| o.as_ref().ok())
+            .cloned(),
+    })
 }
 
 #[cfg(test)]

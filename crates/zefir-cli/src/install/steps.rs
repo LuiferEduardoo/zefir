@@ -120,24 +120,47 @@ impl AgentConfig {
     }
 }
 
-/// The contents of `/etc/zefir/zefir.toml` (all-in-one).
+/// The contents of `/etc/zefir/zefir.toml` (all-in-one). With a domain, the
+/// dashboard and the API are published on `https://<domain>/` through Caddy
+/// (`[auth] public_url`, `[proxy] socket`, `[dashboard] publish`; see
+/// docs/dashboard.md#access-on-a-domain) and remote agents connect on
+/// `<domain>:8444`.
 #[must_use]
 pub fn control_config(options: &InstallOptions) -> String {
     let mut lines = vec![
         "# Written by `zefir install`; see docs/configuration.md.".to_owned(),
-        "listen = \"127.0.0.1:8443\"".to_owned(),
+        format!("listen = {}", toml_string(paths::CONTROL_LISTEN)),
         format!(
             "data_dir = {}",
             toml_string(&options.data_dir.to_string_lossy())
         ),
         format!("master_key_file = {}", toml_string(paths::MASTER_KEY)),
+    ];
+    if let Some(domain) = &options.domain {
+        lines.extend([
+            String::new(),
+            "# The dashboard and the API on https://<domain>/, through Caddy.".to_owned(),
+            "[auth]".to_owned(),
+            format!(
+                "public_url = {}",
+                toml_string(&format!("https://{}", domain.as_str()))
+            ),
+            String::new(),
+            "[proxy]".to_owned(),
+            format!("socket = {}", toml_string(paths::CONTROL_SOCKET)),
+            String::new(),
+            "[dashboard]".to_owned(),
+            "publish = true".to_owned(),
+        ]);
+    }
+    lines.extend([
         String::new(),
         "[caddy]".to_owned(),
         format!(
             "admin_socket = {}",
             toml_string(&format!("{}/caddy-admin.sock", paths::CADDY_SOCKET_DIR))
         ),
-    ];
+    ]);
     if let Some(email) = &options.acme_email {
         lines.push(format!("acme_email = {}", toml_string(email)));
     }
@@ -342,12 +365,17 @@ pub fn plan_steps(options: &InstallOptions, facts: &HostFacts) -> Result<Install
         systemctl(&["restart", service]),
     ));
     if mode == Mode::AllInOne {
-        plan.notes.push(format!(
-            "next: create the first administrator with `sudo -u {user} {bin} --config {config} user create --username admin`, then open the dashboard through an SSH tunnel to 127.0.0.1:8443",
-            user = paths::SERVICE_USER,
-            bin = paths::CONTROL_BIN,
-            config = paths::CONTROL_CONFIG,
-        ));
+        plan.notes.push(match &options.domain {
+            Some(domain) => format!(
+                "next: open https://{domain}/ and create the first administrator with the setup \
+                 token printed at the end"
+            ),
+            None => format!(
+                "next: without a domain the dashboard stays on {listen}: open it through an SSH \
+                 tunnel and create the first administrator with the setup token printed at the end",
+                listen = paths::CONTROL_LISTEN
+            ),
+        });
     }
     Ok(plan)
 }
@@ -547,6 +575,15 @@ fn plan_control_plane(plan: &mut InstallPlan, options: &InstallOptions, facts: &
     if facts.exists(config) {
         plan.notes
             .push(format!("{} exists: it is kept", config.display()));
+        if let Some(domain) = &options.domain {
+            plan.notes.push(format!(
+                "to publish the dashboard on {domain}, {} needs [auth] public_url = \"https://{domain}\", \
+                 [proxy] socket = \"{}\" and [dashboard] publish = true \
+                 (docs/dashboard.md#access-on-a-domain)",
+                config.display(),
+                paths::CONTROL_SOCKET
+            ));
+        }
     } else {
         plan.steps.push(Step::new(
             "Write the Control Plane configuration",
@@ -697,32 +734,59 @@ mod tests {
         };
         assert_eq!(path, Path::new("/etc/systemd/system/zefir-control.service"));
         assert!(contents.contains("ExecStart=/usr/local/bin/zefir-control --config /etc/zefir/zefir.toml serve --with-agent"));
-        assert!(plan.notes.iter().any(|n| n.contains("user create")));
+        assert!(plan.notes.iter().any(|n| n.contains("setup token")));
     }
+
+    /// The configuration of an all-in-one install on a domain; zefir-control's
+    /// tests load these files with its own parser and validation.
+    const GOLDEN_DOMAIN: &str = include_str!("../../tests/golden/zefir-domain.toml");
+    /// The same with `--no-domain` and no ACME email.
+    const GOLDEN_NO_DOMAIN: &str = include_str!("../../tests/golden/zefir-no-domain.toml");
 
     #[test]
     fn renders_the_control_plane_configuration() {
-        assert_eq!(
-            control_config(&all_in_one()),
-            "# Written by `zefir install`; see docs/configuration.md.\n\
-             listen = \"127.0.0.1:8443\"\n\
-             data_dir = \"/var/lib/zefir\"\n\
-             master_key_file = \"/etc/zefir/master.key\"\n\
-             \n[caddy]\n\
-             admin_socket = \"/run/zefir/caddy/caddy-admin.sock\"\n\
-             acme_email = \"ops@example.com\"\n\
-             \n# Remote agents enroll and connect here (docs/multi-server.md).\n\
-             [grpc]\nlisten = \"0.0.0.0:8444\"\nserver_names = [\"cp.example.com\"]\n"
-        );
+        assert_eq!(control_config(&all_in_one()), GOLDEN_DOMAIN);
         let bare = InstallOptions::from_raw(&RawOptions {
             mode: Some(Mode::AllInOne),
+            no_domain: true,
             ..RawOptions::default()
         })
         .unwrap();
-        let config = control_config(&bare);
-        assert!(!config.contains("[grpc]") && !config.contains("acme_email"));
-        // Every rendered file parses as TOML.
-        toml::from_str::<toml::Table>(&control_config(&all_in_one())).unwrap();
+        assert_eq!(control_config(&bare), GOLDEN_NO_DOMAIN);
+        for golden in [GOLDEN_DOMAIN, GOLDEN_NO_DOMAIN] {
+            toml::from_str::<toml::Table>(golden).unwrap();
+        }
+        // The dashboard's socket is in the directory Caddy mounts.
+        assert!(paths::CONTROL_SOCKET.starts_with(paths::CONTROL_SOCKET_DIR));
+    }
+
+    #[test]
+    fn the_next_step_depends_on_the_domain() {
+        let plan = plan_steps(&all_in_one(), &facts()).unwrap();
+        let next = plan.notes.iter().find(|n| n.starts_with("next:")).unwrap();
+        assert!(next.contains("open https://cp.example.com/"), "{next}");
+        assert!(!next.contains("SSH"), "{next}");
+        let bare = InstallOptions::from_raw(&RawOptions {
+            mode: Some(Mode::AllInOne),
+            no_domain: true,
+            ..RawOptions::default()
+        })
+        .unwrap();
+        let plan = plan_steps(&bare, &facts()).unwrap();
+        let next = plan.notes.iter().find(|n| n.starts_with("next:")).unwrap();
+        assert!(next.contains("SSH tunnel"), "{next}");
+
+        // A kept configuration is not changed: say how to publish.
+        let mut host = facts();
+        host.existing.insert(PathBuf::from(paths::CONTROL_CONFIG));
+        let plan = plan_steps(&all_in_one(), &host).unwrap();
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| n.contains("[dashboard] publish = true")),
+            "{:?}",
+            plan.notes
+        );
     }
 
     #[test]
@@ -752,7 +816,7 @@ mod tests {
                 "Start zefir-control",
             ]
         );
-        assert_eq!(plan.notes.len(), 6, "{:?}", plan.notes);
+        assert_eq!(plan.notes.len(), 7, "{:?}", plan.notes);
     }
 
     /// The Caddy container this installer creates.

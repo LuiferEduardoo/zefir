@@ -177,7 +177,7 @@ fn label(field: Field) -> (&'static str, &'static str) {
     match field {
         Field::Domain => (
             "Domain",
-            "The Control Plane's public name, dialed by remote agents (optional).",
+            "The dashboard's address, https://<domain>/ (its A record must point here); remote agents dial it too.",
         ),
         Field::AcmeEmail => (
             "ACME email",
@@ -347,6 +347,17 @@ fn summary(frame: &mut Frame<'_>, area: Rect, wizard: &Wizard) {
             Some(Err(error)) => Line::styled(error.clone(), level_style(Level::Fail)),
         },
     ];
+    match &summary.dns {
+        None => lines.push(Line::styled("Checking the domain…", dim())),
+        Some(checks) => {
+            for check in checks {
+                lines.push(Line::styled(
+                    format!("[{}] {}: {}", check.level, check.name, check.detail),
+                    level_style(check.level),
+                ));
+            }
+        }
+    }
     if summary.selection.is_empty() {
         lines.push(Line::raw("Migration: nothing is migrated."));
     } else {
@@ -419,7 +430,11 @@ fn progress(frame: &mut Frame<'_>, area: Rect, wizard: &Wizard) {
         .collect();
     match &wizard.progress.outcome {
         None => {}
-        Some(Ok(message)) => text.push(Line::styled(message.clone(), level_style(Level::Pass))),
+        Some(Ok(message)) => text.extend(
+            message
+                .lines()
+                .map(|l| Line::styled(l.to_owned(), level_style(Level::Pass))),
+        ),
         Some(Err(error)) => text.push(Line::styled(error.clone(), level_style(Level::Fail))),
     }
     frame.render_widget(
@@ -439,7 +454,7 @@ mod tests {
     use crate::install::Update;
     use crate::install::exec::ProgressEvent;
     use crate::install::options::RawOptions;
-    use crate::install::wizard::tests::{at_config, discovery};
+    use crate::install::wizard::tests::{at_all_in_one_config, at_config, discovery, resolved};
     use crate::install::wizard::{Key, Msg};
 
     fn render(wizard: &Wizard) -> String {
@@ -500,7 +515,7 @@ mod tests {
 
     #[test]
     fn draws_candidates_with_their_findings() {
-        let mut wizard = at_config(Mode::AllInOne, discovery());
+        let mut wizard = at_all_in_one_config(discovery());
         for key in [
             Key::Enter,
             Key::Enter,
@@ -523,7 +538,7 @@ mod tests {
 
     #[test]
     fn draws_the_summary_and_the_progress() {
-        let mut wizard = at_config(Mode::AllInOne, discovery());
+        let mut wizard = at_all_in_one_config(discovery());
         for key in [
             Key::Enter,
             Key::Enter,
@@ -537,6 +552,13 @@ mod tests {
         assert!(screen.contains("Create the service user"), "{screen}");
         assert!(screen.contains("Migration: api, web"));
         assert!(screen.contains("Checking the migration"));
+        assert!(screen.contains("Checking the domain"));
+        wizard.update(resolved());
+        let screen = render(&wizard);
+        assert!(
+            screen.contains("[warn] dns: cp.example.com resolves to 203.0.113.7"),
+            "{screen}"
+        );
         wizard.update(Msg::Preflight(
             Err("the migration cannot run: later".into()),
         ));
@@ -554,11 +576,28 @@ mod tests {
         assert!(screen.contains("[>] Create the configuration directory"));
         assert!(screen.contains("created /etc/zefir"));
         assert!(screen.contains("installing…"));
-        wizard.update(Msg::Update(Update::Finished(Ok(
-            "zefir-control is installed and running.".into(),
-        ))));
+        wizard.update(Msg::Update(Update::Waiting(
+            "waiting for zefir-control on http://127.0.0.1:8443/healthz".into(),
+        )));
+        let banner = crate::install::ready::banner(&crate::install::ready::Ready {
+            domain: Some(zefir_domain::Hostname::new("cp.example.com").unwrap()),
+            setup: crate::install::ready::Setup::Token("Jq3-token".into()),
+            token_file: "/var/lib/zefir/setup-token".into(),
+            certificate: Some(Ok(())),
+        });
+        wizard.update(Msg::Update(Update::Finished(Ok(format!(
+            "zefir-control is installed and running.\n\n{banner}"
+        )))));
         let screen = render(&wizard);
         assert!(screen.contains("zefir-control is installed and running."));
+        assert!(screen.contains("waiting for zefir-control on http://127.0.0.1:8443/healthz"));
+        // The banner, one line per line.
+        assert!(
+            screen.contains("│  Dashboard:    https://cp.example.com/"),
+            "{screen}"
+        );
+        assert!(screen.contains("│  Setup token:  Jq3-token"), "{screen}");
+        assert!(screen.contains("│(read it again with: sudo cat /var/lib/zefir/setup-token)."));
         assert!(screen.contains("Enter/q quit"));
     }
 }
