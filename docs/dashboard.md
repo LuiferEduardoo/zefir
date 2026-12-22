@@ -11,12 +11,14 @@ does can be scripted with an [API token](api.md#api-tokens).
 | Page | What it does |
 |---|---|
 | Overview | Nodes (from [`/nodes`](api.md#nodes): session status and heartbeats, updated live), service health, open alerts, recent deployments and a live activity feed from [`/events`](api.md#live-events-sse). |
+| Fleet | Every node: status, CPU, memory and fullest disk (updated live), agent version, certificate expiry, last contact. **Enroll a node** creates a one-time [enrollment token](multi-server.md#enrollment) and shows the install command once; unused tokens are listed and can be deleted. |
+| Node | One node: session, heartbeats, certificate, tags (edit), the services placed on it, its service health and host metric charts; revoke a remote node. |
 | Projects | Create and delete projects, list their services, manage project secrets. |
-| Service | Start, stop, restart, deploy an image, roll back (to the previous or any release), edit the configuration (tier, port, domains, environment, secret references, probe, migration command), service secrets, rotate the webhook secret, delete. Links to its logs and metrics. |
-| Deployments | Recent deployments of every service; a deployment's page follows its progress until it finishes. |
-| Logs | Live output of a service's container: follow, last *n* lines, since, stream and text filters, truncated-line markers. |
-| Metrics | Host and service charts (CPU, memory, load, network, disk, block I/O, PIDs) for 15 minutes to 7 days; raw ranges keep updating live. |
-| Shedding | [Priority Shedding](shedding.md) status, pause/resume, release all, and the policy override (or revert to the configuration file). |
+| Service | Start, stop, restart, deploy an image, roll back (to the previous or any release), optionally narrowed to some of its nodes or tags, edit the configuration (tier, port, domains, environment, secret references, probe, migration command, [placement](multi-server.md#placement)), service secrets, rotate the webhook secret, delete. Shows its placement and each node's instance. Links to its logs and metrics. |
+| Deployments | Recent deployments of every service with their node; a deployment's page follows its progress until it finishes and, for a rollout on several nodes, shows every node's deployment and the rollout's status. |
+| Logs | Live output of a service's containers: every node merged (each line names its node) or one node, follow, last *n* lines, since, stream and text filters, truncated-line markers. |
+| Metrics | Host and service charts (CPU, memory, load, network, disk, block I/O, PIDs) for 15 minutes to 7 days; raw ranges keep updating live. The host charts are the [default node's](api.md#choosing-a-node); another node's are on its Fleet page. |
+| Shedding | [Priority Shedding](shedding.md) status, pause/resume, release all, and the policy override (or revert to the configuration file), on the [default node](api.md#choosing-a-node). |
 | Alerts | Alert history (paginated, firing only) and Telegram/Discord/Slack channels: add, enable/disable, minimum severity, replace credentials, send a test, delete. |
 | Settings | Your password and sessions (revoke the others), users, API tokens and the audit log. |
 
@@ -49,6 +51,12 @@ credentials or token plaintexts, and neither does the dashboard:
   `null`); type a value to replace it, remove the row to delete it.
 - A new API token and a rotated webhook secret are shown **once**, with a copy
   button.
+- A node enrollment token is shown **once**, inside the install command
+  (`zefir-agent enroll --cp … --token … --ca-sha256 …`), with a copy button. It is
+  kept only in the open dialog: closing it (or leaving the page) forgets it; it
+  is never written to browser storage. When the server has no
+  `grpc.server_names` the command carries a placeholder `--cp` address to
+  replace.
 - Channel credentials can only be replaced, never read back.
 
 ## Building

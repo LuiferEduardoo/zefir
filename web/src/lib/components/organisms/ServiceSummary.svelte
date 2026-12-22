@@ -1,6 +1,8 @@
 <script lang="ts">
-	import type { Service, ServiceHealth } from '../../api/types.ts';
+	import type { InstanceState, Service, ServiceHealth } from '../../api/types.ts';
+	import { describePlacement } from '../../service-form.ts';
 	import Badge from '../atoms/Badge.svelte';
+	import type { Tone } from '../atoms/tone.ts';
 	import Time from '../atoms/Time.svelte';
 
 	interface Props {
@@ -9,6 +11,19 @@
 	}
 
 	let { service, health }: Props = $props();
+
+	const instanceTone = (state: InstanceState, health: string | null): Tone =>
+		state === 'running'
+			? health === 'healthy'
+				? 'success'
+				: health === 'unhealthy'
+					? 'danger'
+					: 'neutral'
+			: state === 'shed'
+				? 'warning'
+				: state === 'offline'
+					? 'danger'
+					: 'neutral';
 
 	const healthTone = $derived(
 		health?.state === 'healthy' ? 'success' : health?.state === 'unhealthy' ? 'danger' : 'neutral'
@@ -58,6 +73,25 @@
 			{/each}
 		</dd>
 	</div>
+	<div>
+		<dt>Placement</dt>
+		<dd>{describePlacement(service.placement)}</dd>
+	</div>
+	{#if service.instances?.length}
+		<div class="wide">
+			<dt>Nodes</dt>
+			<dd class="row">
+				{#each service.instances as instance (instance.node)}
+					<a class="instance" href="/fleet/{encodeURIComponent(instance.node)}">
+						{instance.node}
+						<Badge tone={instanceTone(instance.state, instance.health)}>
+							{instance.state === 'running' ? (instance.health ?? 'running') : instance.state}
+						</Badge>
+					</a>
+				{/each}
+			</dd>
+		</div>
+	{/if}
 	{#if health?.last_error}
 		<div class="wide">
 			<dt>Last health error</dt>
@@ -85,5 +119,10 @@
 	}
 	dd {
 		margin: 0.15rem 0 0;
+	}
+	.instance {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3rem;
 	}
 </style>

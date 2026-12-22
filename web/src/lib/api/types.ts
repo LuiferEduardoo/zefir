@@ -99,6 +99,11 @@ export interface ServiceBody {
 	stop_grace_secs?: number;
 	migrate_cmd?: string[];
 	domains?: string[];
+	/**
+	 * `node:<name>` or `tags:<tag>,<tag>`; `null` removes it (the default node).
+	 * Absent in a `PUT` keeps the current placement.
+	 */
+	placement?: string | null;
 }
 
 export interface Service {
@@ -115,6 +120,8 @@ export interface Service {
 	stop_grace_secs: number;
 	migrate_cmd: string[] | null;
 	domains: string[];
+	/** `node:<name>`, `tags:<tag>,<tag>` (sorted) or `null` for the default node. */
+	placement: string | null;
 	desired_state: string;
 	shed: boolean;
 	created_at: number;
@@ -166,9 +173,48 @@ export interface Deployment {
 	started_at: number;
 	finished_at: number | null;
 	error: string | null;
-	image: string | null;
+	image?: string | null;
+	/** The node it runs on (`null` for deployments recorded before the fleet). */
+	node_id?: string | null;
+	/** The name of its node (absent without one). */
+	node?: string;
+	/** The rollout it belongs to. */
+	rollout_id?: string | null;
 	/** Only in `GET /deployments`. */
 	service?: ServiceRef;
+}
+
+/** Narrows a deploy or rollback to some of the service's nodes. */
+export interface DeploymentTargets {
+	/** Keep the placed nodes with one of these names. */
+	nodes?: string[];
+	/** Keep the placed nodes carrying all of these tags. */
+	tags?: string[];
+}
+
+export type RolloutStatus = 'running' | 'succeeded' | 'partial' | 'failed';
+
+/** One node's deployment in the `202` answer of a deploy or rollback. */
+export interface RolloutDeploymentRef {
+	deployment_id: string;
+	node: string | null;
+	status: DeploymentStatus;
+	error: string | null;
+	url: string;
+}
+
+/** `GET /rollouts/{id}`. */
+export interface Rollout {
+	id: string;
+	status: RolloutStatus;
+	service: ServiceRef;
+	release_id: string;
+	image: string;
+	trigger: Deployment['trigger'];
+	started_at: number;
+	finished_at: number | null;
+	/** One deployment per node, by node name. */
+	deployments: Deployment[];
 }
 
 export interface DeploymentEvent {
@@ -181,6 +227,7 @@ export interface DeploymentAccepted {
 	deployment_id: string;
 	status: DeploymentStatus;
 	url: string;
+	rollout?: { id: string; status: RolloutStatus; url: string; deployments: RolloutDeploymentRef[] };
 }
 
 export interface Release {
@@ -247,6 +294,42 @@ export interface NodeInfo {
 	connected: boolean;
 	/** The monitoring hub's view of its heartbeats. */
 	heartbeat: NodeHeartbeat | null;
+}
+
+/** `GET /nodes/{node}`: the node and the services placed on it. */
+export interface NodeDetail extends NodeInfo {
+	services: ServiceRef[];
+}
+
+/** A node enrollment token (never its value). */
+export interface EnrollToken {
+	id: string;
+	/** The enrolled node's name; `null` lets the agent choose it. */
+	node_name: string | null;
+	tags: string[];
+	created_by: string | null;
+	created_at: number;
+	expires_at: number;
+	used_at: number | null;
+	node_id: string | null;
+}
+
+/** `POST /nodes/enroll-tokens`: the token, shown only once. */
+export interface CreatedEnrollToken extends EnrollToken {
+	token: string;
+	/** SHA-256 of the internal CA, pinned by the agent. */
+	ca_sha256: string;
+	/** `null` without `grpc.server_names`. */
+	grpc_url: string | null;
+	/** `null` when `grpc_url` is. */
+	install_command: string | null;
+	note: string;
+}
+
+export interface EnrollTokenBody {
+	name?: string;
+	tags?: string[];
+	ttl_secs?: number;
 }
 
 export type Severity = 'info' | 'warning' | 'critical';
@@ -338,6 +421,8 @@ export interface SheddingStatus {
 // ---- Server-Sent Events -------------------------------------------------
 
 export interface LogLine {
+	/** The node that produced it (absent on older servers). */
+	node: string | null;
 	stream: 'stdout' | 'stderr';
 	line: string;
 	at: number | null;

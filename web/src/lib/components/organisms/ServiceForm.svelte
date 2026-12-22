@@ -16,9 +16,22 @@
 		error: string | null;
 		onSubmit: () => void;
 		onCancel?: () => void;
+		/** Known node names and tags, suggested in the placement fields. */
+		nodeNames?: readonly string[];
+		nodeTags?: readonly string[];
 	}
 
-	let { draft = $bindable(), mode, errors, busy, error, onSubmit, onCancel }: Props = $props();
+	let {
+		draft = $bindable(),
+		mode,
+		errors,
+		busy,
+		error,
+		onSubmit,
+		onCancel,
+		nodeNames = [],
+		nodeTags = []
+	}: Props = $props();
 
 	const uid = $props.id();
 	const tierHelp: Record<string, string> = {
@@ -135,6 +148,50 @@
 					bind:value={draft.probe.unhealthyThreshold}
 				/>
 			</div>
+		{/if}
+	</fieldset>
+
+	<fieldset class="stack probe">
+		<legend>Placement</legend>
+		<Field
+			label="Runs on"
+			for="placement-{uid}"
+			hint={draft.placement.kind === 'default'
+				? 'The local node with serve --with-agent, otherwise the only node.'
+				: draft.placement.kind === 'tags'
+					? 'Every node carrying all of these tags.'
+					: undefined}
+		>
+			<select id="placement-{uid}" bind:value={draft.placement.kind}>
+				<option value="default">Default node</option>
+				<option value="node">One node</option>
+				<option value="tags">Nodes with tags</option>
+			</select>
+		</Field>
+		{#if draft.placement.kind === 'node'}
+			<TextField
+				label="Node"
+				spellcheck={false}
+				placeholder="edge-1"
+				list="placement-nodes-{uid}"
+				error={errors.placement}
+				bind:value={draft.placement.node}
+			/>
+			<datalist id="placement-nodes-{uid}">
+				{#each nodeNames as name (name)}<option value={name}></option>{/each}
+			</datalist>
+		{:else if draft.placement.kind === 'tags'}
+			<TextField
+				label="Tags"
+				spellcheck={false}
+				placeholder="prod, arm64"
+				hint={nodeTags.length ? `Known tags: ${nodeTags.join(', ')}` : 'Separated by commas or spaces.'}
+				error={errors.placement}
+				bind:value={draft.placement.tags}
+			/>
+		{/if}
+		{#if mode === 'update'}
+			<span class="small muted">Nodes that no longer match stop running the service; new ones run it after the next deploy.</span>
 		{/if}
 	</fieldset>
 

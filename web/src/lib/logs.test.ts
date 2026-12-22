@@ -32,6 +32,20 @@ describe('LogSession', () => {
 		expect(session.end).toEqual({ reason: 'eof' });
 	});
 
+	it('keeps the node of merged lines', async () => {
+		const session = new LogSession({
+			stream: fakeStream(async (emit) => {
+				emit({ event: 'log', data: JSON.stringify({ node: 'edge-1', stream: 'stdout', line: 'a', at: 1 }) });
+				emit(log('b'));
+			})
+		});
+		await session.start('/logs');
+		expect(session.lines.map((l) => [l.node, l.line])).toEqual([
+			['edge-1', 'a'],
+			[null, 'b']
+		]);
+	});
+
 	it('keeps at most `max` lines', async () => {
 		const session = new LogSession({
 			max: 2,
@@ -88,6 +102,9 @@ describe('log helpers', () => {
 
 	it('explains common statuses', () => {
 		expect(logErrorMessage(new ApiError(409, 'conflict'))).toMatch(/never been deployed/);
+		expect(logErrorMessage(new ApiError(409, 'service `api` is not placed on node `x`'))).toBe(
+			'service `api` is not placed on node `x`'
+		);
 		expect(logErrorMessage(new ApiError(500, 'boom'))).toBe('boom');
 		expect(logErrorMessage(new ApiError(503, 'no agent is attached'))).toBe('no agent is attached');
 	});

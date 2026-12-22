@@ -7,6 +7,7 @@ export interface NavItem {
 
 export const NAV: readonly NavItem[] = [
 	{ href: '/', label: 'Overview' },
+	{ href: '/fleet', label: 'Fleet' },
 	{ href: '/projects', label: 'Projects' },
 	{ href: '/deployments', label: 'Deployments' },
 	{ href: '/metrics', label: 'Metrics' },

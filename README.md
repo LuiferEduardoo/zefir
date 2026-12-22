@@ -16,7 +16,10 @@ Zefir gives you the parts of a PaaS that actually matter on a $5–$40 VPS — *
 > (rollouts); every node has its own metrics, health and shedding routes, and
 > service logs merge every node's output; the `zefir` CLI manages nodes and
 > enrollment tokens, takes `--node` and `deploy --target`, and follows a
-> rollout on every node.
+> rollout on every node; the dashboard has a Fleet page (per-node usage,
+> versions, certificate expiry, enrollment with a copyable install command),
+> a placement field, deploy targets, the node of every deployment and a node
+> filter for logs.
 > See [Roadmap](#roadmap).
 
 ## Why Zefir?

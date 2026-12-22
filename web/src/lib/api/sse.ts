@@ -19,7 +19,8 @@ export function parseLogLine(data: string): LogLine | null {
 	if (!obj || typeof obj.line !== 'string') return null;
 	const stream = obj.stream === 'stderr' ? 'stderr' : 'stdout';
 	const at = typeof obj.at === 'number' && Number.isFinite(obj.at) ? obj.at : null;
-	return { stream, line: obj.line, at };
+	const node = typeof obj.node === 'string' && obj.node ? obj.node : null;
+	return { node, stream, line: obj.line, at };
 }
 
 /** Parses an `end` event; unknown payloads count as an error end. */

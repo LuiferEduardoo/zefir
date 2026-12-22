@@ -19,6 +19,28 @@ describe('ServiceForm', () => {
 		expect(update).toContain('Save changes');
 	});
 
+	it('offers the placement, with suggestions for one node', () => {
+		const draft = { ...emptyDraft(), placement: { kind: 'node' as const, node: 'edge-1', tags: '' } };
+		const { body } = render(ServiceForm, {
+			props: {
+				draft,
+				mode: 'update',
+				errors: { placement: 'bad node' },
+				busy: false,
+				error: null,
+				onSubmit: noop,
+				nodeNames: ['edge-1', 'edge-2']
+			}
+		});
+		expect(body).toContain('Placement');
+		expect(body).toContain('Nodes with tags');
+		expect(body).toContain('<option value="edge-2">');
+		expect(body).toContain('bad node');
+		expect(render(ServiceForm, {
+			props: { draft: emptyDraft(), mode: 'create', errors: {}, busy: false, error: null, onSubmit: noop }
+		}).body).toContain('the only node');
+	});
+
 	it('marks existing variables as write-only', () => {
 		const draft = { ...emptyDraft(), env: [{ key: 'RUST_LOG', value: '', existing: true }] };
 		const { body } = render(ServiceForm, {

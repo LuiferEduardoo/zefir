@@ -10,6 +10,8 @@ export const MAX_LINE_BYTES = 16 * 1024;
 
 export interface LogEntry {
 	id: number;
+	/** The node that produced it, in merged streams. */
+	node: string | null;
 	stream: 'stdout' | 'stderr';
 	line: string;
 	at: number | null;
@@ -31,6 +33,8 @@ export function logErrorMessage(error: unknown): string {
 		// 503 is also "no agent attached": only the stream limit gets the advice.
 		if (error.status === 503 && /too many log streams/i.test(error.message))
 			return 'Too many log streams are open on the server (at most 32). Close another log view and retry.';
+		// A 409 naming a node: revoked, or not one of the service's nodes (`?node=`).
+		if (error.status === 409 && /\bnode\b/i.test(error.message)) return error.message;
 		if (error.status === 409) return 'This service has never been deployed: there is no container to read logs from.';
 		if (error.status === 404) return 'Unknown service.';
 	}

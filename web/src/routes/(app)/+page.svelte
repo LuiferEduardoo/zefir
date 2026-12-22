@@ -34,7 +34,7 @@
 
 	async function load() {
 		try {
-			[nodes] = await Promise.all([api.monitoring.nodes(), loadHealth(), loadAlerts()]);
+			[nodes] = await Promise.all([api.nodes.list(), loadHealth(), loadAlerts()]);
 			monitoringError = null;
 		} catch (e) {
 			monitoringError = e;

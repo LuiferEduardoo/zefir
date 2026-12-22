@@ -164,4 +164,39 @@ describe('endpoints', () => {
 		expect(calls.map((c) => c.init.body)).toEqual(['{}', '{"release_id":"r1"}']);
 		expect(calls[0].url).toBe('/api/v1/projects/shop/services/api/rollback');
 	});
+
+	it('sends deploy and rollback targets only when given', async () => {
+		const { makeApi } = await import('./endpoints.ts');
+		const { fetch, calls } = fakeFetch(() => json(202, { deployment_id: 'd', status: 'queued', url: '/x' }));
+		const api = makeApi(createClient({ fetch }));
+		await api.deployments.create('shop', 'api', 'img:1');
+		await api.deployments.create('shop', 'api', 'img:2', { nodes: ['edge-1'] });
+		await api.deployments.rollback('shop', 'api', undefined, { tags: ['prod'] });
+		expect(calls.map((c) => c.init.body)).toEqual([
+			'{"image":"img:1"}',
+			'{"image":"img:2","targets":{"nodes":["edge-1"]}}',
+			'{"targets":{"tags":["prod"]}}'
+		]);
+	});
+
+	it('addresses nodes and their enrollment tokens', async () => {
+		const { makeApi, streams } = await import('./endpoints.ts');
+		const { fetch, calls } = fakeFetch(() => json(200, {}));
+		const api = makeApi(createClient({ fetch }));
+		await api.nodes.get('edge-1');
+		await api.nodes.setTags('edge-1', ['prod']);
+		await api.nodes.revoke('edge-1');
+		await api.nodes.metrics('edge-1', { from: 1, to: 2, resolution: 'raw' });
+		await api.nodes.createEnrollToken({ name: 'edge-2', ttl_secs: 900 });
+		expect(calls.map((c) => [c.init.method, c.url, c.init.body ?? null])).toEqual([
+			['GET', '/api/v1/nodes/edge-1', null],
+			['PUT', '/api/v1/nodes/edge-1/tags', '{"tags":["prod"]}'],
+			['DELETE', '/api/v1/nodes/edge-1', null],
+			['GET', '/api/v1/nodes/edge-1/metrics?from=1&to=2&resolution=raw', null],
+			['POST', '/api/v1/nodes/enroll-tokens', '{"name":"edge-2","ttl_secs":900}']
+		]);
+		expect(streams.logs('/api/v1', 'shop', 'api', { follow: true, node: 'edge-1' })).toBe(
+			'/api/v1/projects/shop/services/api/logs?follow=true&node=edge-1'
+		);
+	});
 });

@@ -10,15 +10,21 @@ import type {
 	AuditEntry,
 	AuthStatus,
 	CreatedApiToken,
+	CreatedEnrollToken,
 	Deployment,
 	DeploymentAccepted,
 	DeploymentEvent,
+	DeploymentTargets,
+	EnrollToken,
+	EnrollTokenBody,
 	MaskedSecret,
 	MetricSeries,
+	NodeDetail,
 	NodeInfo,
 	Principal,
 	Project,
 	Release,
+	Rollout,
 	Scope,
 	Service,
 	ServiceBody,
@@ -115,8 +121,8 @@ export function makeApi(client: ApiClient) {
 				del(`${servicePath(project, service)}/secrets/${seg(key)}`)
 		},
 		deployments: {
-			create: (project: string, service: string, image: string) =>
-				post<DeploymentAccepted>(`${servicePath(project, service)}/deployments`, { image }),
+			create: (project: string, service: string, image: string, targets?: DeploymentTargets) =>
+				post<DeploymentAccepted>(`${servicePath(project, service)}/deployments`, targets ? { image, targets } : { image }),
 			listForService: (project: string, service: string, limit = 20) =>
 				get<Deployment[]>(`${servicePath(project, service)}/deployments`, { limit }),
 			list: (limit = 20) => get<Deployment[]>('/deployments', { limit }),
@@ -124,16 +130,31 @@ export function makeApi(client: ApiClient) {
 			events: (id: string) => get<DeploymentEvent[]>(`/deployments/${seg(id)}/events`),
 			releases: (project: string, service: string) =>
 				get<Release[]>(`${servicePath(project, service)}/releases`),
-			rollback: (project: string, service: string, releaseId?: string) =>
+			rollback: (project: string, service: string, releaseId?: string, targets?: DeploymentTargets) =>
 				// Always a JSON body: the server rejects an empty body sent as JSON.
-				post<DeploymentAccepted>(`${servicePath(project, service)}/rollback`, releaseId ? { release_id: releaseId } : {})
+				post<DeploymentAccepted>(`${servicePath(project, service)}/rollback`, {
+					...(releaseId ? { release_id: releaseId } : {}),
+					...(targets ? { targets } : {})
+				}),
+			rollout: (id: string) => get<Rollout>(`/rollouts/${seg(id)}`)
 		},
 		monitoring: {
 			hostMetrics: (query: MetricsQuery = {}) => get<MetricSeries>('/metrics/host', { ...query }),
 			health: () => get<ServiceHealth[]>('/health'),
-			nodes: () => get<NodeInfo[]>('/nodes'),
 			alerts: (query: { limit?: number; before?: number; open?: boolean } = {}) =>
 				get<Alert[]>('/alerts', { ...query, open: query.open ? true : undefined })
+		},
+		nodes: {
+			list: () => get<NodeInfo[]>('/nodes'),
+			get: (node: string) => get<NodeDetail>(`/nodes/${seg(node)}`),
+			revoke: (node: string) => del<NodeInfo>(`/nodes/${seg(node)}`),
+			setTags: (node: string, tags: string[]) => put<NodeInfo>(`/nodes/${seg(node)}/tags`, { tags }),
+			metrics: (node: string, query: MetricsQuery = {}) =>
+				get<MetricSeries>(`/nodes/${seg(node)}/metrics`, { ...query }),
+			health: (node: string) => get<ServiceHealth[]>(`/nodes/${seg(node)}/health`),
+			enrollTokens: () => get<EnrollToken[]>('/nodes/enroll-tokens'),
+			createEnrollToken: (body: EnrollTokenBody) => post<CreatedEnrollToken>('/nodes/enroll-tokens', body),
+			deleteEnrollToken: (id: string) => del(`/nodes/enroll-tokens/${seg(id)}`)
 		},
 		channels: {
 			list: () => get<AlertChannel[]>('/alert-channels'),
@@ -164,11 +185,12 @@ export const streams = {
 		base: string,
 		project: string,
 		service: string,
-		opts: { follow: boolean; tail?: number; since?: number }
+		opts: { follow: boolean; tail?: number; since?: number; node?: string }
 	): string => {
 		const params = new URLSearchParams({ follow: String(opts.follow) });
 		if (opts.tail !== undefined) params.set('tail', String(opts.tail));
 		if (opts.since !== undefined) params.set('since', String(opts.since));
+		if (opts.node) params.set('node', opts.node);
 		return `${base}${servicePath(project, service)}/logs?${params.toString()}`;
 	}
 };

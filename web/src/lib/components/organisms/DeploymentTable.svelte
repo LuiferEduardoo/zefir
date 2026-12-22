@@ -14,9 +14,13 @@
 		/** The service of a per-service listing (its items carry no service). */
 		service?: Pick<ServiceRef, 'project' | 'name'>;
 		empty?: string;
+		/** Show the node column (default: when any deployment names a node). */
+		showNode?: boolean;
 	}
 
-	let { deployments, showService = false, service, empty = 'No deployments yet.' }: Props = $props();
+	let { deployments, showService = false, service, empty = 'No deployments yet.', showNode }: Props = $props();
+
+	const nodeColumn = $derived(showNode ?? deployments.some((d) => d.node));
 
 	// `GET /deployments/{id}` does not name the service: pass it along for the detail page.
 	function href(d: Deployment): string {
@@ -36,6 +40,7 @@
 				<tr>
 					<th>Deployment</th>
 					{#if showService}<th>Service</th>{/if}
+					{#if nodeColumn}<th>Node</th>{/if}
 					<th>Status</th>
 					<th>Trigger</th>
 					<th>Started</th>
@@ -54,6 +59,11 @@
 								{#if d.service}
 									<a href="/projects{servicePath(d.service.project, d.service.name)}">{d.service.project}/{d.service.name}</a>
 								{/if}
+							</td>
+						{/if}
+						{#if nodeColumn}
+							<td>
+								{#if d.node}<a href="/fleet/{encodeURIComponent(d.node)}">{d.node}</a>{:else}<span class="muted">—</span>{/if}
 							</td>
 						{/if}
 						<td>

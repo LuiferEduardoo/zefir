@@ -1,20 +1,31 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import type { Deployment, MaskedSecret, Release, Service, ServiceHealth } from '#lib/api/types.ts';
+	import type {
+		Deployment,
+		DeploymentAccepted,
+		DeploymentTargets,
+		MaskedSecret,
+		NodeInfo,
+		Release,
+		Service,
+		ServiceHealth
+	} from '#lib/api/types.ts';
 	import Button from '#lib/components/atoms/Button.svelte';
 	import AsyncState from '#lib/components/molecules/AsyncState.svelte';
 	import ConfirmButton from '#lib/components/molecules/ConfirmButton.svelte';
 	import Notice from '#lib/components/molecules/Notice.svelte';
 	import PageHeader from '#lib/components/molecules/PageHeader.svelte';
 	import SecretOnce from '#lib/components/molecules/SecretOnce.svelte';
+	import TargetsPicker from '#lib/components/molecules/TargetsPicker.svelte';
 	import Section from '#lib/components/molecules/Section.svelte';
 	import DeploymentTable from '#lib/components/organisms/DeploymentTable.svelte';
 	import ReleaseList from '#lib/components/organisms/ReleaseList.svelte';
 	import SecretsPanel from '#lib/components/organisms/SecretsPanel.svelte';
 	import ServiceForm from '#lib/components/organisms/ServiceForm.svelte';
 	import ServiceSummary from '#lib/components/organisms/ServiceSummary.svelte';
-	import { isTerminal } from '#lib/deployments.ts';
+	import { isTerminal, rolloutSummary, targetsBody } from '#lib/deployments.ts';
+	import { activeNodes } from '#lib/nodes.ts';
 	import { poll } from '#lib/poll.ts';
 	import { draftFromService, draftToBody, emptyDraft, type DraftErrors } from '#lib/service-form.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
@@ -39,6 +50,11 @@
 	let draft = $state(emptyDraft());
 	let errors = $state<DraftErrors>({});
 	let webhookSecret = $state<string | null>(null);
+	let targetNodes = $state<string[]>([]);
+	let targetTags = $state('');
+	let targetsError = $state<string | null>(null);
+	/** Registered nodes, suggested by the placement field. */
+	let fleet = $state<NodeInfo[]>([]);
 
 	const control = new Action();
 	const deploy = new Action();
@@ -81,6 +97,9 @@
 		void serviceName;
 		editing = false;
 		webhookSecret = null;
+		targetNodes = [];
+		targetTags = '';
+		targetsError = null;
 		void load();
 	});
 
@@ -123,23 +142,38 @@
 		}
 	}
 
+	/** The chosen deploy targets; `null` when they are invalid. */
+	function chosenTargets(): { targets: DeploymentTargets | undefined } | null {
+		const { targets, error } = targetsBody(targetNodes, targetTags);
+		targetsError = error;
+		return error ? null : { targets };
+	}
+
+	async function queued(kind: string, accepted: DeploymentAccepted) {
+		const refs = accepted.rollout?.deployments ?? [];
+		const failed = refs.filter((d) => d.status === 'failed');
+		toasts.push(
+			`${kind} queued${rolloutSummary(refs.map((d) => d.node))}.${failed.length ? ` Failed at once on ${failed.map((d) => `${d.node ?? '?'} (${d.error ?? 'failed'})`).join(', ')}.` : ''}`
+		);
+		await refreshDeployments().catch(() => {});
+	}
+
 	async function triggerDeploy(event: SubmitEvent) {
 		event.preventDefault();
 		const target = image.trim();
-		if (!target) return;
-		const accepted = await deploy.run(() => api.deployments.create(projectName, serviceName, target));
-		if (accepted) {
-			toasts.push('Deployment queued.');
-			await refreshDeployments().catch(() => {});
-		}
+		const chosen = chosenTargets();
+		if (!target || !chosen) return;
+		const accepted = await deploy.run(() => api.deployments.create(projectName, serviceName, target, chosen.targets));
+		if (accepted) await queued('Deployment', accepted);
 	}
 
 	async function rollback(release?: Release) {
-		const accepted = await deploy.run(() => api.deployments.rollback(projectName, serviceName, release?.id));
-		if (accepted) {
-			toasts.push('Rollback queued.');
-			await refreshDeployments().catch(() => {});
-		}
+		const chosen = chosenTargets();
+		if (!chosen) return;
+		const accepted = await deploy.run(() =>
+			api.deployments.rollback(projectName, serviceName, release?.id, chosen.targets)
+		);
+		if (accepted) await queued('Rollback', accepted);
 	}
 
 	function startEditing() {
@@ -148,6 +182,10 @@
 		errors = {};
 		save.reset();
 		editing = true;
+		void api.nodes
+			.list()
+			.then((nodes) => (fleet = activeNodes(nodes)))
+			.catch(() => {});
 	}
 
 	async function saveService() {
@@ -242,6 +280,14 @@
 					onConfirm={() => rollback()}>Roll back</ConfirmButton
 				>
 			</form>
+			{#if (service.instances?.length ?? 0) > 1}
+				<TargetsPicker
+					nodes={service.instances?.map((i) => i.node) ?? []}
+					bind:selected={targetNodes}
+					bind:tags={targetTags}
+					error={targetsError}
+				/>
+			{/if}
 			{#if running}<Notice>A deployment is in progress; this page follows it.</Notice>{/if}
 			{#if service.shed}
 				<Notice tone="warning">
@@ -270,6 +316,8 @@
 					error={save.error}
 					onSubmit={saveService}
 					onCancel={() => (editing = false)}
+					nodeNames={fleet.map((n) => n.name)}
+					nodeTags={[...new Set(fleet.flatMap((n) => n.tags))].sort()}
 				/>
 			{:else}
 				<dl class="config small">

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deploymentDuration, isTerminal, statusTone } from './deployments.ts';
+import { deploymentDuration, isTerminal, rolloutSummary, rolloutTone, statusTone, targetsBody } from './deployments.ts';
 
 describe('deployments', () => {
 	it('knows terminal statuses and tones', () => {
@@ -14,5 +14,29 @@ describe('deployments', () => {
 	it('measures running and finished deployments', () => {
 		expect(deploymentDuration({ started_at: 1000, finished_at: 4000 }, 9000)).toBe(3000);
 		expect(deploymentDuration({ started_at: 1000, finished_at: null }, 9000)).toBe(8000);
+	});
+
+	it('gives rollouts a tone', () => {
+		expect(rolloutTone('running')).toBe('info');
+		expect(rolloutTone('succeeded')).toBe('success');
+		expect(rolloutTone('partial')).toBe('warning');
+		expect(rolloutTone('failed')).toBe('danger');
+	});
+
+	it('builds targets only when something narrows the rollout', () => {
+		expect(targetsBody([], '  ')).toEqual({ targets: undefined, error: null });
+		expect(targetsBody(['edge-2', 'edge-1', 'edge-2'], '')).toEqual({
+			targets: { nodes: ['edge-1', 'edge-2'] },
+			error: null
+		});
+		expect(targetsBody([], 'prod, arm64 prod')).toEqual({ targets: { tags: ['arm64', 'prod'] }, error: null });
+		expect(targetsBody(['edge-1'], 'Prod').error).toMatch(/"Prod"/);
+	});
+
+	it('summarizes the nodes of a rollout', () => {
+		expect(rolloutSummary([])).toBe('');
+		expect(rolloutSummary([null])).toBe('');
+		expect(rolloutSummary(['edge-1'])).toBe(' on edge-1');
+		expect(rolloutSummary(['edge-1', 'edge-2'])).toBe(' on 2 nodes (edge-1, edge-2)');
 	});
 });

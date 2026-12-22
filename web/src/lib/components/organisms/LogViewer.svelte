@@ -16,9 +16,22 @@
 		showTimestamps: boolean;
 		filter: string;
 		streamFilter: 'all' | 'stdout' | 'stderr';
+		/** Prefix each line with its node (merged streams of several nodes). */
+		showNode?: boolean;
 	}
 
-	let { lines, status, end, error, dropped, autoscroll, showTimestamps, filter, streamFilter }: Props = $props();
+	let {
+		lines,
+		status,
+		end,
+		error,
+		dropped,
+		autoscroll,
+		showTimestamps,
+		filter,
+		streamFilter,
+		showNode = false
+	}: Props = $props();
 
 	let viewport = $state<HTMLDivElement | null>(null);
 
@@ -52,6 +65,7 @@
 		{#each visible as entry (entry.id)}
 			<div class="line {entry.stream}">
 				{#if showTimestamps}<span class="ts">{formatClock(entry.at, true)}</span>{/if}
+				{#if showNode && entry.node}<span class="node">[{entry.node}]</span>{/if}
 				<span class="text">{entry.line}</span>
 				{#if entry.truncated}<span class="cut" title="Line longer than 16 KiB, truncated by the server">truncated</span>{/if}
 			</div>
@@ -111,6 +125,10 @@
 		color: #7d8794;
 		flex: none;
 		user-select: none;
+	}
+	.node {
+		color: #79c0ff;
+		flex: none;
 	}
 	.text {
 		flex: 1;

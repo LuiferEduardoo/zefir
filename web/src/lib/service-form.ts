@@ -5,7 +5,49 @@
 // current value") unless the user typed a new value.
 
 import type { Service, ServiceBody, Tier } from './api/types.ts';
+import { parseSlugList } from './nodes.ts';
 import { validateEnvKey, validateSlug } from './validation.ts';
+
+/** Where a service runs: the default node, one named node, or every node with all of some tags. */
+export type PlacementKind = 'default' | 'node' | 'tags';
+
+export interface PlacementDraft {
+	kind: PlacementKind;
+	node: string;
+	/** Comma- or space-separated. */
+	tags: string;
+}
+
+/** Reads the API form (`node:<name>`, `tags:a,b` or `null`). */
+export function parsePlacement(placement: string | null | undefined): PlacementDraft {
+	if (placement?.startsWith('node:')) return { kind: 'node', node: placement.slice(5), tags: '' };
+	if (placement?.startsWith('tags:')) return { kind: 'tags', node: '', tags: placement.slice(5).split(',').join(', ') };
+	return { kind: 'default', node: '', tags: '' };
+}
+
+/** Builds the API form of a placement draft; `null` is the default node. */
+export function placementValue(draft: PlacementDraft): { value: string | null; error: string | null } {
+	if (draft.kind === 'node') {
+		const node = draft.node.trim();
+		const error = validateSlug(node);
+		return error ? { value: null, error } : { value: `node:${node}`, error: null };
+	}
+	if (draft.kind === 'tags') {
+		const { values, error } = parseSlugList(draft.tags);
+		if (error) return { value: null, error };
+		if (!values.length) return { value: null, error: 'Name at least one tag.' };
+		return { value: `tags:${values.join(',')}`, error: null };
+	}
+	return { value: null, error: null };
+}
+
+/** A placement for people: "default node", "node edge-1", "nodes tagged prod + arm64". */
+export function describePlacement(placement: string | null | undefined): string {
+	const draft = parsePlacement(placement);
+	if (draft.kind === 'node') return `node ${draft.node}`;
+	if (draft.kind === 'tags') return `nodes tagged ${draft.tags.split(', ').join(' + ')}`;
+	return 'default node';
+}
 
 export interface EnvRow {
 	key: string;
@@ -37,6 +79,7 @@ export interface ServiceDraft {
 	stopGraceSecs: string;
 	/** One argument per line; empty for none. */
 	migrateCmd: string;
+	placement: PlacementDraft;
 }
 
 export type DraftErrors = Partial<Record<string, string>>;
@@ -61,7 +104,8 @@ export function emptyDraft(): ServiceDraft {
 			unhealthyThreshold: '3'
 		},
 		stopGraceSecs: '20',
-		migrateCmd: ''
+		migrateCmd: '',
+		placement: { kind: 'default', node: '', tags: '' }
 	};
 }
 
@@ -92,7 +136,8 @@ export function draftFromService(service: Service): ServiceDraft {
 				}
 			: draft.probe,
 		stopGraceSecs: str(service.stop_grace_secs),
-		migrateCmd: (service.migrate_cmd ?? []).join('\n')
+		migrateCmd: (service.migrate_cmd ?? []).join('\n'),
+		placement: parsePlacement(service.placement)
 	};
 }
 
@@ -189,6 +234,12 @@ export function draftToBody(
 		.map((line) => line.trim())
 		.filter(Boolean);
 	if (cmd.length) body.migrate_cmd = cmd;
+
+	// A new service without a placement runs on the default node; an update
+	// always sends it (`null` removes it), since absent would keep the old one.
+	const placement = placementValue(draft.placement);
+	if (placement.error) errors.placement = placement.error;
+	else if (placement.value !== null || mode === 'update') body.placement = placement.value;
 
 	return { body: Object.keys(errors).length ? null : body, errors };
 }

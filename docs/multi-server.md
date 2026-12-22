@@ -79,7 +79,9 @@ curl -X POST https://zefir.example.com/api/v1/nodes/enroll-tokens \
   -d '{"name": "edge-1", "tags": ["prod"]}'
 ```
 
-or on the Control Plane host:
+or from the dashboard's **Fleet** page (**Enroll a node**, see
+[dashboard](dashboard.md)), which shows the install command once with a copy
+button, or on the Control Plane host:
 
 ```bash
 zefir-control node token create --name edge-1 --tag prod

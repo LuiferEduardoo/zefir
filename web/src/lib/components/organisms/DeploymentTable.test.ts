@@ -26,6 +26,16 @@ describe('DeploymentTable', () => {
 		expect(body).toContain('4s');
 	});
 
+	it('shows the node column when deployments name their node', () => {
+		const withNode = render(DeploymentTable, {
+			props: { deployments: [{ ...deployment, node: 'edge-1' }, { ...deployment, id: 'dep-2' }] }
+		}).body;
+		expect(withNode).toContain('>Node<');
+		expect(withNode).toContain('href="/fleet/edge-1"');
+		const without = render(DeploymentTable, { props: { deployments: [deployment] } }).body;
+		expect(without).not.toContain('>Node<');
+	});
+
 	it('renders the empty state', () => {
 		const { body } = render(DeploymentTable, { props: { deployments: [], empty: 'Nothing here.' } });
 		expect(body).toContain('Nothing here.');

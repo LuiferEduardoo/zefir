@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { Service } from './api/types.ts';
-import { draftFromService, draftToBody, emptyDraft } from './service-form.ts';
+import {
+	describePlacement,
+	draftFromService,
+	draftToBody,
+	emptyDraft,
+	parsePlacement,
+	placementValue
+} from './service-form.ts';
 
 const service: Service = {
 	id: 's1',
@@ -23,6 +30,7 @@ const service: Service = {
 	stop_grace_secs: 20,
 	migrate_cmd: ['./api', 'migrate'],
 	domains: ['api.example.com'],
+	placement: 'tags:arm64,prod',
 	desired_state: 'running',
 	shed: false,
 	created_at: 0,
@@ -50,7 +58,8 @@ describe('service form', () => {
 				unhealthy_threshold: 3
 			},
 			stop_grace_secs: 20,
-			migrate_cmd: ['./api', 'migrate']
+			migrate_cmd: ['./api', 'migrate'],
+			placement: 'tags:arm64,prod'
 		});
 	});
 
@@ -95,5 +104,40 @@ describe('service form', () => {
 		const { errors } = draftToBody(draft, 'create');
 		expect(errors.domains).toBeDefined();
 		expect(errors['probe.port']).toBeDefined();
+	});
+
+	it('removes the placement of an updated service set back to the default node', () => {
+		const draft = draftFromService(service);
+		draft.placement = { kind: 'default', node: '', tags: '' };
+		expect(draftToBody(draft, 'update').body?.placement).toBeNull();
+		const created = draftToBody({ ...draft, name: 'new' }, 'create').body;
+		expect(created && 'placement' in created).toBe(false);
+	});
+
+	it('validates the placement', () => {
+		const draft = { ...emptyDraft(), name: 'w', image: 'w:1' };
+		draft.placement = { kind: 'node', node: 'Edge', tags: '' };
+		expect(draftToBody(draft, 'create').errors.placement).toBeDefined();
+		draft.placement = { kind: 'tags', node: '', tags: ' , ' };
+		expect(draftToBody(draft, 'create').errors.placement).toBe('Name at least one tag.');
+		draft.placement = { kind: 'node', node: 'edge-1', tags: '' };
+		expect(draftToBody(draft, 'create').body?.placement).toBe('node:edge-1');
+	});
+});
+
+describe('placement', () => {
+	it('round-trips the API form', () => {
+		expect(parsePlacement(null)).toEqual({ kind: 'default', node: '', tags: '' });
+		expect(parsePlacement('node:edge-1')).toEqual({ kind: 'node', node: 'edge-1', tags: '' });
+		expect(parsePlacement('tags:arm64,prod')).toEqual({ kind: 'tags', node: '', tags: 'arm64, prod' });
+		for (const value of ['node:edge-1', 'tags:arm64,prod'])
+			expect(placementValue(parsePlacement(value))).toEqual({ value, error: null });
+		expect(placementValue(parsePlacement(null))).toEqual({ value: null, error: null });
+	});
+
+	it('describes placements for people', () => {
+		expect(describePlacement(null)).toBe('default node');
+		expect(describePlacement('node:edge-1')).toBe('node edge-1');
+		expect(describePlacement('tags:arm64,prod')).toBe('nodes tagged arm64 + prod');
 	});
 });

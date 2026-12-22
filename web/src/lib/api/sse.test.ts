@@ -3,15 +3,17 @@ import { isLiveEventType, parseLiveEvent, parseLogEnd, parseLogLine } from './ss
 
 describe('parseLogLine', () => {
 	it('parses a log event', () => {
-		expect(parseLogLine('{"stream":"stderr","line":"boom","at":1767225600123}')).toEqual({
+		expect(parseLogLine('{"node":"edge-1","stream":"stderr","line":"boom","at":1767225600123}')).toEqual({
+			node: 'edge-1',
 			stream: 'stderr',
 			line: 'boom',
 			at: 1767225600123
 		});
 	});
 
-	it('defaults the stream and keeps a null timestamp', () => {
+	it('defaults the stream and keeps a null timestamp and node', () => {
 		expect(parseLogLine('{"stream":"weird","line":"x","at":null}')).toEqual({
+			node: null,
 			stream: 'stdout',
 			line: 'x',
 			at: null

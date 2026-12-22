@@ -7,7 +7,7 @@
 	import PageHeader from '#lib/components/molecules/PageHeader.svelte';
 	import LogViewer from '#lib/components/organisms/LogViewer.svelte';
 	import { LogSession } from '#lib/logs.svelte.ts';
-	import { session } from '#lib/stores/session.svelte.ts';
+	import { api, session } from '#lib/stores/session.svelte.ts';
 	import { onDestroy, untrack } from 'svelte';
 
 	const projectName = $derived(page.params.project ?? '');
@@ -27,6 +27,10 @@
 	let streamFilter = $state<'all' | 'stdout' | 'stderr'>('all');
 	let showTimestamps = $state(true);
 	let autoscroll = $state(true);
+	/** '' reads every node of the service, merged. */
+	let node = $state('');
+	/** The nodes the service is placed on. */
+	let nodes = $state<string[]>([]);
 
 	const logs = new LogSession({ onUnauthorized: () => session.expire() });
 
@@ -38,18 +42,32 @@
 		const url = streams.logs(API_BASE, projectName, serviceName, {
 			follow,
 			tail: Number(tail),
-			since: range?.ms ? Date.now() - range.ms : undefined
+			since: range?.ms ? Date.now() - range.ms : undefined,
+			node: node || undefined
 		});
 		logs.clear();
 		void logs.start(url);
 	}
 
-	// (Re)open when the service changes.
+	// (Re)open when the service changes, reading every node.
 	$effect(() => {
-		void projectName;
-		void serviceName;
-		untrack(open);
+		const project = projectName;
+		const service = serviceName;
+		untrack(() => {
+			node = '';
+			nodes = [];
+			open();
+		});
+		api.services
+			.get(project, service)
+			.then((s) => {
+				if (project === projectName && service === serviceName) nodes = (s.instances ?? []).map((i) => i.node);
+			})
+			.catch(() => {});
 	});
+
+	// Merged lines name their node; a single node's do not need to.
+	const showNode = $derived(!node && (nodes.length > 1 || new Set(logs.lines.map((l) => l.node)).size > 1));
 
 	onDestroy(() => logs.stop());
 
@@ -59,7 +77,7 @@
 
 <PageHeader
 	title="Logs"
-	subtitle="Output of the live container of {projectName}/{serviceName}."
+	subtitle="Output of the live containers of {projectName}/{serviceName}{node ? ` on ${node}` : ''}."
 	breadcrumbs={[
 		{ href: '/projects', label: 'Projects' },
 		{ href: `/projects/${encodeURIComponent(projectName)}`, label: projectName },
@@ -82,6 +100,14 @@
 			{#each SINCE as option (option.id)}<option value={option.id}>{option.label}</option>{/each}
 		</select>
 	</Field>
+	{#if nodes.length > 1}
+		<Field label="Node" for="node-{uid}">
+			<select id="node-{uid}" bind:value={node}>
+				<option value="">All nodes (merged)</option>
+				{#each nodes as name (name)}<option value={name}>{name}</option>{/each}
+			</select>
+		</Field>
+	{/if}
 	<label class="check small"><input type="checkbox" bind:checked={follow} /> Follow new output</label>
 	<div class="row">
 		<Button type="submit" variant="primary">{logs.active ? 'Restart' : 'Open'}</Button>
@@ -111,6 +137,7 @@
 	{showTimestamps}
 	{filter}
 	{streamFilter}
+	{showNode}
 />
 
 <style>
