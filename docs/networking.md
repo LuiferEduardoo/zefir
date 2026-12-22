@@ -185,10 +185,12 @@ The Docker socket is likewise only ever accessed by the agent.
 
 ## Known limitations
 
-- No installer sets up the `zefir-caddy` container and its socket directory yet
-  (the node installer, [`install.sh`](multi-server.md#install-script), installs
-  only the agent; the interactive installer of plan 0002 M6e will); the command
-  above is the manual equivalent.
+- [`zefir install`](installation.md#what-it-changes) sets up the `zefir-caddy`
+  container (socket mode `0666` inside the `0750` `/run/zefir`, owned by
+  `zefir`) and the `zefir-edge` network, unless ports 80/443 are held by
+  another server; the node installer [`install.sh`](multi-server.md#install-script)
+  run without a terminal installs only the agent. The command above is the
+  manual equivalent.
 - Siblings reach a service by its project-network alias (its service name). During
   a deployment the live container and the candidate both carry the alias, so
   siblings may already reach the candidate while it is being probed.

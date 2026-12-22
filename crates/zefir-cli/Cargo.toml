@@ -12,13 +12,19 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+zefir-domain.workspace = true
+# Read-only discovery of the host for `zefir install` (Docker, nginx, /proc).
+zefir-adapters = { workspace = true, default-features = false, features = ["discovery"] }
+async-trait.workspace = true
 clap.workspace = true
+ratatui.workspace = true
+rustix = { workspace = true, features = ["process"] }
 futures-util.workspace = true
 reqwest = { workspace = true, features = ["rustls", "stream", "query"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-std", "io-util", "signal"] }
+tokio = { workspace = true, features = ["io-std", "io-util", "signal", "sync"] }
 toml.workspace = true
 rpassword.workspace = true
 

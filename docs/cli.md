@@ -3,7 +3,9 @@
 `zefir` is the command-line client of the Control Plane: it lists, deploys, rolls
 back, starts and stops services, streams logs, manages secrets and the nodes of
 the fleet, and shows health, metrics, alerts and Priority Shedding. It is a token client of the
-[HTTP API](api.md): everything it does, a script can do with `curl`.
+[HTTP API](api.md): everything it does, a script can do with `curl`. The
+exception is `zefir install`, which [installs Zefir](installation.md) on the
+server it runs on.
 
 ## Quick path
 
@@ -64,6 +66,23 @@ Services are always addressed as `<project>/<service>`. Every command has `--hel
 | `nodes tags set N TAG… \| --clear` | Replace (or clear) a node's tags; services placed by tag follow at once | `admin` |
 | `nodes revoke N` | Revoke a remote node for good (its certificates are refused) | `admin` |
 | `events [--metrics]` | Live events (health changes, alerts, shedding…), one line each | `read` |
+| `install [--mode M] [flags] [--yes] [--dry-run]` | Install Zefir on this server (all-in-one or agent), interactively on a terminal; see [installation](installation.md) | — (local, root) |
+
+## Installing a server
+
+`zefir install` is the one command that talks to the local host instead of
+the API: run as root, it checks the server, writes the configuration, starts
+`zefir-control` (all-in-one) or enrolls and starts `zefir-agent`, and lists
+the Docker + nginx workloads it could migrate. On a terminal it is a
+full-screen installer (ratatui) that prints the equivalent command at the
+end; with flags and `--yes` it runs unattended; `--dry-run` only prints. The
+enrollment token comes from `ZEFIR_ENROLL_TOKEN` (or `--token` typed on the
+command line, never from `ZEFIR_TOKEN`). See [installation](installation.md).
+
+```bash
+sudo zefir install                                   # interactive
+sudo zefir install --mode all-in-one --domain cp.example.com --dry-run
+```
 
 ## Deploying from a script
 

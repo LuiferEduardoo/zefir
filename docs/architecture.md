@@ -26,11 +26,13 @@ flowchart TD
 | `zefir-agent` | Application | Per-node use cases: `Deployer` (blue-green deployments, rollback, crash recovery, image pruning; see [`deployments.md`](deployments.md)), `ServiceManager` (start/stop/restart/remove, route sync), `monitor::Monitor` (metrics, health, crash loops, heartbeats; see [`monitoring.md`](monitoring.md)) and `Shedder` (Priority Shedding; see [`shedding.md`](shedding.md)). `node` holds a node's configuration (`NodeConfig`), its wiring to the real adapters (`NodeRuntime`) and the shed-aware operations every transport delegates to (`NodeOps`). `remote` holds a remote node's autonomy: `LocalWorkloads` (services from the cached desired state), the idempotent `CommandExecutor`, the `OutboxDeploymentRepository` decorator, startup recovery of interrupted deployments and the `Session` with the Control Plane (`Hello`, outbox flush and `Ack`, command/query dispatch, prioritized log streams, reconnect with backoff; the monitor reports through its `StreamLink`). `remote::TlsDial` dials the Control Plane over TCP and mutual TLS (reloadable after a renewal), `remote::enroll` enrolls a node with its first contact pinned to the CA fingerprint (`adapters::tls::PinnedCaVerifier`), `remote::CertificateRenewer` renews an enrolled node's certificate at two thirds of its lifetime, and `remote::AgentConfig` is the binary's configuration. The `test-support` feature exports in-memory port doubles (`testing`). Library + binary (`zefir-agent enroll` and `zefir-agent run`, a remote node's agent). |
 | `zefir-control` | Application | Control Plane: HTTP API (axum), signed deploy webhooks, API tokens, deploy queue, crash recovery at startup, alert routing, the embedded [dashboard](dashboard.md) (built from `web/`, served as the router fallback) and the node installer `deploy/install.sh` (compiled in, served at `GET /install.sh`). Talks to agents through the `NodeAgent` seam (`InProcessAgent` in all-in-one mode, a thin wrapper over `zefir_agent::node::NodeOps`; `fleet::RemoteAgent` for a remote node). `fleet` serves the gRPC `AgentService` to remote agents (`FleetServer`), writes node liveness, upserts their deployment snapshots (`ProgressSink`) and holds the `AgentDirectory` the use cases route through (see [The fleet](#the-fleet)). `grpc` serves it on the `[grpc]` listener over mutual TLS, with a server certificate the internal CA issues and renews in memory (`SelfIssuedCertificate`) or operator files, and identifies nodes by their client certificate (`CertificateAuthenticator`). `app::enroll` holds node enrollment (one-time tokens, the `Enroll` and `RenewCertificate` use cases behind the `fleet::Enrollment` seam) and `app::fleet` node revocation. Library + binary. |
 | `zefir-proto` | Protocol | The `zefir.agent.v1` gRPC `AgentService` for remote agents: the `.proto` file and the generated tonic/prost code. |
-| `zefir-cli` | Application | The `zefir` command-line client: a token client of the HTTP API (see [CLI](cli.md)). |
+| `zefir-cli` | Application | The `zefir` command-line client: a token client of the HTTP API (see [CLI](cli.md)), and `zefir install`, the interactive installer (ratatui + crossterm, only in this crate): a pure state machine (`install::wizard`) drawn by `install::view`, host facts read through the `HostProbe` seam (Docker and nginx discovery, `/proc` through `HostInspector`), planned `Step`s applied through `HostActions`, and the migration handed to the `MigrationExecutor` port (see [installation](installation.md)). |
 
 Outside the crates, `web/` holds the dashboard and `deploy/` the node installer
-(`install.sh`, POSIX `sh`) and the agent's hardened systemd unit
-(`systemd/zefir-agent.service`); see [multi-server](multi-server.md#install-script).
+(`install.sh`, POSIX `sh`) and the hardened systemd units of the agent and
+the Control Plane (`systemd/zefir-agent.service`, `systemd/zefir-control.service`,
+installed by `zefir install`); see [multi-server](multi-server.md#install-script)
+and [installation](installation.md).
 
 ## The dependency rule
 
@@ -330,7 +332,18 @@ prints the main file and then each included file after a
 `discovery::nginx::parse` splices every included file back (globs in sorted
 order, relative paths from the main file's directory), keeps an include it
 cannot resolve for the planner to report, and records each directive's
-`file:line`.
+`file:line`. `discovery::ProcHost` (the `HostInspector` port) reads the host's
+own addresses (for `Planner::with_host_addresses`) and its listening sockets
+from `/proc`.
+
+The installer (`zefir install`) finds nginx on the host or in a container
+whose image is nginx (`migration::find_nginx_container`), lets the operator
+pick candidates, and hands a `MigrationSelection` (plan, selected candidates,
+where nginx runs, the loopback port for the sites it keeps) to the
+`ports::MigrationExecutor`: `preflight` before the summary is confirmed (no
+change), then `migrate` with progress events. The executor (deploy, traffic
+switch, rollback) is unit 27 of plan 0002; until then the installer's
+`PendingExecutor` refuses any non-empty selection in `preflight`.
 
 ## Error handling
 

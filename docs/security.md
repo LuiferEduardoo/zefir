@@ -302,6 +302,21 @@ root on a new node, so:
   configuration is `0640 root:zefir`, the TLS directory `0700` and its files
   `0600`, owned by `zefir`.
 
+`zefir install` ([installation](installation.md)) follows the same rules:
+
+- Discovery is read-only (Docker listing and inspection, `/proc`, `nginx -T`
+  on the host or through `docker exec`); nothing changes before the summary
+  is confirmed or `--yes` is given.
+- The enrollment token comes from `ZEFIR_ENROLL_TOKEN` (or `--token` typed on
+  the command line), is masked in the form, redacted in every summary and
+  `Debug` output, never written to a file, and reaches `zefir-agent enroll`
+  only through its environment.
+- `zefir-control.service` runs the Control Plane as `zefir` under the same
+  sandbox as the agent; the master key is `0600`, owned by `zefir`.
+- The Caddy container publishes only 80/443; its Admin API is a Unix socket
+  (mode `0666`) inside `/run/zefir`, which is `0750` and owned by `zefir`, so
+  only root and `zefir` reach it, and no service can mount it (bind policy).
+
 ## Caddy Admin API
 
 The Admin API can rewrite all routing (and therefore intercept all traffic), so it

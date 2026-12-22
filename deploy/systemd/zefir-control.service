@@ -1,0 +1,56 @@
+# The Zefir Control Plane with its embedded agent (all-in-one mode, see
+# docs/installation.md).
+# Installed by `zefir install` as /etc/systemd/system/zefir-control.service.
+[Unit]
+Description=Zefir Control Plane
+Documentation=https://github.com/LuiferEduardoo/zefir/blob/main/docs/installation.md
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=simple
+User=zefir
+Group=zefir
+# The Docker socket: membership of the docker group is root-equivalent on the
+# host (see docs/security.md).
+SupplementaryGroups=docker
+ExecStart=/usr/local/bin/zefir-control --config /etc/zefir/zefir.toml serve --with-agent
+Restart=on-failure
+# Running deployments finish before it stops.
+TimeoutStopSec=5min
+RestartSec=5s
+# /var/lib/zefir: cp.db, agent.db. /run/zefir: the Caddy Admin API
+# socket directory, kept across restarts because the Caddy container mounts it.
+StateDirectory=zefir
+StateDirectoryMode=0750
+RuntimeDirectory=zefir
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0077
+
+# Hardening: the Control Plane talks to Docker, Caddy, its agents and
+# notification endpoints; it reads /etc/zefir (master key, configuration).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/zefir /run/zefir
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

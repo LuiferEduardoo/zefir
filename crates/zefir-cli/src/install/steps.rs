@@ -1,0 +1,764 @@
+//! The installation as a list of [`Step`]s, planned from the options and the
+//! host facts (pure): the summary shows them, a dry run prints them, and
+//! [`super::exec::run_steps`] applies them.
+//!
+//! The steps mirror `deploy/install.sh` (user, directories, unit, enrollment,
+//! configuration, `systemctl`) and add what a node needs to serve traffic:
+//! the `zefir-edge` network and the Caddy edge container with its Admin API
+//! on a Unix socket under `/run/zefir/caddy` (docs/networking.md).
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use zefir_domain::NodeTag;
+
+use super::facts::{HostFacts, web_ports_available};
+use super::options::{DEFAULT_DATA_DIR, EnrollToken, InstallOptions, Mode, shell_quote};
+use super::paths;
+
+/// One host change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// `useradd --system` the service user, with `home` as home directory.
+    CreateUser {
+        /// The user (and its group).
+        name: String,
+        /// Its home directory (not created).
+        home: PathBuf,
+    },
+    /// Create a directory (and its parents) with `mode`, owned by `owner`
+    /// (user and group of the same name) or root.
+    CreateDir {
+        /// The directory.
+        path: PathBuf,
+        /// Its permission bits.
+        mode: u32,
+        /// Its owner, or root.
+        owner: Option<String>,
+    },
+    /// Write a file atomically (a temporary file renamed over it).
+    WriteFile {
+        /// The file.
+        path: PathBuf,
+        /// Its contents (never a secret).
+        contents: String,
+        /// Its permission bits.
+        mode: u32,
+        /// Its group (owner root), or root.
+        group: Option<String>,
+    },
+    /// Create the `zefir-edge` network (labeled as Zefir's) unless it
+    /// exists.
+    EnsureEdgeNetwork,
+    /// Run a program. `env` is passed to it only (the enrollment token).
+    Run {
+        /// The program.
+        program: PathBuf,
+        /// Its arguments (never a secret).
+        args: Vec<String>,
+        /// Environment variables for it, never shown.
+        env: Vec<(String, EnrollToken)>,
+    },
+    /// Run `zefir-agent enroll` (the token through `ZEFIR_ENROLL_TOKEN`) and
+    /// remember the enrolled node name for [`Action::WriteAgentConfig`].
+    Enroll {
+        /// The arguments of `zefir-agent`.
+        args: Vec<String>,
+        /// The token.
+        token: EnrollToken,
+    },
+    /// Write the agent configuration with the node name given or just
+    /// enrolled.
+    WriteAgentConfig(AgentConfig),
+}
+
+/// The values of `/etc/zefir/agent.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentConfig {
+    /// `data_dir`.
+    pub data_dir: PathBuf,
+    /// `node_name`, if given on the command line (else the enrolled name).
+    pub node_name: Option<String>,
+    /// `control_plane.url`.
+    pub cp: String,
+    /// `caddy.acme_email`.
+    pub acme_email: Option<String>,
+}
+
+fn toml_string(value: &str) -> String {
+    toml::Value::String(value.to_owned()).to_string()
+}
+
+impl AgentConfig {
+    /// The file's contents, with `enrolled` as the node name when none was
+    /// given.
+    #[must_use]
+    pub fn render(&self, enrolled: Option<&str>) -> String {
+        let mut lines = vec![
+            "# Written by `zefir install`; see docs/configuration.md#remote-agent.".to_owned(),
+            format!(
+                "data_dir = {}",
+                toml_string(&self.data_dir.to_string_lossy())
+            ),
+        ];
+        if let Some(name) = self.node_name.as_deref().or(enrolled) {
+            lines.push(format!("node_name = {}", toml_string(name)));
+        }
+        lines.push(String::new());
+        lines.push("[control_plane]".to_owned());
+        lines.push(format!("url = {}", toml_string(&self.cp)));
+        if let Some(email) = &self.acme_email {
+            lines.push(String::new());
+            lines.push("[caddy]".to_owned());
+            lines.push(format!("acme_email = {}", toml_string(email)));
+        }
+        lines.join("\n") + "\n"
+    }
+}
+
+/// The contents of `/etc/zefir/zefir.toml` (all-in-one).
+#[must_use]
+pub fn control_config(options: &InstallOptions) -> String {
+    let mut lines = vec![
+        "# Written by `zefir install`; see docs/configuration.md.".to_owned(),
+        "listen = \"127.0.0.1:8443\"".to_owned(),
+        format!(
+            "data_dir = {}",
+            toml_string(&options.data_dir.to_string_lossy())
+        ),
+        format!("master_key_file = {}", toml_string(paths::MASTER_KEY)),
+        String::new(),
+        "[caddy]".to_owned(),
+        format!(
+            "admin_socket = {}",
+            toml_string(&format!("{}/caddy-admin.sock", paths::CADDY_SOCKET_DIR))
+        ),
+    ];
+    if let Some(email) = &options.acme_email {
+        lines.push(format!("acme_email = {}", toml_string(email)));
+    }
+    if let Some(domain) = &options.domain {
+        lines.push(String::new());
+        lines.push("# Remote agents enroll and connect here (docs/multi-server.md).".to_owned());
+        lines.push("[grpc]".to_owned());
+        lines.push("listen = \"0.0.0.0:8444\"".to_owned());
+        lines.push(format!("server_names = [{}]", toml_string(domain.as_str())));
+    }
+    lines.join("\n") + "\n"
+}
+
+impl fmt::Display for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CreateUser { name, .. } => write!(f, "create the system user `{name}`"),
+            Self::CreateDir { path, mode, owner } => write!(
+                f,
+                "create {} (mode {mode:04o}, owner {})",
+                path.display(),
+                owner.as_deref().unwrap_or("root")
+            ),
+            Self::WriteFile { path, mode, .. } => {
+                write!(f, "write {} (mode {mode:04o})", path.display())
+            }
+            Self::EnsureEdgeNetwork => {
+                write!(
+                    f,
+                    "create the Docker network `{}` if missing",
+                    paths::EDGE_NETWORK
+                )
+            }
+            Self::Run { program, args, env } => {
+                for (key, value) in env {
+                    write!(f, "{key}={value} ")?;
+                }
+                write!(f, "run {}", program.display())?;
+                for arg in args {
+                    write!(f, " {}", shell_quote(arg))?;
+                }
+                Ok(())
+            }
+            Self::Enroll { args, .. } => {
+                write!(f, "run ZEFIR_ENROLL_TOKEN=<redacted> {}", paths::AGENT_BIN)?;
+                for arg in args {
+                    write!(f, " {}", shell_quote(arg))?;
+                }
+                Ok(())
+            }
+            Self::WriteAgentConfig(_) => write!(f, "write {} (mode 0640)", paths::AGENT_CONFIG),
+        }
+    }
+}
+
+/// A planned change, with a one-line description for the summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    /// What it achieves, in words.
+    pub title: String,
+    /// The change.
+    pub action: Action,
+}
+
+impl Step {
+    fn new(title: impl Into<String>, action: Action) -> Self {
+        Self {
+            title: title.into(),
+            action,
+        }
+    }
+}
+
+/// The plan: its steps and what the operator should know.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InstallPlan {
+    /// The changes, in order.
+    pub steps: Vec<Step>,
+    /// Notes for the summary (skipped steps, next steps).
+    pub notes: Vec<String>,
+}
+
+fn run(program: &str, args: &[&str]) -> Action {
+    Action::Run {
+        program: PathBuf::from(program),
+        args: args.iter().map(|a| (*a).to_owned()).collect(),
+        env: Vec::new(),
+    }
+}
+
+fn systemctl(args: &[&str]) -> Action {
+    run("systemctl", args)
+}
+
+fn user() -> String {
+    paths::SERVICE_USER.to_owned()
+}
+
+/// Plans the installation of `options` on a host described by `facts`.
+/// Idempotent like `install.sh`: an existing user, configuration, master key
+/// or enrolled identity is kept, an identical unit is not rewritten, an
+/// existing Caddy container is reused.
+///
+/// # Errors
+///
+/// Returns a message when the enrollment needs a token or the CA fingerprint
+/// that is missing.
+pub fn plan_steps(options: &InstallOptions, facts: &HostFacts) -> Result<InstallPlan, String> {
+    let mode = options.mode;
+    let data_dir = options.data_dir.as_path();
+    let mut plan = InstallPlan::default();
+
+    if !facts.user_exists {
+        plan.steps.push(Step::new(
+            "Create the service user",
+            Action::CreateUser {
+                name: paths::SERVICE_USER.to_owned(),
+                home: data_dir.to_path_buf(),
+            },
+        ));
+    }
+    plan.steps.push(Step::new(
+        "Create the configuration directory",
+        Action::CreateDir {
+            path: PathBuf::from(paths::CONFIG_DIR),
+            mode: 0o755,
+            owner: None,
+        },
+    ));
+    plan.steps.push(Step::new(
+        "Create the data directory",
+        Action::CreateDir {
+            path: data_dir.to_path_buf(),
+            mode: 0o750,
+            owner: Some(user()),
+        },
+    ));
+
+    let (unit_path, unit) = paths::unit(mode);
+    if facts.units.get(&unit_path).map(String::as_str) == Some(unit) {
+        plan.notes
+            .push(format!("{} is up to date", unit_path.display()));
+    } else {
+        plan.steps.push(Step::new(
+            "Install the systemd unit",
+            Action::WriteFile {
+                path: unit_path,
+                contents: unit.to_owned(),
+                mode: 0o644,
+                group: None,
+            },
+        ));
+    }
+    if data_dir != Path::new(DEFAULT_DATA_DIR) {
+        let drop_in = paths::data_dir_drop_in(mode);
+        let contents = format!(
+            "# Written by `zefir install`: the custom data directory.\n[Service]\nReadWritePaths={}\n",
+            data_dir.display()
+        );
+        if facts.units.get(&drop_in) != Some(&contents) {
+            plan.steps.push(Step::new(
+                "Allow the service to write the custom data directory",
+                Action::WriteFile {
+                    path: drop_in,
+                    contents,
+                    mode: 0o644,
+                    group: None,
+                },
+            ));
+        }
+    }
+
+    plan_edge(&mut plan, facts);
+
+    match mode {
+        Mode::AllInOne => plan_control_plane(&mut plan, options, facts),
+        Mode::Agent => plan_agent(&mut plan, options, facts)?,
+    }
+
+    let service = paths::service(mode);
+    plan.steps
+        .push(Step::new("Reload systemd", systemctl(&["daemon-reload"])));
+    plan.steps.push(Step::new(
+        format!("Enable {service} at boot"),
+        systemctl(&["enable", service]),
+    ));
+    plan.steps.push(Step::new(
+        format!("Start {service}"),
+        systemctl(&["restart", service]),
+    ));
+    if mode == Mode::AllInOne {
+        plan.notes.push(format!(
+            "next: create the first administrator with `sudo -u {user} {bin} --config {config} user create --username admin`, then open the dashboard through an SSH tunnel to 127.0.0.1:8443",
+            user = paths::SERVICE_USER,
+            bin = paths::CONTROL_BIN,
+            config = paths::CONTROL_CONFIG,
+        ));
+    }
+    Ok(plan)
+}
+
+/// The runtime directory, the edge network and the Caddy container.
+fn plan_edge(plan: &mut InstallPlan, facts: &HostFacts) {
+    plan.steps.push(Step::new(
+        "Create the runtime directory",
+        Action::CreateDir {
+            path: PathBuf::from(paths::RUN_DIR),
+            mode: 0o750,
+            owner: Some(user()),
+        },
+    ));
+    plan.steps.push(Step::new(
+        "Create the Caddy Admin API socket directory",
+        Action::CreateDir {
+            path: PathBuf::from(paths::CADDY_SOCKET_DIR),
+            mode: 0o755,
+            owner: None,
+        },
+    ));
+    plan.steps.push(Step::new(
+        "Create the edge network",
+        Action::EnsureEdgeNetwork,
+    ));
+    if facts.caddy_container().is_some() {
+        plan.notes.push(format!(
+            "the Caddy container `{}` exists: it is kept",
+            paths::CADDY_CONTAINER
+        ));
+    } else if web_ports_available(facts) {
+        let mount = format!("{}:/run/zefir", paths::CADDY_SOCKET_DIR);
+        let label = format!("{}=caddy", super::facts::INFRA_LABEL);
+        plan.steps.push(Step::new(
+            "Start Caddy (ports 80 and 443, Admin API on a Unix socket)",
+            run(
+                "docker",
+                &[
+                    "run",
+                    "--detach",
+                    "--name",
+                    paths::CADDY_CONTAINER,
+                    "--restart",
+                    "unless-stopped",
+                    "--label",
+                    &label,
+                    "--network",
+                    paths::EDGE_NETWORK,
+                    "--publish",
+                    "80:80",
+                    "--publish",
+                    "443:443",
+                    "--publish",
+                    "443:443/udp",
+                    "--volume",
+                    &mount,
+                    "--volume",
+                    "zefir-caddy-data:/data",
+                    "--volume",
+                    "zefir-caddy-config:/config",
+                    "--env",
+                    "CADDY_ADMIN=unix//run/zefir/caddy-admin.sock|0666",
+                    paths::CADDY_IMAGE,
+                    "caddy",
+                    "run",
+                ],
+            ),
+        ));
+    } else {
+        plan.notes.push(
+            "Caddy is not started: ports 80/443 are held by another server; the migration hands them over from nginx, or free them and run `zefir install` again".to_owned(),
+        );
+    }
+}
+
+fn plan_control_plane(plan: &mut InstallPlan, options: &InstallOptions, facts: &HostFacts) {
+    let key = Path::new(paths::MASTER_KEY);
+    if facts.exists(key) {
+        plan.notes
+            .push(format!("{} exists: it is kept", key.display()));
+    } else {
+        plan.steps.push(Step::new(
+            "Generate the master key (back it up)",
+            run(paths::CONTROL_BIN, &["keygen", "--out", paths::MASTER_KEY]),
+        ));
+        let owner = format!("{0}:{0}", paths::SERVICE_USER);
+        plan.steps.push(Step::new(
+            "Give the master key to the service user",
+            run("chown", &[&owner, paths::MASTER_KEY]),
+        ));
+    }
+    let config = Path::new(paths::CONTROL_CONFIG);
+    if facts.exists(config) {
+        plan.notes
+            .push(format!("{} exists: it is kept", config.display()));
+    } else {
+        plan.steps.push(Step::new(
+            "Write the Control Plane configuration",
+            Action::WriteFile {
+                path: config.to_path_buf(),
+                contents: control_config(options),
+                mode: 0o640,
+                group: Some(user()),
+            },
+        ));
+    }
+}
+
+fn plan_agent(
+    plan: &mut InstallPlan,
+    options: &InstallOptions,
+    facts: &HostFacts,
+) -> Result<(), String> {
+    let Some(enrollment) = &options.enrollment else {
+        return Err("agent mode needs --cp".to_owned());
+    };
+    let enrolled = facts.exists(&paths::node_cert(&options.data_dir));
+    if enrolled && !enrollment.force {
+        plan.notes.push(
+            "this node is already enrolled: enrollment is skipped (--force enrolls it again)"
+                .to_owned(),
+        );
+    } else {
+        let token = enrollment
+            .token
+            .clone()
+            .ok_or("the enrollment token is missing: set ZEFIR_ENROLL_TOKEN (or --token)")?;
+        let ca = enrollment
+            .ca_sha256
+            .as_deref()
+            .ok_or("--ca-sha256 is missing")?;
+        let mut args: Vec<String> = [
+            "enroll",
+            "--cp",
+            &enrollment.cp,
+            "--ca-sha256",
+            ca,
+            "--config",
+            paths::AGENT_CONFIG,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        if let Some(name) = &enrollment.name {
+            args.extend(["--name".to_owned(), name.as_str().to_owned()]);
+        }
+        if !enrollment.tags.is_empty() {
+            let tags: Vec<&str> = enrollment.tags.iter().map(NodeTag::as_str).collect();
+            args.extend(["--tags".to_owned(), tags.join(",")]);
+        }
+        if enrollment.force {
+            args.push("--force".to_owned());
+        }
+        plan.steps.push(Step::new(
+            "Enroll this node with the Control Plane",
+            Action::Enroll { args, token },
+        ));
+        let owner = format!("{0}:{0}", paths::SERVICE_USER);
+        let data_dir = options.data_dir.to_string_lossy().into_owned();
+        plan.steps.push(Step::new(
+            "Give the node identity to the service user",
+            run("chown", &["-R", &owner, &data_dir]),
+        ));
+    }
+    if facts.exists(Path::new(paths::AGENT_CONFIG)) {
+        plan.notes
+            .push(format!("{} exists: it is kept", paths::AGENT_CONFIG));
+    } else {
+        plan.steps.push(Step::new(
+            "Write the agent configuration",
+            Action::WriteAgentConfig(AgentConfig {
+                data_dir: options.data_dir.clone(),
+                node_name: enrollment.name.as_ref().map(|n| n.as_str().to_owned()),
+                cp: enrollment.cp.clone(),
+                acme_email: options.acme_email.clone(),
+            }),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::install::facts::tests::{container, facts};
+    use crate::install::options::RawOptions;
+
+    const CA: &str = "3b1f8c0a9d2e4f6071829a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f";
+
+    fn all_in_one() -> InstallOptions {
+        InstallOptions::from_raw(&RawOptions {
+            mode: Some(Mode::AllInOne),
+            domain: "cp.example.com".into(),
+            acme_email: "ops@example.com".into(),
+            ..RawOptions::default()
+        })
+        .unwrap()
+    }
+
+    fn agent(token: &str) -> InstallOptions {
+        InstallOptions::from_raw(&RawOptions {
+            mode: Some(Mode::Agent),
+            cp: "https://cp.example.com:8444".into(),
+            token: token.into(),
+            ca_sha256: CA.into(),
+            name: "edge-1".into(),
+            tags: "prod".into(),
+            ..RawOptions::default()
+        })
+        .unwrap()
+    }
+
+    fn titles(plan: &InstallPlan) -> Vec<&str> {
+        plan.steps.iter().map(|s| s.title.as_str()).collect()
+    }
+
+    #[test]
+    fn plans_a_fresh_all_in_one_install() {
+        let plan = plan_steps(&all_in_one(), &facts()).unwrap();
+        assert_eq!(
+            titles(&plan),
+            [
+                "Create the service user",
+                "Create the configuration directory",
+                "Create the data directory",
+                "Install the systemd unit",
+                "Create the runtime directory",
+                "Create the Caddy Admin API socket directory",
+                "Create the edge network",
+                "Start Caddy (ports 80 and 443, Admin API on a Unix socket)",
+                "Generate the master key (back it up)",
+                "Give the master key to the service user",
+                "Write the Control Plane configuration",
+                "Reload systemd",
+                "Enable zefir-control at boot",
+                "Start zefir-control",
+            ]
+        );
+        let Action::WriteFile { path, contents, .. } = &plan.steps[3].action else {
+            panic!("not a unit");
+        };
+        assert_eq!(path, Path::new("/etc/systemd/system/zefir-control.service"));
+        assert!(contents.contains("ExecStart=/usr/local/bin/zefir-control --config /etc/zefir/zefir.toml serve --with-agent"));
+        assert!(plan.notes.iter().any(|n| n.contains("user create")));
+    }
+
+    #[test]
+    fn renders_the_control_plane_configuration() {
+        assert_eq!(
+            control_config(&all_in_one()),
+            "# Written by `zefir install`; see docs/configuration.md.\n\
+             listen = \"127.0.0.1:8443\"\n\
+             data_dir = \"/var/lib/zefir\"\n\
+             master_key_file = \"/etc/zefir/master.key\"\n\
+             \n[caddy]\n\
+             admin_socket = \"/run/zefir/caddy/caddy-admin.sock\"\n\
+             acme_email = \"ops@example.com\"\n\
+             \n# Remote agents enroll and connect here (docs/multi-server.md).\n\
+             [grpc]\nlisten = \"0.0.0.0:8444\"\nserver_names = [\"cp.example.com\"]\n"
+        );
+        let bare = InstallOptions::from_raw(&RawOptions {
+            mode: Some(Mode::AllInOne),
+            ..RawOptions::default()
+        })
+        .unwrap();
+        let config = control_config(&bare);
+        assert!(!config.contains("[grpc]") && !config.contains("acme_email"));
+        // Every rendered file parses as TOML.
+        toml::from_str::<toml::Table>(&control_config(&all_in_one())).unwrap();
+    }
+
+    #[test]
+    fn a_rerun_keeps_what_exists() {
+        let mut host = facts();
+        host.user_exists = true;
+        let (unit, contents) = paths::unit(Mode::AllInOne);
+        host.units.insert(unit, contents.to_owned());
+        host.existing.insert(PathBuf::from(paths::MASTER_KEY));
+        host.existing.insert(PathBuf::from(paths::CONTROL_CONFIG));
+        let mut caddy = container("zefir-caddy", "caddy:2", &[80, 443]);
+        caddy
+            .labels
+            .insert("dev.zefir.infra".into(), "caddy".into());
+        host.docker = Ok(vec![caddy]);
+        let plan = plan_steps(&all_in_one(), &host).unwrap();
+        assert_eq!(
+            titles(&plan),
+            [
+                "Create the configuration directory",
+                "Create the data directory",
+                "Create the runtime directory",
+                "Create the Caddy Admin API socket directory",
+                "Create the edge network",
+                "Reload systemd",
+                "Enable zefir-control at boot",
+                "Start zefir-control",
+            ]
+        );
+        assert_eq!(plan.notes.len(), 5, "{:?}", plan.notes);
+    }
+
+    #[test]
+    fn caddy_waits_when_nginx_holds_the_web_ports() {
+        let mut host = facts();
+        host.docker = Ok(vec![container("edge", "nginx:1.27", &[80, 443])]);
+        let plan = plan_steps(&all_in_one(), &host).unwrap();
+        assert!(!titles(&plan).iter().any(|t| t.starts_with("Start Caddy")));
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| n.starts_with("Caddy is not started"))
+        );
+    }
+
+    #[test]
+    fn plans_an_agent_enrollment() {
+        let plan = plan_steps(&agent("zfe_secret"), &facts()).unwrap();
+        let titles = titles(&plan);
+        let enroll = titles
+            .iter()
+            .position(|t| *t == "Enroll this node with the Control Plane")
+            .unwrap();
+        assert_eq!(
+            titles[enroll + 1],
+            "Give the node identity to the service user"
+        );
+        assert_eq!(titles[enroll + 2], "Write the agent configuration");
+        assert_eq!(titles.last(), Some(&"Start zefir-agent"));
+        let Action::Enroll { args, token } = &plan.steps[enroll].action else {
+            panic!("not an enrollment");
+        };
+        assert_eq!(token.expose(), "zfe_secret");
+        assert_eq!(
+            args.join(" "),
+            format!(
+                "enroll --cp https://cp.example.com:8444 --ca-sha256 {CA} --config /etc/zefir/agent.toml --name edge-1 --tags prod"
+            )
+        );
+        // The summary never shows the token.
+        for step in &plan.steps {
+            assert!(!step.action.to_string().contains("zfe_secret"));
+            assert!(!format!("{step:?}").contains("zfe_secret"));
+        }
+        assert_eq!(
+            plan.steps[enroll].action.to_string(),
+            format!(
+                "run ZEFIR_ENROLL_TOKEN=<redacted> /usr/local/bin/zefir-agent enroll --cp https://cp.example.com:8444 --ca-sha256 {CA} --config /etc/zefir/agent.toml --name edge-1 --tags prod"
+            )
+        );
+    }
+
+    #[test]
+    fn enrollment_needs_the_token_and_fingerprint_unless_enrolled() {
+        assert!(
+            plan_steps(&agent(""), &facts())
+                .unwrap_err()
+                .contains("ZEFIR_ENROLL_TOKEN")
+        );
+        let mut options = agent("zfe_secret");
+        options.enrollment.as_mut().unwrap().ca_sha256 = None;
+        assert_eq!(
+            plan_steps(&options, &facts()).unwrap_err(),
+            "--ca-sha256 is missing"
+        );
+
+        let mut host = facts();
+        host.existing
+            .insert(paths::node_cert(Path::new(DEFAULT_DATA_DIR)));
+        host.existing.insert(PathBuf::from(paths::AGENT_CONFIG));
+        let plan = plan_steps(&agent(""), &host).unwrap();
+        assert!(!titles(&plan).iter().any(|t| t.starts_with("Enroll")));
+        assert!(
+            !titles(&plan)
+                .iter()
+                .any(|t| t.starts_with("Write the agent"))
+        );
+        let mut force = agent("");
+        force.enrollment.as_mut().unwrap().force = true;
+        assert!(plan_steps(&force, &host).is_err());
+    }
+
+    #[test]
+    fn renders_the_agent_configuration() {
+        let config = AgentConfig {
+            data_dir: PathBuf::from("/srv/zefir"),
+            node_name: None,
+            cp: "https://cp.example.com:8444".into(),
+            acme_email: Some("ops@example.com".into()),
+        };
+        assert_eq!(
+            config.render(Some("edge-7")),
+            "# Written by `zefir install`; see docs/configuration.md#remote-agent.\n\
+             data_dir = \"/srv/zefir\"\n\
+             node_name = \"edge-7\"\n\
+             \n[control_plane]\nurl = \"https://cp.example.com:8444\"\n\
+             \n[caddy]\nacme_email = \"ops@example.com\"\n"
+        );
+        assert!(!config.render(None).contains("node_name"));
+        toml::from_str::<toml::Table>(&config.render(None)).unwrap();
+    }
+
+    #[test]
+    fn a_custom_data_dir_gets_a_drop_in() {
+        let mut options = all_in_one();
+        options.data_dir = PathBuf::from("/srv/zefir");
+        let plan = plan_steps(&options, &facts()).unwrap();
+        let drop_in = plan
+            .steps
+            .iter()
+            .find_map(|s| match &s.action {
+                Action::WriteFile { path, contents, .. }
+                    if path.ends_with("zefir-control.service.d/data-dir.conf") =>
+                {
+                    Some(contents.clone())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(drop_in.contains("ReadWritePaths=/srv/zefir\n"));
+        assert!(control_config(&options).contains("data_dir = \"/srv/zefir\""));
+    }
+
+    #[test]
+    fn the_shipped_units_are_embedded() {
+        assert!(paths::AGENT_UNIT.contains("ExecStart=/usr/local/bin/zefir-agent run"));
+        assert!(paths::CONTROL_UNIT.contains("User=zefir"));
+        assert!(paths::CONTROL_UNIT.contains("ReadWritePaths=/var/lib/zefir /run/zefir"));
+    }
+}

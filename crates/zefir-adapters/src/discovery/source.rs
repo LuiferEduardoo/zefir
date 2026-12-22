@@ -130,6 +130,19 @@ impl ContainerNginx {
             container: container.into(),
         }
     }
+
+    /// `nginx -T` in `container` through the local Docker daemon (honors
+    /// `DOCKER_HOST`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DiscoveryError::Unavailable`] if the client cannot be
+    /// configured; the daemon is only contacted by [`NginxConfigSource::dump`].
+    pub fn connect_local(container: impl Into<String>) -> Result<Self, DiscoveryError> {
+        let docker = Docker::connect_with_local_defaults()
+            .map_err(|e| DiscoveryError::Unavailable(e.to_string()))?;
+        Ok(Self::new(docker, container))
+    }
 }
 
 #[async_trait]

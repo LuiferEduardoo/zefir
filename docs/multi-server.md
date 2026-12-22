@@ -112,8 +112,11 @@ expired ones are purged hourly.
 
 On the new server, as root, run the `install` command: the
 [install script](#install-script) installs the agent, runs `zefir-agent
-enroll` and starts the `zefir-agent` service. To enroll by hand instead (the
-agent already installed, with its configuration if it has one):
+enroll` and starts the `zefir-agent` service. With the binaries in place,
+`sudo zefir install --mode agent --cp … --ca-sha256 …` does the same, with
+system checks and the Caddy edge container (see
+[installation](installation.md)). To enroll by hand instead (the agent
+already installed, with its configuration if it has one):
 
 ```bash
 export ZEFIR_ENROLL_TOKEN=zfe_…   # arguments are visible to other local users

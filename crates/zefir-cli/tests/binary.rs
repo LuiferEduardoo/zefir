@@ -18,6 +18,7 @@ fn zefir(home: &std::path::Path) -> Command {
         "ZEFIR_TOKEN",
         "ZEFIR_PROFILE",
         "ZEFIR_CLI_CONFIG",
+        "ZEFIR_ENROLL_TOKEN",
         "XDG_CONFIG_HOME",
     ] {
         cmd.env_remove(var);
@@ -52,6 +53,52 @@ fn bad_arguments_exit_with_a_usage_error() {
         .assert()
         .code(2)
         .stderr(predicate::str::contains("expected <project>/<service>"));
+}
+
+/// Invalid `zefir install` values are refused before the host is even
+/// inspected (nothing here reads Docker or changes anything).
+#[test]
+fn install_refuses_missing_or_invalid_values_first() {
+    let home = tempfile::tempdir().unwrap();
+    zefir(home.path())
+        .arg("install")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "--mode all-in-one|agent is required",
+        ));
+    zefir(home.path())
+        .args([
+            "install",
+            "--mode",
+            "agent",
+            "--cp",
+            "http://cp:8444",
+            "--yes",
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("--cp: must be https://"));
+    zefir(home.path())
+        .args([
+            "install",
+            "--mode",
+            "all-in-one",
+            "--nginx-port",
+            "443",
+            "--no-tui",
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("--nginx-port"));
+    zefir(home.path())
+        .args(["install", "--help"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("ZEFIR_ENROLL_TOKEN")
+                .and(predicate::str::contains("--migrate")),
+        );
 }
 
 #[test]

@@ -14,7 +14,9 @@
 //! - [`sse`]: an incremental Server-Sent Events parser (logs);
 //! - [`output`], [`time`]: tables, relative times, sizes and durations;
 //! - [`target`]: `<project>/<service>` addresses;
-//! - [`commands`]: one module per command group.
+//! - [`commands`]: one module per command group;
+//! - [`install`]: `zefir install`, the interactive installer (ratatui) and
+//!   its non-interactive equivalent.
 //!
 //! See `docs/cli.md` for the user guide.
 
@@ -23,6 +25,7 @@ pub mod client;
 pub mod commands;
 pub mod config;
 pub mod error;
+pub mod install;
 pub mod model;
 pub mod output;
 pub mod sse;

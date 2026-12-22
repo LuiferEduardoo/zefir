@@ -7,12 +7,11 @@
 
 use std::process::ExitCode;
 
-use clap::Parser as _;
 use zefir_cli::Cli;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::parse_args();
     let mut out = std::io::stdout().lock();
     let mut err = std::io::stderr();
     match zefir_cli::run(cli, &mut out, &mut err).await {

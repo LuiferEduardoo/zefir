@@ -3,9 +3,11 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use clap::{Args, Parser, Subcommand};
+use clap::parser::ValueSource;
+use clap::{ArgMatches, Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
 use crate::config::Overrides;
+use crate::install::options::Mode;
 use crate::target::{RolloutTarget, SecretScope, ServiceRef};
 use crate::time::parse_duration;
 
@@ -54,6 +56,41 @@ pub struct GlobalArgs {
     /// Print the raw JSON responses of the API instead of tables.
     #[arg(long, global = true)]
     pub json: bool,
+    /// `--token` was typed on the command line (not taken from `ZEFIR_TOKEN`):
+    /// only then is it `zefir install`'s enrollment token.
+    #[arg(skip)]
+    pub token_on_command_line: bool,
+}
+
+impl Cli {
+    /// Parses the process's arguments (exits on a usage error).
+    #[must_use]
+    pub fn parse_args() -> Self {
+        let matches = Self::command().get_matches();
+        Self::from_matches(&matches).unwrap_or_else(|e| e.exit())
+    }
+
+    /// Parses `argv` like [`Self::parse_args`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `clap`'s usage error.
+    pub fn try_parse_args_from<I, T>(argv: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let matches = Self::command().try_get_matches_from(argv)?;
+        Self::from_matches(&matches)
+    }
+
+    fn from_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        let mut cli = Self::from_arg_matches(matches)?;
+        // Global arguments typed after the subcommand are propagated up.
+        cli.global.token_on_command_line =
+            matches.value_source("token") == Some(ValueSource::CommandLine);
+        Ok(cli)
+    }
 }
 
 impl GlobalArgs {
@@ -125,6 +162,67 @@ pub enum Command {
     Nodes(NodesCommand),
     /// Stream live events (health changes, alerts, shedding…).
     Events(EventsArgs),
+    /// Install Zefir on this server (interactive without flags; run as root).
+    #[command(long_about = INSTALL_ABOUT)]
+    Install(InstallArgs),
+}
+
+const INSTALL_ABOUT: &str = "Install Zefir on this server: all-in-one (the Control Plane with the \
+embedded agent) or an agent joining an existing Control Plane. With a terminal it runs a \
+full-screen installer (checks, configuration, migration of Docker + nginx sites, summary, \
+progress); with --yes, --no-tui or without a terminal it runs from the flags. Nothing changes \
+before the summary is confirmed (or --yes). The enrollment token comes from ZEFIR_ENROLL_TOKEN \
+(or --token on the command line; ZEFIR_TOKEN is never used for it). See docs/installation.md.";
+
+/// `zefir install`.
+#[allow(clippy::struct_excessive_bools)] // Independent command-line flags.
+#[derive(Debug, Clone, Default, Args)]
+pub struct InstallArgs {
+    /// all-in-one: the Control Plane with the embedded agent; agent: a node
+    /// of an existing Control Plane.
+    #[arg(long, value_enum)]
+    pub mode: Option<Mode>,
+    /// The Control Plane's public name, dialed by agents (all-in-one).
+    #[arg(long, value_name = "HOST")]
+    pub domain: Option<String>,
+    /// ACME (Let's Encrypt) account email for Caddy.
+    #[arg(long, value_name = "EMAIL")]
+    pub acme_email: Option<String>,
+    /// The data directory [default: /var/lib/zefir].
+    #[arg(long, value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
+    /// The Control Plane's gRPC URL, `https://host[:port]` (agent).
+    #[arg(long = "cp", value_name = "URL")]
+    pub cp: Option<String>,
+    /// SHA-256 fingerprint of the fleet CA (agent).
+    #[arg(long = "ca-sha256", value_name = "HEX")]
+    pub ca_sha256: Option<String>,
+    /// The node name, if the token does not set it (agent).
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+    /// Placement tags, comma-separated, if the token does not set them (agent).
+    #[arg(long, value_name = "A,B")]
+    pub tags: Option<String>,
+    /// Enroll again although this node is already enrolled (agent).
+    #[arg(long)]
+    pub force: bool,
+    /// Containers to migrate from Docker + nginx: all, none, or container
+    /// names (or project/service) separated by commas [default: none].
+    #[arg(long, value_name = "all|none|NAMES")]
+    pub migrate: Option<String>,
+    /// Loopback port nginx keeps serving the sites that are not migrated on
+    /// [default: 8080].
+    #[arg(long, value_name = "PORT")]
+    pub nginx_port: Option<u16>,
+    /// Apply without asking (non-interactive).
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Print what would change instead of changing anything.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Never start the full-screen interface, even on a terminal.
+    #[arg(long)]
+    pub no_tui: bool,
 }
 
 /// `zefir login`.
@@ -483,6 +581,40 @@ mod tests {
     #[test]
     fn the_command_tree_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_install_and_the_source_of_the_token() {
+        let cli = Cli::try_parse_args_from([
+            "zefir",
+            "install",
+            "--mode",
+            "agent",
+            "--cp",
+            "https://cp:8444",
+            "--token",
+            "zfe_x",
+            "--migrate",
+            "a,b",
+            "--nginx-port",
+            "8081",
+            "-y",
+        ])
+        .unwrap();
+        assert!(cli.global.token_on_command_line);
+        assert_eq!(cli.global.token.as_deref(), Some("zfe_x"));
+        let Command::Install(args) = cli.command else {
+            panic!("not install");
+        };
+        assert_eq!(args.mode, Some(Mode::Agent));
+        assert_eq!(args.nginx_port, Some(8081));
+        assert!(args.yes);
+
+        let cli = Cli::try_parse_args_from(["zefir", "--token", "t", "install"]).unwrap();
+        assert!(cli.global.token_on_command_line);
+        let cli = Cli::try_parse_args_from(["zefir", "install", "--mode", "all-in-one"]).unwrap();
+        assert!(!cli.global.token_on_command_line);
+        assert!(Cli::try_parse_args_from(["zefir", "install", "--mode", "x"]).is_err());
     }
 
     #[test]

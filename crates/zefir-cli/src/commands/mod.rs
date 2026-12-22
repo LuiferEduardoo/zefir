@@ -1,7 +1,8 @@
 //! One module per command group, and [`dispatch`], which runs a parsed command
 //! line.
 //!
-//! Local commands (`login`, `logout`, `config`) work on the configuration file;
+//! Local commands (`login`, `logout`, `config`) work on the configuration file,
+//! `install` on this host;
 //! every other command resolves the profile into a [`Ctx`] holding an API
 //! [`Client`] and the output streams.
 
@@ -137,5 +138,17 @@ pub async fn dispatch(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> Res
         }
         Command::Shedding(args) => shedding::run(&mut Ctx::connect(&global, out, err)?, args).await,
         Command::Nodes(command) => nodes::run(&mut Ctx::connect(&global, out, err)?, command).await,
+        Command::Install(args) => {
+            let token = std::env::var("ZEFIR_ENROLL_TOKEN")
+                .ok()
+                .filter(|t| !t.is_empty())
+                .or_else(|| {
+                    global
+                        .token
+                        .clone()
+                        .filter(|_| global.token_on_command_line)
+                });
+            crate::install::run(&args, token, out).await
+        }
     }
 }

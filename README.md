@@ -106,6 +106,12 @@ The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](doc
 > `install.sh` from a release ([multi-server](docs/multi-server.md#install-script)),
 > or by hand with a locally built `zefir-agent`.
 
+> With `zefir-control` copied to `/usr/local/bin`, `sudo zefir install`
+> (interactive) or `sudo zefir install --mode all-in-one --domain cp.example.com --yes`
+> does steps 1 and 2 as a systemd service (checks, Caddy, master key,
+> configuration) and lists the Docker + nginx workloads it could migrate; see
+> [installation](docs/installation.md) (a draft until M6e is done).
+
 1. Run Caddy with its Admin API on a Unix socket (see
    [networking](docs/networking.md#admin-api-exposure)).
 2. Create a master key, an API token, and start the Control Plane with the embedded
@@ -176,6 +182,7 @@ See [`docs/development.md`](docs/development.md) for details.
 
 ## Documentation
 
+- [Installation](docs/installation.md) — `zefir install`: all-in-one or agent, checks, configuration, migration candidates, flags (draft)
 - [Architecture](docs/architecture.md) — crates, ports, dependency rule, ownership
 - [Deployments](docs/deployments.md) — blue-green pipeline, rollback, migrations, pruning, GitHub Actions
 - [Monitoring & alerts](docs/monitoring.md) — metrics, health checks, crash loops, heartbeats, Telegram/Discord/Slack, alert catalog
