@@ -251,6 +251,7 @@ pub(super) fn queued(release: &Release) -> Deployment {
         id: DeploymentId::generate(),
         service_id: release.service_id,
         release_id: release.id,
+        node_id: None,
         status: DeploymentStatus::Queued,
         trigger: DeployTrigger::Webhook,
         started_at: Timestamp::from_millis(1_000),

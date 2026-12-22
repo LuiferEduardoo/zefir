@@ -125,6 +125,7 @@ fn deployment() -> Deployment {
         id: DeploymentId::generate(),
         service_id: ServiceId::generate(),
         release_id: ReleaseId::generate(),
+        node_id: None,
         status: DeploymentStatus::RollingBack,
         trigger: DeployTrigger::Webhook,
         started_at: ts(30),

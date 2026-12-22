@@ -34,12 +34,16 @@ enum_mapping! {
     }
 }
 
+/// `Deployment.node_id` does not cross the wire: a node is identified by its
+/// session, never by what it sends, so decoded deployments carry `None` and the
+/// Control Plane sets the node from the session (`zefir_control::fleet::ProgressSink`).
 impl FromProto<pb::Deployment> for Deployment {
     fn from_proto(proto: pb::Deployment) -> Result<Self, WireError> {
         Ok(Self {
             id: parse("deployment.id", &proto.id)?,
             service_id: parse("deployment.service_id", &proto.service_id)?,
             release_id: parse("deployment.release_id", &proto.release_id)?,
+            node_id: None,
             status: decode_status("deployment.status", proto.status)?,
             trigger: decode_trigger("deployment.trigger", proto.trigger)?,
             started_at: at(proto.started_at),

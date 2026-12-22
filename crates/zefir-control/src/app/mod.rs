@@ -5,6 +5,7 @@ mod audit;
 mod auth;
 mod catalog;
 mod deploys;
+mod fleet;
 mod logs;
 mod monitoring;
 mod secrets;
@@ -22,9 +23,9 @@ use zefir_agent::monitor::WorkloadSource;
 use zefir_agent::{AgentError, ServiceDefinition};
 use zefir_domain::ports::{
     ApiTokenRepository, AuditRepository, CipherError, Clock, DeploymentRepository,
-    DomainRepository, PasswordHasher, ProjectRepository, ReleaseRepository, RepositoryError,
-    SecretCipher, SecretRepository, ServiceRepository, SessionRepository, UserRepository,
-    WebhookRepository,
+    DomainRepository, NodeRepository, PasswordHasher, ProjectRepository, ReleaseRepository,
+    RepositoryError, SecretCipher, SecretRepository, ServiceRepository, SessionRepository,
+    UserRepository, WebhookRepository,
 };
 use zefir_domain::{
     LoginThrottle, Project, ProjectName, Release, SecretScope, Service, ServiceName,
@@ -33,6 +34,7 @@ use zefir_domain::{
 use zeroize::Zeroizing;
 
 use crate::agent::NodeAgent;
+use crate::fleet::{AgentDirectory, DirectoryEntry, NoDefaultNode};
 use crate::monitoring::MonitoringHub;
 use crate::webhook::WebhookError;
 
@@ -40,6 +42,7 @@ pub use accounts::{ClientInfo, SessionGrant};
 pub use audit::{AuditEvent, anonymous};
 pub use auth::{Credentials, NewToken, Principal};
 pub use catalog::{ProbeInput, ProjectInput, ServiceInput};
+pub use fleet::LocalAgent;
 pub use logs::{
     DEFAULT_LOG_TAIL, LogsInput, MAX_LOG_LINE_BYTES, MAX_LOG_STREAMS, MAX_LOG_TAIL, ServiceLogs,
 };
@@ -141,6 +144,8 @@ pub struct Repositories {
     pub sessions: Arc<dyn SessionRepository>,
     /// The audit log.
     pub audit: Arc<dyn AuditRepository>,
+    /// The fleet's nodes.
+    pub nodes: Arc<dyn NodeRepository>,
 }
 
 /// Tunables of the Control Plane.
@@ -198,7 +203,8 @@ pub struct ControlPlane {
     cipher: Arc<dyn SecretCipher>,
     hasher: Arc<dyn PasswordHasher>,
     clock: Arc<dyn Clock>,
-    agent: Option<Arc<dyn NodeAgent>>,
+    /// The nodes deploys and service operations are sent to.
+    fleet: Arc<AgentDirectory>,
     options: ControlOptions,
     monitoring: Option<Arc<MonitoringHub>>,
     tasks: Mutex<JoinSet<()>>,
@@ -222,22 +228,23 @@ pub struct ControlPlane {
 impl std::fmt::Debug for ControlPlane {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ControlPlane")
-            .field("agent", &self.agent.is_some())
+            .field("nodes", &self.fleet.len())
             .field("options", &self.options)
             .finish_non_exhaustive()
     }
 }
 
 impl ControlPlane {
-    /// Wires the Control Plane. Without an agent, every operation that needs one
-    /// (deploys, start/stop/restart) answers `503`.
+    /// Wires the Control Plane with no node attached: until
+    /// [`Self::start_fleet`] attaches the local node (or remote nodes are
+    /// added to [`Self::fleet`]), every operation that needs one (deploys,
+    /// start/stop/restart) answers `503`.
     #[must_use]
     pub fn new(
         repos: Repositories,
         cipher: Arc<dyn SecretCipher>,
         hasher: Arc<dyn PasswordHasher>,
         clock: Arc<dyn Clock>,
-        agent: Option<Arc<dyn NodeAgent>>,
         options: ControlOptions,
     ) -> Self {
         Self {
@@ -245,7 +252,7 @@ impl ControlPlane {
             cipher,
             hasher,
             clock,
-            agent,
+            fleet: Arc::new(AgentDirectory::new()),
             options,
             monitoring: None,
             tasks: Mutex::new(JoinSet::new()),
@@ -287,13 +294,26 @@ impl ControlPlane {
             .ok_or_else(|| AppError::Unavailable("monitoring is not enabled".to_owned()))
     }
 
-    fn agent(&self) -> Result<Arc<dyn NodeAgent>, AppError> {
-        self.agent.clone().ok_or_else(|| {
-            AppError::Unavailable(
+    /// The node operations without a node are sent to
+    /// ([`AgentDirectory::default_node`]).
+    fn target(&self) -> Result<DirectoryEntry, AppError> {
+        self.fleet.default_node().map_err(|err| match err {
+            NoDefaultNode::Empty => AppError::Unavailable(
                 "no agent is attached to this Control Plane (start it with --with-agent)"
                     .to_owned(),
-            )
+            ),
+            NoDefaultNode::Ambiguous(_) => AppError::Conflict(format!("{err}: specify a node")),
         })
+    }
+
+    /// The agent of [`Self::target`].
+    fn agent(&self) -> Result<Arc<dyn NodeAgent>, AppError> {
+        Ok(self.target()?.agent)
+    }
+
+    /// The agent of [`Self::target`] for best-effort work, `None` without one.
+    fn agent_if_any(&self) -> Option<Arc<dyn NodeAgent>> {
+        self.fleet.default_node().ok().map(|entry| entry.agent)
     }
 
     /// Runs `task` in the background, tracked so [`Self::shutdown`] can wait for it.

@@ -111,7 +111,8 @@ impl FleetServer {
         }
     }
 
-    /// Authenticates the stream's node and checks it may connect.
+    /// Authenticates the stream's node and checks it may connect: known, not
+    /// revoked and not the local node.
     async fn admit(&self, extensions: &tonic::Extensions) -> Result<NodeRecord, Status> {
         let id = self.ports.authenticator.authenticate(extensions).await?;
         let record = self
@@ -123,6 +124,13 @@ impl FleetServer {
             .ok_or_else(|| Status::permission_denied("unknown node"))?;
         if record.status.is_revoked() {
             return Err(Status::permission_denied("node revoked"));
+        }
+        if record.local {
+            // Its agent is embedded in the Control Plane: a stream claiming to
+            // be it is an impostor or a misconfiguration.
+            return Err(Status::permission_denied(
+                "the local node does not connect over gRPC",
+            ));
         }
         Ok(record)
     }
@@ -240,7 +248,7 @@ impl Session<'_> {
                     OutboxPayload::Deployment(snapshot) => {
                         self.ports
                             .progress
-                            .apply(self.link.name(), snapshot)
+                            .apply(self.link.node(), self.link.name(), snapshot)
                             .await
                             .map_err(SessionEnd::Storage)?;
                     }
@@ -303,6 +311,14 @@ impl AgentService for FleetServer {
         let mut inbound = request.into_inner();
         let hello = self.hello(&mut inbound).await?;
         let node = record.node;
+        if let Err(err) = self
+            .ports
+            .nodes
+            .record_version(node.id, &hello.agent_version)
+            .await
+        {
+            warn!(node = %node.name, error = %err, "cannot record the agent version");
+        }
 
         let now = self.ports.clock.now();
         let (outbound, queue) = mpsc::unbounded_channel();

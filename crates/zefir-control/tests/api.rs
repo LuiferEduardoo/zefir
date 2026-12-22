@@ -20,20 +20,20 @@ use tower::ServiceExt as _;
 use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
     self, Schema, SqliteApiTokenRepository, SqliteAuditRepository, SqliteDeploymentRepository,
-    SqliteDomainRepository, SqliteProjectRepository, SqliteReleaseRepository,
+    SqliteDomainRepository, SqliteNodeRepository, SqliteProjectRepository, SqliteReleaseRepository,
     SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
     SqliteWebhookRepository,
 };
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
 use zefir_control::agent::{LogLines, NodeAgent};
-use zefir_control::app::{ControlOptions, ControlPlane, NewToken, Repositories};
+use zefir_control::app::{ControlOptions, ControlPlane, LocalAgent, NewToken, Repositories};
 use zefir_control::http::router;
 use zefir_control::webhook::sign;
 use zefir_domain::ports::{
     DeploymentRepository, LogLine, LogOptions, LogStream, ManualClock, ReleaseRepository,
     RuntimeError,
 };
-use zefir_domain::{Deployment, DeploymentStatus, Scope, Timestamp};
+use zefir_domain::{Deployment, DeploymentStatus, NodeName, Scope, Timestamp};
 
 const NOW: i64 = 1_800_000_000;
 
@@ -217,7 +217,8 @@ async fn harness_with(with_agent: bool) -> Harness {
         webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
         users: Arc::new(SqliteUserRepository::new(pool.clone())),
         sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
-        audit: Arc::new(SqliteAuditRepository::new(pool)),
+        audit: Arc::new(SqliteAuditRepository::new(pool.clone())),
+        nodes: Arc::new(SqliteNodeRepository::new(pool.clone())),
     };
     let agent = Arc::new(FakeAgent {
         deployments,
@@ -237,11 +238,18 @@ async fn harness_with(with_agent: bool) -> Harness {
             Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap())),
             Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
             clock.clone(),
-            with_agent.then(|| agent.clone() as Arc<dyn NodeAgent>),
             ControlOptions::default(),
         )
         .with_shutdown(shutdown.clone()),
     );
+    if with_agent {
+        app.start_fleet(Some(LocalAgent {
+            name: NodeName::new("local").unwrap(),
+            agent: agent.clone(),
+        }))
+        .await
+        .unwrap();
+    }
     let (_, token) = app.create_token(NewToken::admin("tests")).await.unwrap();
     Harness {
         router: router(app.clone()),

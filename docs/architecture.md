@@ -24,7 +24,7 @@ flowchart TD
 | `zefir-domain` | Domain | Entities (`Project`, `Service`, `ServiceDomain`, `Release`, `Deployment`, `Secret`, `Node`), validated value objects (`ServiceName`, `Hostname`, `ImageRef`, …), policies (deploy state machine, monitoring, alerting, `shedding::HysteresisController`), resource naming, and the **ports**. Pure: no I/O, no async runtime. |
 | `zefir-adapters` | Adapters | Implementations of the ports, each behind a cargo feature: `docker` (bollard), `caddy` (Caddy Admin API via reqwest), `sqlite` (sqlx + migrations), `crypto` (XChaCha20-Poly1305 secret cipher), `probe` (TCP/HTTP readiness probes). Later: procfs, notifiers. |
 | `zefir-agent` | Application | Per-node use cases: `Deployer` (blue-green deployments, rollback, crash recovery, image pruning; see [`deployments.md`](deployments.md)), `ServiceManager` (start/stop/restart/remove, route sync), `monitor::Monitor` (metrics, health, crash loops, heartbeats; see [`monitoring.md`](monitoring.md)) and `Shedder` (Priority Shedding; see [`shedding.md`](shedding.md)). `node` holds a node's configuration (`NodeConfig`), its wiring to the real adapters (`NodeRuntime`) and the shed-aware operations every transport delegates to (`NodeOps`). `remote` holds a remote node's autonomy: `LocalWorkloads` (services from the cached desired state), the idempotent `CommandExecutor`, the `OutboxDeploymentRepository` decorator, startup recovery of interrupted deployments and the `Session` with the Control Plane (`Hello`, outbox flush and `Ack`, command/query dispatch, prioritized log streams, reconnect with backoff; the monitor reports through its `StreamLink`). The `test-support` feature exports in-memory port doubles (`testing`). Library + binary. |
-| `zefir-control` | Application | Control Plane: HTTP API (axum), signed deploy webhooks, API tokens, deploy queue, crash recovery at startup, alert routing, and the embedded [dashboard](dashboard.md) (built from `web/`, served as the router fallback). Talks to agents through the `NodeAgent` seam (`InProcessAgent` in all-in-one mode, a thin wrapper over `zefir_agent::node::NodeOps`; `fleet::RemoteAgent` for a remote node). `fleet` serves the gRPC `AgentService` to remote agents (`FleetServer`), writes node liveness and upserts their deployment snapshots (`ProgressSink`). Library + binary. |
+| `zefir-control` | Application | Control Plane: HTTP API (axum), signed deploy webhooks, API tokens, deploy queue, crash recovery at startup, alert routing, and the embedded [dashboard](dashboard.md) (built from `web/`, served as the router fallback). Talks to agents through the `NodeAgent` seam (`InProcessAgent` in all-in-one mode, a thin wrapper over `zefir_agent::node::NodeOps`; `fleet::RemoteAgent` for a remote node). `fleet` serves the gRPC `AgentService` to remote agents (`FleetServer`), writes node liveness, upserts their deployment snapshots (`ProgressSink`) and holds the `AgentDirectory` the use cases route through (see [The fleet](#the-fleet)). Library + binary. |
 | `zefir-proto` | Protocol | gRPC `AgentService` for remote agents. Placeholder until M6. |
 | `zefir-cli` | Application | The `zefir` command-line client: a token client of the HTTP API (see [CLI](cli.md)). |
 
@@ -51,7 +51,8 @@ All ports live in `zefir_domain::ports`.
 | `ContainerRuntime` | Networks, containers, images (pull, digest, remove, prune), logs, stats, events, exit codes | `adapters::docker::DockerRuntime` (M1) |
 | `ProxyGateway` | Host-based routes, atomic upstream switch, maintenance (503) | `adapters::caddy::CaddyGateway` (M1) |
 | `ProjectRepository`, `ServiceRepository`, `DomainRepository` | Control Plane intent | `adapters::sqlite::Sqlite*Repository` (M1) |
-| `ReleaseRepository`, `DeploymentRepository` | Releases, deployments (with the per-service deploy lock) and their events | `adapters::sqlite::Sqlite*Repository` (M2) |
+| `ReleaseRepository`, `DeploymentRepository` | Releases, deployments (with the per-service and per-node deploy lock) and their events | `adapters::sqlite::Sqlite*Repository` (M2) |
+| `NodeRepository` | The fleet's nodes: liveness, agent version, certificates, the local node (Control Plane side) | `adapters::sqlite::SqliteNodeRepository` (M6) |
 | `ApiTokenRepository`, `WebhookRepository` | Hashed API tokens; sealed per-service webhook secrets and replay nonces | `adapters::sqlite::Sqlite*Repository` (M2) |
 | `InstanceRepository` | The live container of each service on a node (agent side) | `adapters::sqlite::SqliteInstanceRepository` (M2) |
 | `SecretCipher` | Authenticated encryption of secrets at rest | `adapters::crypto::XChaChaCipher` (M2) |
@@ -129,7 +130,8 @@ SQLite through `sqlx`, one database per role:
 | `agent.db` | `crates/zefir-adapters/migrations/agent` | `desired_services`, `secrets_cache` (sealed with the node key, with its `key_id`), `shed_state` (Priority Shedding state and policy override, M4), `applied_commands`, `outbox_events` (bounded), `metric_rollups`, `service_instances`, `releases`/`deployments`/`deployment_events` (a remote node's deployment history, M6), `identity` (node id, Control Plane URL, pinned CA fingerprint, M6) |
 
 On a remote node, `agent.db`'s `releases`, `deployments` and `deployment_events`
-have the same columns as in `cp.db` but no foreign keys, so
+have the same columns as in `cp.db` but no foreign keys (`deployments.node_id`
+stays NULL there: a node never records which node it is), so
 `SqliteReleaseRepository` and `SqliteDeploymentRepository` work against either
 database. The outbox keeps at most 10 000 entries; when it is full the oldest
 monitor events are dropped first, deployment snapshots only when nothing else is
@@ -174,8 +176,10 @@ session):
 1. It identifies the node from the transport (an `Authenticate` implementation;
    the mTLS peer certificate in production, never `Hello`), refuses unknown and
    revoked nodes (`PERMISSION_DENIED`) and agents of another major version
-   (`FAILED_PRECONDITION`, before `Welcome`), then answers `Welcome` and, when a
-   `DesiredSource` is configured, a complete `DesiredSnapshot`.
+   (`FAILED_PRECONDITION`, before `Welcome`), and the local node (its agent is
+   embedded), records the agent version from `Hello` (`nodes.agent_version`),
+   then answers `Welcome` and, when a `DesiredSource` is configured, a complete
+   `DesiredSnapshot`.
 2. Liveness goes to `cp.db` through `NodeRepository`: `online` and
    `last_seen_at` (Control Plane clock) on `Hello` and every heartbeat,
    `offline` when the stream ends or stays silent past the idle timeout (30 s).
@@ -185,13 +189,47 @@ session):
    the `ProgressSink`, which upserts them (an unknown deployment or release is
    inserted, a finished deployment never changes, events are appended once) and
    raises the deploy alert, naming the node, when a snapshot finishes a
-   deployment as failed. A storage failure ends the session without the `Ack`,
-   so the node sends the entry again on its next session.
+   deployment as failed. Every deployment is recorded on the node that sent
+   it (the protocol carries no node); a snapshot of a deployment recorded on
+   another node is rejected. A storage failure ends the session without the
+   `Ack`, so the node sends the entry again on its next session.
 4. A node holds one session; a new one closes the old. `FleetServer::agent`
    returns the node's `RemoteAgent`: commands carry a fresh command id and are
    re-sent with the same id on the node's next session when the stream drops
    before the reply (the agent runs an id once); `deploy` is not re-sent (its
    outcome arrives through the outbox); queries time out after 10 s.
+
+### The fleet
+
+The use cases reach nodes only through `ControlPlane::fleet()`, an
+`AgentDirectory` (`NodeId` → `NodeAgent` plus the node's name and whether it is
+local). Every node is a `nodes` row:
+
+- **The local node** (all-in-one mode, `serve --with-agent`) is the row with
+  `local = 1` and no certificate, named `node_name`. `ControlPlane::start_fleet`
+  runs once at startup, before `recover` and before serving: it marks nodes
+  left `online` by a previous process offline (no session is open yet), creates
+  or renames the local row and marks it online, assigns deployments recorded
+  before the fleet existed (`node_id` NULL) to it, and adds its
+  `InProcessAgent` to the directory.
+- **Remote nodes** join the directory with their `RemoteAgent` and stay in it
+  while offline (their agent then answers `503`).
+
+Operations without a node (every route today) target the default node: the
+local node, otherwise the only node; with several remote nodes and no local one
+they answer `409` until per-node routes exist. Each deployment records its node
+(`deployments.node_id`) and the deploy lock is one active deployment per
+service and node. The local node's deploy outcome comes back from
+`NodeAgent::deploy` and raises its alert there; a remote node's comes through
+the `ProgressSink`, which alone alerts. `recover` only recovers the local
+node's interrupted deployments: a remote agent recovers its own at startup and
+reports them through its outbox.
+
+`nodes` columns (migration 0007): `local`, `agent_version`, the current
+certificate (`cert_fingerprint`, `cert_not_after`) and the previous one still
+accepted after a renewal (`prev_cert_fingerprint`, `prev_cert_not_after`);
+fingerprints are unique, lowercase hex SHA-256 of the DER certificate.
+Revocation is `status = 'revoked'`.
 
 Connections use WAL journaling, `foreign_keys = ON`, `synchronous = NORMAL` and a busy
 timeout. Timestamps are stored as integer Unix milliseconds and identifiers as UUID

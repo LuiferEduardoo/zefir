@@ -328,6 +328,7 @@ impl TryFrom<SnapshotDto> for DeploymentSnapshot {
             id: field(&d.id)?,
             service_id: field(&d.service_id)?,
             release_id: field(&d.release_id)?,
+            node_id: None,
             status: field(&d.status)?,
             trigger: field(&d.trigger)?,
             started_at: Timestamp::from_millis(d.started_at),

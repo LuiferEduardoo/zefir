@@ -203,6 +203,7 @@ fn deployment() -> impl Strategy<Value = Deployment> {
                     id: DeploymentId::from_uuid(id),
                     service_id: ServiceId::from_uuid(service_id),
                     release_id: ReleaseId::from_uuid(release_id),
+                    node_id: None,
                     status,
                     trigger,
                     started_at,

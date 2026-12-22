@@ -471,7 +471,7 @@ impl ControlPlane {
 
     /// Best effort: a route that fails to sync is fixed by the next deployment.
     async fn sync_route(&self, project: &Project, service: &Service) {
-        let Some(agent) = self.agent.clone() else {
+        let Some(agent) = self.agent_if_any() else {
             return;
         };
         let result = match self.definition(project.clone(), service.clone()).await {
@@ -484,7 +484,7 @@ impl ControlPlane {
     }
 
     async fn remove_from_node(&self, project: &Project, service: Service) -> Result<(), AppError> {
-        if let Some(agent) = self.agent.clone() {
+        if let Some(agent) = self.agent_if_any() {
             let def = self.definition(project.clone(), service).await?;
             agent.remove(def).await?;
         }

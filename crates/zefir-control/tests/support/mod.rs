@@ -242,6 +242,9 @@ pub struct CpDb {
     pub nodes: Arc<SqliteNodeRepository>,
     /// The master key cipher.
     pub cipher: Arc<XChaChaCipher>,
+    /// The node [`Self::queue`] records deployments on, like the Control
+    /// Plane does (`None` for the embedded agent's tests: no node row).
+    pub deploy_node: Option<NodeId>,
 }
 
 impl CpDb {
@@ -255,6 +258,7 @@ impl CpDb {
             releases: Arc::new(SqliteReleaseRepository::new(pool.clone())),
             nodes: Arc::new(SqliteNodeRepository::new(pool.clone())),
             cipher: Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap())),
+            deploy_node: None,
             pool,
         }
     }
@@ -338,6 +342,7 @@ impl CpDb {
             id: DeploymentId::generate(),
             service_id: definition.service.id,
             release_id: release.id,
+            node_id: self.deploy_node,
             status: DeploymentStatus::Queued,
             trigger: DeployTrigger::Manual,
             started_at: Timestamp::from_millis(1_000),
@@ -781,8 +786,9 @@ impl Fleet {
     pub async fn start_with(config: FleetConfig, desired: Option<Arc<dyn DesiredSource>>) -> Self {
         let dir = TempDir::new().unwrap();
         let network = Arc::new(Network::default());
-        let db = CpDb::open(&dir).await;
+        let mut db = CpDb::open(&dir).await;
         let node = db.node("edge-1").await;
+        db.deploy_node = Some(node.id);
         let cp = Cp::start(&db, &network, config, desired);
         let remote = RemoteNode::start(node.id, &network).await;
         let fleet = Self {

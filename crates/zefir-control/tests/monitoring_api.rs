@@ -19,14 +19,14 @@ use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
     SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository,
-    SqliteProjectRepository, SqliteReleaseRepository, SqliteSecretRepository,
+    SqliteNodeRepository, SqliteProjectRepository, SqliteReleaseRepository, SqliteSecretRepository,
     SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
     SqliteWebhookRepository,
 };
 use zefir_agent::monitor::{ControlLink, Heartbeat, MetricsSnapshot, ServiceHealth};
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
 use zefir_control::agent::NodeAgent;
-use zefir_control::app::{ControlOptions, ControlPlane, NewToken, Repositories};
+use zefir_control::app::{ControlOptions, ControlPlane, LocalAgent, NewToken, Repositories};
 use zefir_control::http::router;
 use zefir_control::monitoring::{HubOptions, HubPorts, MonitoringHub};
 use zefir_domain::monitor::{
@@ -181,6 +181,7 @@ async fn harness() -> Harness {
         users: Arc::new(SqliteUserRepository::new(pool.clone())),
         sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
         audit: Arc::new(SqliteAuditRepository::new(pool.clone())),
+        nodes: Arc::new(SqliteNodeRepository::new(pool.clone())),
     };
     let clock = Arc::new(ManualClock::new(Timestamp::from_millis(NOW)));
     let cipher = Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap()));
@@ -210,11 +211,16 @@ async fn harness() -> Harness {
             cipher,
             Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
             clock.clone(),
-            Some(Arc::new(FakeAgent { deployments }) as Arc<dyn NodeAgent>),
             ControlOptions::default(),
         )
         .with_monitoring(hub.clone()),
     );
+    app.start_fleet(Some(LocalAgent {
+        name: NodeName::new("local").unwrap(),
+        agent: Arc::new(FakeAgent { deployments }),
+    }))
+    .await
+    .unwrap();
     let (_, token) = app.create_token(NewToken::admin("tests")).await.unwrap();
     Harness {
         router: router(app.clone()),
@@ -650,14 +656,14 @@ async fn monitoring_endpoints_need_monitoring_and_a_token() {
         webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
         users: Arc::new(SqliteUserRepository::new(pool.clone())),
         sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
-        audit: Arc::new(SqliteAuditRepository::new(pool)),
+        audit: Arc::new(SqliteAuditRepository::new(pool.clone())),
+        nodes: Arc::new(SqliteNodeRepository::new(pool.clone())),
     };
     let app = Arc::new(ControlPlane::new(
         repos,
         Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap())),
         Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
         Arc::new(ManualClock::new(Timestamp::from_millis(NOW))),
-        None,
         ControlOptions::default(),
     ));
     let (_, token) = app.create_token(NewToken::admin("t")).await.unwrap();

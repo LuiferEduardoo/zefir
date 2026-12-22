@@ -25,9 +25,10 @@ use zefir_adapters::probe::NetworkProber;
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
     SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository,
-    SqliteInstanceRepository, SqliteMetricRollupRepository, SqliteProjectRepository,
-    SqliteReleaseRepository, SqliteSecretRepository, SqliteServiceRepository,
-    SqliteSessionRepository, SqliteUserRepository, SqliteWebhookRepository,
+    SqliteInstanceRepository, SqliteMetricRollupRepository, SqliteNodeRepository,
+    SqliteProjectRepository, SqliteReleaseRepository, SqliteSecretRepository,
+    SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
+    SqliteWebhookRepository,
 };
 use zefir_adapters::test_support::TestScope;
 use zefir_agent::ServiceManager;
@@ -108,6 +109,7 @@ async fn an_unhealthy_service_notifies_slack() {
                 users: Arc::new(SqliteUserRepository::new(cp.clone())),
                 sessions: Arc::new(SqliteSessionRepository::new(cp.clone())),
                 audit: Arc::new(SqliteAuditRepository::new(cp.clone())),
+                nodes: Arc::new(SqliteNodeRepository::new(cp.clone())),
             };
             let shutdown = CancellationToken::new();
             let hub = Arc::new(MonitoringHub::new(

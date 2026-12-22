@@ -20,7 +20,8 @@ use zefir_domain::ports::{
     NodeRepository as _,
 };
 use zefir_domain::{
-    AlertKind, DeploymentStatus, DesiredSecret, DesiredSnapshot, NodeId, NodeStatus, SecretValue,
+    AlertKind, DeploymentStatus, DesiredSecret, DesiredSnapshot, NodeId, NodeName, NodeStatus,
+    SecretValue, Timestamp,
 };
 
 use support::{Cp, CpDb, Fleet, ScriptedAgent, WAIT, eventually, fleet_config};
@@ -36,6 +37,8 @@ async fn sessions_write_liveness_to_the_nodes_table() {
     let record = db.nodes.get(fleet.node.id).await.unwrap().unwrap();
     assert_eq!(record.status, NodeStatus::Online);
     assert!(record.last_seen_at.is_some());
+    // The version from `Hello` is recorded.
+    assert_eq!(record.agent_version.as_deref(), Some("1.2.3"));
     // Heartbeats reach the monitoring hub under the node's name.
     eventually("the hub to see the node", || async {
         fleet
@@ -122,6 +125,20 @@ async fn unknown_revoked_and_incompatible_agents_are_refused() {
         .err()
         .unwrap();
     assert_eq!(revoked.code(), Code::PermissionDenied);
+
+    // The local node's agent is embedded: it never connects over gRPC.
+    let local = fleet
+        .cp
+        .db
+        .nodes
+        .register_local(&NodeName::new("main").unwrap(), "1.0.0", Timestamp::EPOCH)
+        .await
+        .unwrap();
+    let impostor = ScriptedAgent::connect(network, local.node.id, "1.0.0")
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(impostor.code(), Code::PermissionDenied);
 }
 
 #[tokio::test]

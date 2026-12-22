@@ -1,11 +1,14 @@
-//! SQLite repository of the fleet's nodes (`cp.db`: `nodes`, `node_tags`).
+//! SQLite repository of the fleet's nodes (`cp.db`: `nodes`, `node_tags`, and the
+//! adoption of node-less `deployments` by the local node).
 
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
-use sqlx::sqlite::SqlitePool;
+use sqlx::sqlite::{SqlitePool, SqliteRow};
 use zefir_domain::ports::{NodeRepository, RepositoryError};
-use zefir_domain::{Node, NodeId, NodeRecord, NodeStatus, NodeTag, Timestamp};
+use zefir_domain::{
+    Node, NodeCertificate, NodeId, NodeName, NodeRecord, NodeStatus, NodeTag, Timestamp,
+};
 
 use super::rows::{corrupt, get, map_err, not_found, parse, timestamp};
 
@@ -29,6 +32,70 @@ impl SqliteNodeRepository {
 
 fn status(raw: &str) -> Result<NodeStatus, RepositoryError> {
     raw.parse().map_err(|e| corrupt("status", e))
+}
+
+macro_rules! select_nodes {
+    ($tail:literal) => {
+        concat!(
+            "SELECT id, name, status, last_seen_at, created_at, local, agent_version, ",
+            "cert_fingerprint, cert_not_after, prev_cert_fingerprint, prev_cert_not_after ",
+            "FROM nodes ",
+            $tail
+        )
+    };
+}
+
+/// A certificate from its fingerprint and expiry columns: both or neither.
+fn certificate(
+    row: &SqliteRow,
+    fingerprint: &str,
+    not_after: &str,
+) -> Result<Option<NodeCertificate>, RepositoryError> {
+    match (
+        get::<Option<String>>(row, fingerprint)?,
+        get::<Option<i64>>(row, not_after)?,
+    ) {
+        (Some(fingerprint), Some(not_after)) => Ok(Some(NodeCertificate {
+            fingerprint,
+            not_after: Timestamp::from_millis(not_after),
+        })),
+        (None, None) => Ok(None),
+        _ => Err(corrupt(
+            fingerprint,
+            format!("set without `{not_after}` (or the reverse)"),
+        )),
+    }
+}
+
+impl SqliteNodeRepository {
+    async fn tags(&self, id: NodeId) -> Result<BTreeSet<NodeTag>, RepositoryError> {
+        sqlx::query_scalar::<_, String>("SELECT tag FROM node_tags WHERE node_id = ? ORDER BY tag")
+            .bind(id.to_string())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_err)?
+            .into_iter()
+            .map(|raw| NodeTag::new(raw).map_err(|e| corrupt("tag", e)))
+            .collect()
+    }
+
+    async fn record(&self, row: &SqliteRow) -> Result<NodeRecord, RepositoryError> {
+        let id: NodeId = parse(row, "id")?;
+        Ok(NodeRecord {
+            node: Node {
+                id,
+                name: parse(row, "name")?,
+                tags: self.tags(id).await?,
+                created_at: timestamp(row, "created_at")?,
+            },
+            status: status(&get::<String>(row, "status")?)?,
+            last_seen_at: get::<Option<i64>>(row, "last_seen_at")?.map(Timestamp::from_millis),
+            local: get::<bool>(row, "local")?,
+            agent_version: get(row, "agent_version")?,
+            certificate: certificate(row, "cert_fingerprint", "cert_not_after")?,
+            previous_certificate: certificate(row, "prev_cert_fingerprint", "prev_cert_not_after")?,
+        })
+    }
 }
 
 #[async_trait]
@@ -58,36 +125,15 @@ impl NodeRepository for SqliteNodeRepository {
     }
 
     async fn get(&self, id: NodeId) -> Result<Option<NodeRecord>, RepositoryError> {
-        let Some(row) = sqlx::query(
-            "SELECT id, name, status, last_seen_at, created_at FROM nodes WHERE id = ?",
-        )
-        .bind(id.to_string())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_err)?
-        else {
-            return Ok(None);
-        };
-        let tags = sqlx::query_scalar::<_, String>(
-            "SELECT tag FROM node_tags WHERE node_id = ? ORDER BY tag",
-        )
-        .bind(id.to_string())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_err)?
-        .into_iter()
-        .map(|raw| NodeTag::new(raw).map_err(|e| corrupt("tag", e)))
-        .collect::<Result<BTreeSet<_>, _>>()?;
-        Ok(Some(NodeRecord {
-            node: Node {
-                id: parse(&row, "id")?,
-                name: parse(&row, "name")?,
-                tags,
-                created_at: timestamp(&row, "created_at")?,
-            },
-            status: status(&get::<String>(&row, "status")?)?,
-            last_seen_at: get::<Option<i64>>(&row, "last_seen_at")?.map(Timestamp::from_millis),
-        }))
+        let row = sqlx::query(select_nodes!("WHERE id = ?"))
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(map_err)?;
+        match row {
+            Some(row) => Ok(Some(self.record(&row).await?)),
+            None => Ok(None),
+        }
     }
 
     async fn record_seen(&self, id: NodeId, at: Timestamp) -> Result<NodeStatus, RepositoryError> {
@@ -119,5 +165,78 @@ impl NodeRepository for SqliteNodeRepository {
         .map_err(map_err)?
         .ok_or_else(|| not_found("node", &id))?;
         status(&raw)
+    }
+
+    async fn record_version(&self, id: NodeId, version: &str) -> Result<(), RepositoryError> {
+        let result = sqlx::query("UPDATE nodes SET agent_version = ? WHERE id = ?")
+            .bind(version)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(map_err)?;
+        if result.rows_affected() == 0 {
+            return Err(not_found("node", &id));
+        }
+        Ok(())
+    }
+
+    async fn reset_online(&self) -> Result<u64, RepositoryError> {
+        Ok(
+            sqlx::query("UPDATE nodes SET status = 'offline' WHERE status = 'online'")
+                .execute(&self.pool)
+                .await
+                .map_err(map_err)?
+                .rows_affected(),
+        )
+    }
+
+    async fn register_local(
+        &self,
+        name: &NodeName,
+        version: &str,
+        at: Timestamp,
+    ) -> Result<NodeRecord, RepositoryError> {
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        let existing = sqlx::query_scalar::<_, String>("SELECT id FROM nodes WHERE local = 1")
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(map_err)?;
+        let id = if let Some(raw) = existing {
+            let id: NodeId = raw.parse().map_err(|e| corrupt("id", e))?;
+            sqlx::query(
+                "UPDATE nodes SET name = ?, status = 'online', last_seen_at = ?, \
+                 agent_version = ? WHERE id = ?",
+            )
+            .bind(name.as_str())
+            .bind(at.as_millis())
+            .bind(version)
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+            id
+        } else {
+            let id = NodeId::generate();
+            sqlx::query(
+                "INSERT INTO nodes (id, name, status, cert_fingerprint, last_seen_at, \
+                 created_at, local, agent_version) VALUES (?, ?, 'online', NULL, ?, ?, 1, ?)",
+            )
+            .bind(id.to_string())
+            .bind(name.as_str())
+            .bind(at.as_millis())
+            .bind(at.as_millis())
+            .bind(version)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+            id
+        };
+        sqlx::query("UPDATE deployments SET node_id = ? WHERE node_id IS NULL")
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        self.get(id).await?.ok_or_else(|| not_found("node", &id))
     }
 }

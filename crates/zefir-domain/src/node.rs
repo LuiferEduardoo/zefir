@@ -19,7 +19,8 @@ pub struct Node {
     pub created_at: Timestamp,
 }
 
-/// A [`Node`] as the Control Plane stores it: with its liveness.
+/// A [`Node`] as the Control Plane stores it: with its liveness, its agent's
+/// version and its certificates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeRecord {
     /// The node.
@@ -28,6 +29,37 @@ pub struct NodeRecord {
     pub status: NodeStatus,
     /// When its agent was last heard from (Control Plane clock), if ever.
     pub last_seen_at: Option<Timestamp>,
+    /// `true` for the node the Control Plane runs on (all-in-one mode): its
+    /// agent is embedded in the Control Plane process and it has no
+    /// certificate. At most one node is local.
+    pub local: bool,
+    /// The version its agent reported in its last `Hello` (for the local node,
+    /// the Control Plane's own version), if it ever connected.
+    pub agent_version: Option<String>,
+    /// The certificate the node authenticates with; `None` for the local node
+    /// and for nodes whose certificate is not issued yet.
+    pub certificate: Option<NodeCertificate>,
+    /// The certificate it used before its last renewal, still accepted until
+    /// it expires.
+    pub previous_certificate: Option<NodeCertificate>,
+}
+
+/// The identity of a node's client certificate, as the Control Plane checks it
+/// on every connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeCertificate {
+    /// SHA-256 fingerprint of the DER certificate, lowercase hex.
+    pub fingerprint: String,
+    /// When the certificate expires.
+    pub not_after: Timestamp,
+}
+
+impl NodeCertificate {
+    /// Returns `true` if the certificate is still valid at `now`.
+    #[must_use]
+    pub fn is_valid_at(&self, now: Timestamp) -> bool {
+        now < self.not_after
+    }
 }
 
 /// The lifecycle and liveness of a node, as the Control Plane sees it.
@@ -130,6 +162,16 @@ mod tests {
             assert_eq!(status.to_string(), status.as_str());
         }
         assert!("gone".parse::<NodeStatus>().is_err());
+    }
+
+    #[test]
+    fn certificates_expire_at_not_after() {
+        let cert = NodeCertificate {
+            fingerprint: "ab".repeat(32),
+            not_after: Timestamp::from_millis(1_000),
+        };
+        assert!(cert.is_valid_at(Timestamp::from_millis(999)));
+        assert!(!cert.is_valid_at(Timestamp::from_millis(1_000)));
     }
 
     #[test]

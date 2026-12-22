@@ -120,7 +120,7 @@ stateDiagram-v2
 
 | State | What the agent does |
 |---|---|
-| `queued` | The deployment holds the service's **deploy lock**: at most one unfinished deployment per service (a partial unique index). A second request gets `409 Conflict`. |
+| `queued` | The deployment holds the service's **deploy lock**: at most one unfinished deployment per service and node (a partial unique index on `deployments (service_id, node_id)`). Until fan-out deploys exist the Control Plane also refuses a second deployment of a service on any node; a second request gets `409 Conflict`. |
 | `pulling` | Ensures the project (and edge) networks, pulls the image (`pull_policy`, default `always`) and records its registry digest (`repository@sha256:…`). |
 | `migrating` | Only if the service has a `migrate_cmd`: runs it to completion in an ephemeral container of the **new image**, with the service's environment (including secrets) and networks. A non-zero exit code aborts the deployment. |
 | `starting_candidate` | Starts the new release in a container named `zefir-<project>--<service>-<id>` (distinct from the live one), on the same networks. |
@@ -195,7 +195,9 @@ and drained like any other.
 
 The live container of each service is recorded on the node (`service_instances` in
 `agent.db`) at cutover, before the old container is drained. When the agent starts,
-it recovers every unfinished deployment before accepting new ones:
+it recovers every unfinished deployment of its node before accepting new ones (in
+all-in-one mode the Control Plane runs this for the local node at startup; a remote
+agent recovers its own and reports the outcome through its outbox):
 
 - every container of the service other than the live one (orphaned candidates and
   migration containers) is removed;

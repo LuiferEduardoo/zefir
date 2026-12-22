@@ -10,7 +10,7 @@ use zefir_domain::ports::{
     DeploymentRepository, ProjectRepository, ReleaseRepository, RepositoryError, ServiceRepository,
 };
 use zefir_domain::{
-    Deployment, DeploymentEvent, DeploymentSnapshot, DeploymentStatus, NodeName, Release,
+    Deployment, DeploymentEvent, DeploymentSnapshot, DeploymentStatus, NodeId, NodeName, Release,
 };
 
 use crate::monitoring::MonitoringHub;
@@ -50,6 +50,9 @@ pub enum SnapshotOutcome {
 /// A snapshot holds the full state of one deployment, so duplicates and
 /// reordering are harmless:
 ///
+/// - every deployment is recorded on the node that sent it (the wire does not
+///   carry a node, [`Deployment::node_id`]); a snapshot of a deployment that
+///   `cp.db` records on another node is rejected;
 /// - an unknown release or deployment is inserted (the node's copy wins);
 /// - a known deployment takes the snapshot's status, finish time and error,
 ///   unless it already finished (a finished deployment never changes);
@@ -80,7 +83,7 @@ impl ProgressSink {
         Self { ports, hub }
     }
 
-    /// Upserts a snapshot sent by `node`.
+    /// Upserts a snapshot sent by the node `node` (named `name`).
     ///
     /// # Errors
     ///
@@ -89,15 +92,16 @@ impl ProgressSink {
     /// failure is logged and reported as [`SnapshotOutcome::Rejected`].
     pub async fn apply(
         &self,
-        node: &NodeName,
+        node: NodeId,
+        name: &NodeName,
         snapshot: DeploymentSnapshot,
     ) -> Result<SnapshotOutcome, RepositoryError> {
         let id = snapshot.deployment.id;
-        match self.upsert(node, snapshot).await {
+        match self.upsert(node, name, snapshot).await {
             Ok(outcome) => Ok(outcome),
             Err(err @ RepositoryError::Backend(_)) => Err(err),
             Err(err) => {
-                warn!(node = %node, deployment = %id, error = %err, "rejected a deployment snapshot");
+                warn!(node = %name, deployment = %id, error = %err, "rejected a deployment snapshot");
                 Ok(SnapshotOutcome::Rejected)
             }
         }
@@ -105,17 +109,27 @@ impl ProgressSink {
 
     async fn upsert(
         &self,
-        node: &NodeName,
+        node: NodeId,
+        name: &NodeName,
         snapshot: DeploymentSnapshot,
     ) -> Result<SnapshotOutcome, RepositoryError> {
         let DeploymentSnapshot {
-            deployment,
+            mut deployment,
             events,
             release,
         } = snapshot;
+        deployment.node_id = Some(node);
+        let stored = self.ports.deployments.get(deployment.id).await?;
+        if let Some(stored) = &stored
+            && stored.node_id != deployment.node_id
+        {
+            return Err(RepositoryError::Conflict(format!(
+                "deployment {} is recorded on another node",
+                deployment.id
+            )));
+        }
         let mut changed = self.upsert_release(&release).await?;
 
-        let stored = self.ports.deployments.get(deployment.id).await?;
         let was_active = match &stored {
             None => {
                 self.ports.deployments.insert(&deployment).await?;
@@ -134,9 +148,9 @@ impl ProgressSink {
         changed |= self.append_new_events(&deployment, events).await?;
 
         if was_active && deployment.status.is_terminal() {
-            info!(node = %node, deployment = %deployment.id, status = %deployment.status, "remote deployment finished");
+            info!(node = %name, deployment = %deployment.id, status = %deployment.status, "remote deployment finished");
             if deployment.status == DeploymentStatus::Failed {
-                self.alert_failure(node, &deployment).await;
+                self.alert_failure(name, &deployment).await;
             }
             return Ok(SnapshotOutcome::Finished(deployment.status));
         }

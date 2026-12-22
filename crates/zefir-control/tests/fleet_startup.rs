@@ -1,0 +1,451 @@
+//! The Control Plane's fleet: the local node row, deployments recorded on their
+//! node, recovery of the local node only and deploy alerts of remote nodes.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
+use zefir_adapters::sqlite::{
+    self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
+    SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository,
+    SqliteNodeRepository, SqlitePool, SqliteProjectRepository, SqliteReleaseRepository,
+    SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
+    SqliteWebhookRepository,
+};
+use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
+use zefir_control::agent::NodeAgent;
+use zefir_control::app::{
+    AppError, ControlOptions, ControlPlane, LocalAgent, ProjectInput, Repositories,
+};
+use zefir_control::fleet::DirectoryEntry;
+use zefir_control::monitoring::{HubOptions, HubPorts, MonitoringHub};
+use zefir_domain::ports::{
+    AlertQuery, DeploymentRepository as _, ManualClock, NodeRepository as _, Notifier, NotifyError,
+    ReleaseRepository as _,
+};
+use zefir_domain::{
+    Alert, ChannelConfig, DeployTrigger, Deployment, DeploymentId, DeploymentStatus, ImageRef,
+    Node, NodeId, NodeName, NodeStatus, Release, ReleaseId, Timestamp,
+};
+
+const NOW: i64 = 1_800_000_000_000;
+
+/// Fails every deployment and records what it was asked to do.
+#[derive(Default)]
+struct FakeAgent {
+    calls: Mutex<Vec<String>>,
+}
+
+impl FakeAgent {
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl NodeAgent for FakeAgent {
+    async fn deploy(&self, request: DeployRequest) -> Result<Deployment, AgentError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("deploy {}", request.deployment.id));
+        let mut deployment = request.deployment;
+        let at = Timestamp::from_millis(NOW);
+        for (status, error) in [
+            (DeploymentStatus::Pulling, None),
+            (DeploymentStatus::RollingBack, Some("pull failed".into())),
+            (DeploymentStatus::Failed, None),
+        ] {
+            deployment.transition(status, at, error).unwrap();
+        }
+        Ok(deployment)
+    }
+    async fn recover(
+        &self,
+        deployment: Deployment,
+        _definition: ServiceDefinition,
+    ) -> Result<Deployment, AgentError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("recover {}", deployment.id));
+        Ok(deployment)
+    }
+    async fn start(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+    async fn stop(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+    async fn restart(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+    async fn remove(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+    async fn sync_route(&self, _d: ServiceDefinition) -> Result<(), AgentError> {
+        Ok(())
+    }
+}
+
+struct NullNotifier;
+
+#[async_trait]
+impl Notifier for NullNotifier {
+    async fn send(&self, _channel: &ChannelConfig, _alert: &Alert) -> Result<(), NotifyError> {
+        Ok(())
+    }
+}
+
+struct Harness {
+    app: Arc<ControlPlane>,
+    hub: Arc<MonitoringHub>,
+    pool: SqlitePool,
+    nodes: Arc<SqliteNodeRepository>,
+    deployments: Arc<SqliteDeploymentRepository>,
+}
+
+async fn harness() -> Harness {
+    let pool = sqlite::open_in_memory(Schema::Control).await.unwrap();
+    let nodes = Arc::new(SqliteNodeRepository::new(pool.clone()));
+    let deployments = Arc::new(SqliteDeploymentRepository::new(pool.clone()));
+    let repos = Repositories {
+        projects: Arc::new(SqliteProjectRepository::new(pool.clone())),
+        services: Arc::new(SqliteServiceRepository::new(pool.clone())),
+        domains: Arc::new(SqliteDomainRepository::new(pool.clone())),
+        secrets: Arc::new(SqliteSecretRepository::new(pool.clone())),
+        releases: Arc::new(SqliteReleaseRepository::new(pool.clone())),
+        deployments: deployments.clone(),
+        tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),
+        webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
+        users: Arc::new(SqliteUserRepository::new(pool.clone())),
+        sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
+        audit: Arc::new(SqliteAuditRepository::new(pool.clone())),
+        nodes: nodes.clone(),
+    };
+    let clock = Arc::new(ManualClock::new(Timestamp::from_millis(NOW)));
+    let cipher = Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap()));
+    let hub = Arc::new(MonitoringHub::new(
+        HubPorts {
+            alerts: Arc::new(SqliteAlertRepository::new(pool.clone())),
+            channels: Arc::new(SqliteAlertChannelRepository::new(pool.clone())),
+            cipher: cipher.clone(),
+            notifier: Arc::new(NullNotifier),
+            clock: clock.clone(),
+        },
+        HubOptions {
+            local_node: Some(NodeName::new("local").unwrap()),
+            ..HubOptions::default()
+        },
+        CancellationToken::new(),
+    ));
+    let app = Arc::new(
+        ControlPlane::new(
+            repos,
+            cipher,
+            Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
+            clock,
+            ControlOptions::default(),
+        )
+        .with_monitoring(hub.clone()),
+    );
+    Harness {
+        app,
+        hub,
+        pool,
+        nodes,
+        deployments,
+    }
+}
+
+impl Harness {
+    async fn start_local(&self, agent: Arc<FakeAgent>) -> NodeId {
+        self.app
+            .start_fleet(Some(LocalAgent {
+                name: NodeName::new("local").unwrap(),
+                agent,
+            }))
+            .await
+            .unwrap()
+            .unwrap()
+            .node
+            .id
+    }
+
+    async fn remote_node(&self, name: &str) -> Node {
+        let node = Node {
+            id: NodeId::generate(),
+            name: NodeName::new(name).unwrap(),
+            tags: BTreeSet::new(),
+            created_at: Timestamp::EPOCH,
+        };
+        self.nodes.insert(&node).await.unwrap();
+        node
+    }
+
+    /// Creates `shop/api` and returns the id of a release of it.
+    async fn service(&self) -> (zefir_domain::ServiceId, ReleaseId) {
+        self.app
+            .create_project(ProjectInput {
+                name: "shop".to_owned(),
+                internal_network: false,
+            })
+            .await
+            .unwrap();
+        let (service, _) = self
+            .app
+            .create_service(
+                "shop",
+                serde_json::from_value(json!({ "name": "api", "image": "acme/api:1" })).unwrap(),
+            )
+            .await
+            .unwrap();
+        let release = Release::new(
+            ReleaseId::generate(),
+            service.id,
+            ImageRef::new("acme/api:1").unwrap(),
+            Timestamp::EPOCH,
+        );
+        SqliteReleaseRepository::new(self.pool.clone())
+            .insert(&release)
+            .await
+            .unwrap();
+        (service.id, release.id)
+    }
+
+    /// Records an interrupted deployment of `shop/api` on `node`.
+    async fn interrupted(&self, node: Option<NodeId>) -> DeploymentId {
+        let (service, release) = match self.app.service("shop", "api").await {
+            Ok((service, _)) => {
+                let release = Release::new(
+                    ReleaseId::generate(),
+                    service.id,
+                    ImageRef::new("acme/api:2").unwrap(),
+                    Timestamp::EPOCH,
+                );
+                SqliteReleaseRepository::new(self.pool.clone())
+                    .insert(&release)
+                    .await
+                    .unwrap();
+                (service.id, release.id)
+            }
+            Err(_) => self.service().await,
+        };
+        let deployment = Deployment {
+            id: DeploymentId::generate(),
+            service_id: service,
+            release_id: release,
+            node_id: node,
+            status: DeploymentStatus::Probing,
+            trigger: DeployTrigger::Manual,
+            started_at: Timestamp::EPOCH,
+            finished_at: None,
+            error: None,
+        };
+        self.deployments.insert(&deployment).await.unwrap();
+        deployment.id
+    }
+
+    async fn alerts(&self) -> usize {
+        self.hub
+            .alerts(AlertQuery {
+                limit: 100,
+                before: None,
+                open_only: false,
+            })
+            .await
+            .unwrap()
+            .len()
+    }
+}
+
+#[tokio::test]
+async fn without_an_agent_no_node_is_registered_and_deploys_answer_503() {
+    let h = harness().await;
+    assert_eq!(h.app.start_fleet(None).await.unwrap(), None);
+    assert!(h.app.fleet().is_empty());
+    h.service().await;
+    let err = h
+        .app
+        .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Unavailable(_)), "{err}");
+}
+
+#[tokio::test]
+async fn the_local_node_is_a_row_and_the_default_node() {
+    let h = harness().await;
+    let id = h.start_local(Arc::default()).await;
+
+    let record = h.nodes.get(id).await.unwrap().unwrap();
+    assert!(record.local);
+    assert_eq!(record.node.name.as_str(), "local");
+    assert_eq!(record.status, NodeStatus::Online);
+    assert_eq!(record.certificate, None);
+    assert_eq!(
+        record.agent_version.as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    let entry = h.app.fleet().default_node().unwrap();
+    assert_eq!(entry.id, id);
+    assert!(entry.local);
+
+    // A restart finds the same row.
+    let again = h.start_local(Arc::default()).await;
+    assert_eq!(again, id);
+    assert_eq!(h.app.fleet().len(), 1);
+}
+
+#[tokio::test]
+async fn startup_marks_nodes_left_online_offline() {
+    let h = harness().await;
+    let edge = h.remote_node("edge-1").await;
+    h.nodes
+        .record_seen(edge.id, Timestamp::from_millis(1))
+        .await
+        .unwrap();
+    let local = h.start_local(Arc::default()).await;
+
+    assert_eq!(
+        h.nodes.get(edge.id).await.unwrap().unwrap().status,
+        NodeStatus::Offline
+    );
+    // The local node is online again once registered.
+    assert_eq!(
+        h.nodes.get(local).await.unwrap().unwrap().status,
+        NodeStatus::Online
+    );
+}
+
+#[tokio::test]
+async fn the_local_node_name_must_not_belong_to_an_enrolled_node() {
+    let h = harness().await;
+    h.remote_node("local").await;
+    let err = h
+        .app
+        .start_fleet(Some(LocalAgent {
+            name: NodeName::new("local").unwrap(),
+            agent: Arc::new(FakeAgent::default()),
+        }))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Conflict(_)), "{err}");
+    assert!(h.app.fleet().is_empty());
+}
+
+#[tokio::test]
+async fn deployments_are_recorded_on_the_local_node() {
+    let h = harness().await;
+    let agent = Arc::new(FakeAgent::default());
+    let local = h.start_local(agent.clone()).await;
+    h.service().await;
+
+    let queued = h
+        .app
+        .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap();
+    assert_eq!(queued.node_id, Some(local));
+    h.app.shutdown().await;
+    let (stored, _) = h.app.deployment(queued.id).await.unwrap();
+    assert_eq!(stored.node_id, Some(local));
+    assert_eq!(agent.calls(), [format!("deploy {}", queued.id)]);
+    // The local node's failure is alerted from the deploy's outcome, as before.
+    assert_eq!(h.alerts().await, 1);
+}
+
+#[tokio::test]
+async fn deployments_recorded_before_the_fleet_are_adopted_by_the_local_node() {
+    let h = harness().await;
+    let old = h.interrupted(None).await;
+    let local = h.start_local(Arc::default()).await;
+    let (stored, _) = h.app.deployment(old).await.unwrap();
+    assert_eq!(stored.node_id, Some(local));
+}
+
+#[tokio::test]
+async fn recovery_only_touches_the_local_node() {
+    let h = harness().await;
+    let edge = h.remote_node("edge-1").await;
+    let remote = h.interrupted(Some(edge.id)).await;
+    // The local node adopts this one at startup.
+    let old = h.interrupted(None).await;
+    let agent = Arc::new(FakeAgent::default());
+    h.start_local(agent.clone()).await;
+
+    assert_eq!(h.app.recover().await.unwrap(), 1);
+    assert_eq!(agent.calls(), [format!("recover {old}")]);
+    // The remote node recovers its own and reports it through its outbox.
+    let (stored, _) = h.app.deployment(remote).await.unwrap();
+    assert_eq!(stored.status, DeploymentStatus::Probing);
+}
+
+#[tokio::test]
+async fn recovery_without_a_local_node_does_nothing() {
+    let h = harness().await;
+    let edge = h.remote_node("edge-1").await;
+    h.interrupted(Some(edge.id)).await;
+    let agent = Arc::new(FakeAgent::default());
+    h.app.fleet().insert(DirectoryEntry {
+        id: edge.id,
+        name: edge.name.clone(),
+        local: false,
+        agent: agent.clone(),
+    });
+    assert_eq!(h.app.recover().await.unwrap(), 0);
+    assert_eq!(agent.calls(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_remote_nodes_failed_deploy_is_alerted_by_the_progress_sink_only() {
+    let h = harness().await;
+    h.app.start_fleet(None).await.unwrap();
+    let edge = h.remote_node("edge-1").await;
+    let agent = Arc::new(FakeAgent::default());
+    h.app.fleet().insert(DirectoryEntry {
+        id: edge.id,
+        name: edge.name.clone(),
+        local: false,
+        agent: agent.clone(),
+    });
+    h.service().await;
+
+    // The only node is the default one.
+    let queued = h
+        .app
+        .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap();
+    assert_eq!(queued.node_id, Some(edge.id));
+    h.app.shutdown().await;
+    assert_eq!(agent.calls(), [format!("deploy {}", queued.id)]);
+    // The failure comes back as the deploy's return value too; the snapshot
+    // the node sends through its outbox raises the alert instead.
+    assert_eq!(h.alerts().await, 0);
+}
+
+#[tokio::test]
+async fn several_remote_nodes_and_no_local_one_need_a_node() {
+    let h = harness().await;
+    for name in ["edge-1", "edge-2"] {
+        let node = h.remote_node(name).await;
+        h.app.fleet().insert(DirectoryEntry {
+            id: node.id,
+            name: node.name,
+            local: false,
+            agent: Arc::new(FakeAgent::default()),
+        });
+    }
+    h.service().await;
+    let err = h
+        .app
+        .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Conflict(_)), "{err}");
+}

@@ -4,7 +4,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::{DeploymentId, ImageRef, ReleaseId, ServiceId, Timestamp, ValidationError};
+use crate::{DeploymentId, ImageRef, NodeId, ReleaseId, ServiceId, Timestamp, ValidationError};
 
 /// An immutable, deployable version of a service.
 ///
@@ -213,6 +213,13 @@ pub struct Deployment {
     pub service_id: ServiceId,
     /// Release being deployed.
     pub release_id: ReleaseId,
+    /// The node the deployment runs on, as the Control Plane records it.
+    ///
+    /// `None` on a node's own copy (the protocol does not carry it: a node is
+    /// identified by its session, never by what it sends) and, in `cp.db`, for
+    /// deployments recorded before the fleet existed until the local node adopts
+    /// them at startup.
+    pub node_id: Option<NodeId>,
     /// Current state.
     pub status: DeploymentStatus,
     /// What started the deployment.

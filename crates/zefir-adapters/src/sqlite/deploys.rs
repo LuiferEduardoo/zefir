@@ -173,7 +173,9 @@ impl ReleaseRepository for SqliteReleaseRepository {
 
 /// [`DeploymentRepository`] backed by the Control Plane or agent database.
 ///
-/// The deploy lock is the partial unique index `deployments_one_active_per_service`.
+/// The deploy lock is a partial unique index: `deployments_one_active_per_service_node`
+/// in `cp.db` (one active deployment per service and node),
+/// `deployments_one_active_per_service` in `agent.db`.
 #[derive(Debug, Clone)]
 pub struct SqliteDeploymentRepository {
     pool: SqlitePool,
@@ -191,7 +193,7 @@ impl SqliteDeploymentRepository {
 macro_rules! select_deployments {
     ($tail:literal) => {
         concat!(
-            "SELECT id, service_id, release_id, status, triggered_by, started_at, ",
+            "SELECT id, service_id, release_id, node_id, status, triggered_by, started_at, ",
             "finished_at, error FROM deployments ",
             $tail
         )
@@ -203,6 +205,9 @@ fn deployment_from_row(row: &SqliteRow) -> Result<Deployment, RepositoryError> {
         id: parse(row, "id")?,
         service_id: parse(row, "service_id")?,
         release_id: parse(row, "release_id")?,
+        node_id: get::<Option<String>>(row, "node_id")?
+            .map(|raw| raw.parse().map_err(|e| corrupt("node_id", e)))
+            .transpose()?,
         status: parse::<DeploymentStatus>(row, "status")?,
         trigger: parse::<DeployTrigger>(row, "triggered_by")?,
         started_at: timestamp(row, "started_at")?,
@@ -215,12 +220,13 @@ fn deployment_from_row(row: &SqliteRow) -> Result<Deployment, RepositoryError> {
 impl DeploymentRepository for SqliteDeploymentRepository {
     async fn insert(&self, deployment: &Deployment) -> Result<(), RepositoryError> {
         sqlx::query(
-            "INSERT INTO deployments (id, service_id, release_id, status, triggered_by, \
-             started_at, finished_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO deployments (id, service_id, release_id, node_id, status, \
+             triggered_by, started_at, finished_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(deployment.id.to_string())
         .bind(deployment.service_id.to_string())
         .bind(deployment.release_id.to_string())
+        .bind(deployment.node_id.map(|id| id.to_string()))
         .bind(deployment.status.as_str())
         .bind(deployment.trigger.as_str())
         .bind(deployment.started_at.as_millis())

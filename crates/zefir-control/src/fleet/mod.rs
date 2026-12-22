@@ -5,8 +5,9 @@
 //!
 //! - [`FleetServer`]: the tonic `AgentService`. It authenticates the node from
 //!   the transport ([`Authenticate`]; never from the messages), refuses revoked
-//!   nodes and agents of another major version (`FAILED_PRECONDITION`, before
-//!   `Welcome`), and then, for the life of the stream:
+//!   nodes, the local node (its agent is embedded) and agents of another major
+//!   version (`FAILED_PRECONDITION`, before `Welcome`), records the agent
+//!   version from `Hello`, and then, for the life of the stream:
 //!   - writes liveness to `nodes.status`/`last_seen_at`
 //!     ([`NodeRepository`](zefir_domain::ports::NodeRepository)):
 //!     `online` with every heartbeat, `offline` when the stream ends, and
@@ -23,13 +24,19 @@
 //!   once), except `deploy`, whose outcome reaches the Control Plane through the
 //!   outbox.
 //! - [`ProgressSink`]: upserts the deployment snapshots of remote nodes into
-//!   `cp.db` (duplicates and reordering are harmless) and raises the deploy
-//!   alert of a failed deployment.
+//!   `cp.db` (duplicates and reordering are harmless), recording the sending
+//!   node as each deployment's node, and raises the deploy alert of a failed
+//!   deployment.
+//! - [`AgentDirectory`]: every node the use cases can reach ([`NodeId`] →
+//!   [`NodeAgent`](crate::agent::NodeAgent) plus metadata). The local node
+//!   (all-in-one mode) is a `nodes` row with `local = 1` and no certificate,
+//!   reached through the embedded `InProcessAgent`.
 //!
 //! One node holds at most one session: a new one replaces (closes) the old.
 //! The transport (mTLS listener) is wired by the binary; tests serve the same
 //! [`FleetServer`] over an in-memory duplex.
 
+mod directory;
 mod link;
 mod remote;
 mod server;
@@ -41,6 +48,7 @@ use async_trait::async_trait;
 use tonic::Status;
 use zefir_domain::{DesiredSnapshot, NodeId};
 
+pub use directory::{AgentDirectory, DirectoryEntry, NoDefaultNode};
 pub use remote::RemoteAgent;
 pub use server::{FleetPorts, FleetServer};
 pub use sink::{ProgressPorts, ProgressSink, SnapshotOutcome};

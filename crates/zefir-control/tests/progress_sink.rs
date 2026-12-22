@@ -11,7 +11,7 @@ use zefir_control::fleet::{ProgressPorts, ProgressSink, SnapshotOutcome};
 use zefir_domain::ports::{DeploymentRepository as _, ReleaseRepository as _};
 use zefir_domain::{
     DeployTrigger, Deployment, DeploymentEvent, DeploymentId, DeploymentSnapshot, DeploymentStatus,
-    ImageRef, NodeName, Release, ReleaseId, ServiceId, Timestamp,
+    ImageRef, NodeId, NodeName, Release, ReleaseId, ServiceId, Timestamp,
 };
 
 use support::CpDb;
@@ -28,8 +28,10 @@ fn sink(db: &CpDb) -> ProgressSink {
     )
 }
 
-fn node() -> NodeName {
-    NodeName::new("edge-1").unwrap()
+/// A node the snapshots come from.
+async fn node(db: &CpDb, name: &str) -> (NodeId, NodeName) {
+    let node = db.node(name).await;
+    (node.id, node.name)
 }
 
 fn event(deployment: &Deployment, status: DeploymentStatus, at: i64) -> DeploymentEvent {
@@ -83,6 +85,7 @@ fn queued(service: ServiceId) -> (Deployment, Release) {
         id: DeploymentId::generate(),
         service_id: service,
         release_id: release.id,
+        node_id: None,
         status: DeploymentStatus::Queued,
         trigger: DeployTrigger::Webhook,
         started_at: Timestamp::from_millis(1_000),
@@ -100,11 +103,12 @@ async fn unknown_deployments_are_inserted_and_followed_to_the_end() {
     let (deployment, release) = queued(definition.service.id);
     let sink = sink(&db);
     let snapshots = history(&deployment, &release);
+    let (node, name) = node(&db, "edge-1").await;
 
     let outcomes = {
         let mut outcomes = Vec::new();
         for snapshot in snapshots.clone() {
-            outcomes.push(sink.apply(&node(), snapshot).await.unwrap());
+            outcomes.push(sink.apply(node, &name, snapshot).await.unwrap());
         }
         outcomes
     };
@@ -118,7 +122,15 @@ async fn unknown_deployments_are_inserted_and_followed_to_the_end() {
         ]
     );
     let stored = db.deployments.get(deployment.id).await.unwrap().unwrap();
-    assert_eq!(stored, snapshots[3].deployment);
+    // Recorded on the node that sent it (the wire carries no node).
+    assert_eq!(stored.node_id, Some(node));
+    assert_eq!(
+        stored,
+        Deployment {
+            node_id: Some(node),
+            ..snapshots[3].deployment.clone()
+        }
+    );
     assert_eq!(db.deployments.events(deployment.id).await.unwrap().len(), 4);
     let live = db.releases.get(release.id).await.unwrap().unwrap();
     assert_eq!(live.deployed_at, Some(Timestamp::from_millis(1_003)));
@@ -126,7 +138,7 @@ async fn unknown_deployments_are_inserted_and_followed_to_the_end() {
     // Replays, in any order, change nothing.
     for snapshot in snapshots.into_iter().rev() {
         assert_eq!(
-            sink.apply(&node(), snapshot).await.unwrap(),
+            sink.apply(node, &name, snapshot).await.unwrap(),
             SnapshotOutcome::Unchanged
         );
     }
@@ -143,9 +155,43 @@ async fn snapshots_of_unknown_services_are_rejected() {
     let db = CpDb::open(&dir).await;
     let (deployment, release) = queued(ServiceId::generate());
     let snapshot = history(&deployment, &release).remove(0);
+    let (node, name) = node(&db, "edge-1").await;
     assert_eq!(
-        sink(&db).apply(&node(), snapshot).await.unwrap(),
+        sink(&db).apply(node, &name, snapshot).await.unwrap(),
         SnapshotOutcome::Rejected
     );
     assert!(db.deployments.get(deployment.id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_node_cannot_report_the_deployments_of_another() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let db = CpDb::open(&dir).await;
+    let definition = db.service("api").await;
+    let (deployment, release) = queued(definition.service.id);
+    let snapshots = history(&deployment, &release);
+    let sink = sink(&db);
+    let (owner, owner_name) = node(&db, "edge-1").await;
+    let (other, other_name) = node(&db, "edge-2").await;
+
+    assert_eq!(
+        sink.apply(owner, &owner_name, snapshots[1].clone())
+            .await
+            .unwrap(),
+        SnapshotOutcome::Recorded
+    );
+    let before = db.deployments.get(deployment.id).await.unwrap().unwrap();
+    // Even a snapshot that would finish the deployment changes nothing.
+    assert_eq!(
+        sink.apply(other, &other_name, snapshots[3].clone())
+            .await
+            .unwrap(),
+        SnapshotOutcome::Rejected
+    );
+    assert_eq!(
+        db.deployments.get(deployment.id).await.unwrap().unwrap(),
+        before
+    );
+    assert_eq!(before.node_id, Some(owner));
+    assert_eq!(db.deployments.events(deployment.id).await.unwrap().len(), 2);
 }

@@ -17,7 +17,7 @@ use tower::ServiceExt as _;
 use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
     self, Schema, SqliteApiTokenRepository, SqliteAuditRepository, SqliteDeploymentRepository,
-    SqliteDomainRepository, SqliteProjectRepository, SqliteReleaseRepository,
+    SqliteDomainRepository, SqliteNodeRepository, SqliteProjectRepository, SqliteReleaseRepository,
     SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
     SqliteWebhookRepository,
 };
@@ -92,7 +92,8 @@ async fn harness() -> Harness {
         webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
         users: Arc::new(SqliteUserRepository::new(pool.clone())),
         sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
-        audit: Arc::new(SqliteAuditRepository::new(pool)),
+        audit: Arc::new(SqliteAuditRepository::new(pool.clone())),
+        nodes: Arc::new(SqliteNodeRepository::new(pool.clone())),
     };
     let clock = Arc::new(ManualClock::new(Timestamp::from_millis(NOW)));
     let app = Arc::new(ControlPlane::new(
@@ -100,7 +101,6 @@ async fn harness() -> Harness {
         Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap())),
         Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
         clock.clone(),
-        None,
         ControlOptions::default(),
     ));
     Harness {

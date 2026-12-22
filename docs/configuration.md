@@ -82,7 +82,7 @@ sustain_secs = 300
 | `deploy.probe_interval_ms` | — | `1000` | Time between readiness probes. |
 | `deploy.drain_delay_secs` | — | `2` | Delay between cutover and stopping the old container. |
 | `deploy.retained_releases` | `ZEFIR_RETAINED_RELEASES` | `5` | Deployed releases kept per service (rollback targets; images never pruned). |
-| `node_name` | `ZEFIR_NODE_NAME` | `local` | This node's name in metrics, heartbeats and alerts (a slug). |
+| `node_name` | `ZEFIR_NODE_NAME` | `local` | This node's name in metrics, heartbeats and alerts (a slug). With `--with-agent` it names the local node's `nodes` row (renamed at startup when it changes); it must not be the name of an enrolled remote node. |
 
 ### Monitoring
 

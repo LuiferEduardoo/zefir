@@ -8,9 +8,9 @@ use crate::monitor::{MetricSubject, Rollup};
 use crate::shedding::{ShedPolicy, ShedSnapshot};
 use crate::{
     AlertChannel, AlertChannelId, AlertRecord, ApiToken, ApiTokenId, AuditEntry, Deployment,
-    DeploymentEvent, DeploymentId, DomainId, EnvKey, Hostname, ImageRef, Node, NodeId, NodeRecord,
-    NodeStatus, Project, ProjectId, ProjectName, Release, ReleaseId, SealedSecret, Secret,
-    SecretScope, Service, ServiceDomain, ServiceId, ServiceInstance, ServiceName, Session,
+    DeploymentEvent, DeploymentId, DomainId, EnvKey, Hostname, ImageRef, Node, NodeId, NodeName,
+    NodeRecord, NodeStatus, Project, ProjectId, ProjectName, Release, ReleaseId, SealedSecret,
+    Secret, SecretScope, Service, ServiceDomain, ServiceId, ServiceInstance, ServiceName, Session,
     SessionId, Timestamp, User, UserId, Username,
 };
 
@@ -148,13 +148,15 @@ pub trait ReleaseRepository: Send + Sync {
 /// Stores [`Deployment`]s and their progress events.
 ///
 /// Implementations enforce the deploy lock: inserting a deployment while another
-/// one of the same service is active fails with [`RepositoryError::Conflict`].
+/// one of the same service is active on the same node
+/// ([`Deployment::node_id`]) fails with [`RepositoryError::Conflict`].
 #[cfg_attr(feature = "mocks", mockall::automock)]
 #[async_trait]
 pub trait DeploymentRepository: Send + Sync {
     /// Records a new deployment (taking the service's deploy lock).
     async fn insert(&self, deployment: &Deployment) -> Result<(), RepositoryError>;
-    /// Persists a deployment's status, finish time and error.
+    /// Persists a deployment's status, finish time and error (its node never
+    /// changes).
     async fn update(&self, deployment: &Deployment) -> Result<(), RepositoryError>;
     /// Loads a deployment.
     async fn get(&self, id: DeploymentId) -> Result<Option<Deployment>, RepositoryError>;
@@ -384,6 +386,31 @@ pub trait NodeRepository: Send + Sync {
     /// Records that the node's session closed. Returns the new status;
     /// [`RepositoryError::NotFound`] for an unknown node.
     async fn record_disconnected(&self, id: NodeId) -> Result<NodeStatus, RepositoryError>;
+    /// Records the agent version a node reported (in its `Hello`).
+    /// [`RepositoryError::NotFound`] for an unknown node.
+    async fn record_version(&self, id: NodeId, version: &str) -> Result<(), RepositoryError>;
+    /// Marks every [`NodeStatus::Online`] node offline and returns how many.
+    ///
+    /// Called once at Control Plane startup, before any session is served:
+    /// no node holds a session yet, so `online` rows were left by a previous
+    /// process (a crash skips the offline transition).
+    async fn reset_online(&self) -> Result<u64, RepositoryError>;
+    /// Registers the node the Control Plane runs on (the single
+    /// [`NodeRecord::local`] node) as online at `at`, running `version`:
+    /// creates it named `name` the first time, otherwise renames it to `name`.
+    ///
+    /// In the same transaction, deployments recorded without a node (before
+    /// the fleet existed) are assigned to it: until then every deployment ran
+    /// on this node.
+    ///
+    /// [`RepositoryError::Conflict`] if another (remote) node already has the
+    /// name.
+    async fn register_local(
+        &self,
+        name: &NodeName,
+        version: &str,
+        at: Timestamp,
+    ) -> Result<NodeRecord, RepositoryError>;
 }
 
 /// Stores the Priority Shedding state and policy override of this node (agent

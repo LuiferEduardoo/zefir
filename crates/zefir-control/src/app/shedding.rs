@@ -62,7 +62,7 @@ impl ControlPlane {
     /// Services the agent has shed (empty without an agent or shedding: the
     /// agent owns this truth, `cp.db` does not track it).
     pub(super) async fn shed_ids(&self) -> HashSet<ServiceId> {
-        let Some(agent) = self.agent.clone() else {
+        let Some(agent) = self.agent_if_any() else {
             return HashSet::new();
         };
         agent.shedding().await.map_or_else(

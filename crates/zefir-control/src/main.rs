@@ -24,16 +24,17 @@ use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::notify::{HttpHeartbeatPinger, HttpNotifier};
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
-    SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository, SqlitePool,
-    SqliteProjectRepository, SqliteReleaseRepository, SqliteSecretRepository,
-    SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
+    SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository,
+    SqliteNodeRepository, SqlitePool, SqliteProjectRepository, SqliteReleaseRepository,
+    SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
     SqliteWebhookRepository,
 };
 use zefir_agent::monitor::ExternalHeartbeat;
 use zefir_agent::node::{NodeLinks, NodeRuntime};
 use zefir_control::agent::{InProcessAgent, NodeAgent};
 use zefir_control::app::{
-    AuditEvent, ControlOptions, ControlPlane, NewToken, Repositories, RepositoryWorkloads,
+    AuditEvent, ControlOptions, ControlPlane, LocalAgent, NewToken, Repositories,
+    RepositoryWorkloads,
 };
 use zefir_control::config::Config;
 use zefir_control::monitoring::{HubPorts, MonitoringHub};
@@ -142,7 +143,7 @@ async fn main() -> Result<()> {
         } => {
             let config = Config::load(cli.config.as_deref())?;
             let pool = open_control_db(&config).await?;
-            let app = control_plane(&config, &pool, master_key(&config)?, None)?;
+            let app = control_plane(&config, &pool, master_key(&config)?)?;
             let ttl = ttl_days.map(|days| Duration::from_secs(days.saturating_mul(86_400)));
             let (token, plaintext) = app
                 .create_token(NewToken {
@@ -176,7 +177,7 @@ async fn main() -> Result<()> {
             let password = read_password(password_stdin)?;
             let config = Config::load(cli.config.as_deref())?;
             let pool = open_control_db(&config).await?;
-            let app = control_plane(&config, &pool, master_key(&config)?, None)?;
+            let app = control_plane(&config, &pool, master_key(&config)?)?;
             let user = app
                 .create_user(&username, SecretValue::new(password.as_bytes()))
                 .await?;
@@ -265,23 +266,18 @@ fn repositories(pool: &SqlitePool) -> Repositories {
         webhooks: Arc::new(SqliteWebhookRepository::new(pool.clone())),
         users: Arc::new(SqliteUserRepository::new(pool.clone())),
         sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
-        audit: Arc::new(SqliteAuditRepository::new(pool)),
+        audit: Arc::new(SqliteAuditRepository::new(pool.clone())),
+        nodes: Arc::new(SqliteNodeRepository::new(pool)),
     }
 }
 
-fn control_plane(
-    config: &Config,
-    pool: &SqlitePool,
-    key: MasterKey,
-    agent: Option<Arc<dyn NodeAgent>>,
-) -> Result<ControlPlane> {
+fn control_plane(config: &Config, pool: &SqlitePool, key: MasterKey) -> Result<ControlPlane> {
     info!(key_id = key.id(), "master key loaded");
     Ok(ControlPlane::new(
         repositories(pool),
         Arc::new(XChaChaCipher::new(key)),
         Arc::new(Argon2idHasher::new()),
         Arc::new(SystemClock),
-        agent,
         ControlOptions {
             retained_releases: config.node.deploy.retained_releases,
             auth: config.auth_options()?,
@@ -370,11 +366,14 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     hub.startup().await?;
     hub.spawn(&mut tasks, &shutdown);
 
-    let agent = if with_agent {
+    let local = if with_agent {
         let node = embedded_agent(config, pool.clone(), key.clone(), Arc::clone(&hub)).await?;
         node.spawn(&mut tasks, &shutdown);
         let agent: Arc<dyn NodeAgent> = Arc::new(InProcessAgent::new(node.ops().clone()));
-        Some(agent)
+        Some(LocalAgent {
+            name: config.node.name()?,
+            agent,
+        })
     } else {
         warn!("no agent attached: deploys and start/stop return 503 (use --with-agent)");
         None
@@ -398,10 +397,11 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         tasks.spawn(heartbeat.run(shutdown.clone()));
     }
     let app = Arc::new(
-        control_plane(config, &pool, key, agent)?
+        control_plane(config, &pool, key)?
             .with_monitoring(hub)
             .with_shutdown(shutdown.clone()),
     );
+    app.start_fleet(local).await?;
     let recovered = app.recover().await?;
     if recovered > 0 {
         info!(count = recovered, "recovered interrupted deployments");

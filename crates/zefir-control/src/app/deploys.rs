@@ -91,7 +91,7 @@ impl ControlPlane {
         new_release: bool,
         trigger: DeployTrigger,
     ) -> Result<Deployment, AppError> {
-        let agent = self.agent()?;
+        let target = self.target()?;
         // The agent owns the shed list: deploying a shed service would either
         // resurrect it behind shedding's back or silently not run it.
         if self.shed_ids().await.contains(&service.id) {
@@ -131,6 +131,7 @@ impl ControlPlane {
             id: DeploymentId::generate(),
             service_id: service.id,
             release_id: release.id,
+            node_id: Some(target.id),
             status: DeploymentStatus::Queued,
             trigger,
             started_at: now,
@@ -167,7 +168,10 @@ impl ControlPlane {
             project: request.definition.project.name.clone(),
             name: service.name.clone(),
         };
-        let hub = self.monitoring.clone();
+        // A remote node reports its outcome as snapshots, and the progress sink
+        // raises its alert; only the local node's is raised here.
+        let hub = self.monitoring.clone().filter(|_| target.local);
+        let agent = target.agent;
         self.spawn(async move {
             let id = request.deployment.id;
             match agent.deploy(request).await {
@@ -298,18 +302,29 @@ impl ControlPlane {
             .await?)
     }
 
-    /// Cleans up deployments interrupted by a restart. Call once at startup, before
-    /// serving requests.
+    /// Cleans up the local node's deployments interrupted by a restart. Call once
+    /// at startup, after [`Self::start_fleet`] and before serving requests.
+    ///
+    /// Remote nodes recover their own deployments and report them through their
+    /// outbox, so their active deployments are left alone.
     ///
     /// # Errors
     ///
     /// Persistence failures listing deployments. Failures to recover a single
     /// deployment are logged and skipped.
     pub async fn recover(&self) -> Result<usize, AppError> {
-        let Some(agent) = self.agent.clone() else {
+        let Some(local) = self.fleet.local() else {
             return Ok(0);
         };
-        let active = self.repos.deployments.list_active().await?;
+        let agent = local.agent;
+        let active: Vec<_> = self
+            .repos
+            .deployments
+            .list_active()
+            .await?
+            .into_iter()
+            .filter(|d| d.node_id == Some(local.id))
+            .collect();
         let count = active.len();
         for deployment in active {
             let id = deployment.id;

@@ -14,21 +14,21 @@ use tower::ServiceExt as _;
 use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
     self, Schema, SqliteApiTokenRepository, SqliteAuditRepository, SqliteDeploymentRepository,
-    SqliteDomainRepository, SqliteProjectRepository, SqliteReleaseRepository,
+    SqliteDomainRepository, SqliteNodeRepository, SqliteProjectRepository, SqliteReleaseRepository,
     SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
     SqliteWebhookRepository,
 };
 use zefir_agent::shedding::{PolicySource, ShedStatus};
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
 use zefir_control::agent::NodeAgent;
-use zefir_control::app::{ControlOptions, ControlPlane, NewToken, Repositories};
+use zefir_control::app::{ControlOptions, ControlPlane, LocalAgent, NewToken, Repositories};
 use zefir_control::http::router;
 use zefir_domain::monitor::ServiceRef;
 use zefir_domain::ports::ManualClock;
 use zefir_domain::shedding::{
     ShedAction, ShedActionKind, ShedEntry, ShedPhase, ShedPolicy, ShedSnapshot,
 };
-use zefir_domain::{Deployment, ProjectName, ServiceId, ServiceName, Tier, Timestamp};
+use zefir_domain::{Deployment, NodeName, ProjectName, ServiceId, ServiceName, Tier, Timestamp};
 
 const NOW: i64 = 1_800_000_000_000;
 
@@ -181,15 +181,21 @@ async fn harness(agent: Arc<dyn NodeAgent>) -> Harness {
         users: Arc::new(SqliteUserRepository::new(pool.clone())),
         sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
         audit: Arc::new(SqliteAuditRepository::new(pool.clone())),
+        nodes: Arc::new(SqliteNodeRepository::new(pool.clone())),
     };
     let app = Arc::new(ControlPlane::new(
         repos,
         Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap())),
         Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
         Arc::new(ManualClock::new(Timestamp::from_millis(NOW))),
-        Some(agent),
         ControlOptions::default(),
     ));
+    app.start_fleet(Some(LocalAgent {
+        name: NodeName::new("local").unwrap(),
+        agent,
+    }))
+    .await
+    .unwrap();
     let (_, token) = app.create_token(NewToken::admin("tests")).await.unwrap();
     Harness {
         router: router(app),

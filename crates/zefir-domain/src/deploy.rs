@@ -365,6 +365,7 @@ mod tests {
             id: DeploymentId::generate(),
             service_id: ServiceId::generate(),
             release_id: ReleaseId::generate(),
+            node_id: None,
             status: S::Queued,
             trigger: DeployTrigger::Webhook,
             started_at: Timestamp::EPOCH,

@@ -33,10 +33,10 @@ use zefir_adapters::probe::NetworkProber;
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
     SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository,
-    SqliteInstanceRepository, SqliteMetricRollupRepository, SqliteProjectRepository,
-    SqliteReleaseRepository, SqliteSecretRepository, SqliteServiceRepository,
-    SqliteSessionRepository, SqliteShedStateRepository, SqliteUserRepository,
-    SqliteWebhookRepository,
+    SqliteInstanceRepository, SqliteMetricRollupRepository, SqliteNodeRepository,
+    SqliteProjectRepository, SqliteReleaseRepository, SqliteSecretRepository,
+    SqliteServiceRepository, SqliteSessionRepository, SqliteShedStateRepository,
+    SqliteUserRepository, SqliteWebhookRepository,
 };
 use zefir_adapters::test_support::{TestScope, WHOAMI, https_get, wait_for_https};
 use zefir_agent::monitor::{Monitor, MonitorOptions, MonitorPorts};
@@ -45,7 +45,7 @@ use zefir_agent::shedding::ShedderPorts;
 use zefir_agent::{DeployOptions, DeployPorts, Deployer, PullPolicy, ServiceManager, Shedder};
 use zefir_control::agent::InProcessAgent;
 use zefir_control::app::{
-    ControlOptions, ControlPlane, NewToken, Repositories, RepositoryWorkloads,
+    ControlOptions, ControlPlane, LocalAgent, NewToken, Repositories, RepositoryWorkloads,
 };
 use zefir_control::http::router;
 use zefir_control::monitoring::{
@@ -183,6 +183,7 @@ async fn pressure_sheds_tier_3_behind_a_503_and_relief_restores_it() {
                 users: Arc::new(SqliteUserRepository::new(cp.clone())),
                 sessions: Arc::new(SqliteSessionRepository::new(cp.clone())),
                 audit: Arc::new(SqliteAuditRepository::new(cp.clone())),
+                nodes: Arc::new(SqliteNodeRepository::new(cp.clone())),
             };
             let shutdown = CancellationToken::new();
             let hub = Arc::new(MonitoringHub::new(
@@ -284,11 +285,16 @@ async fn pressure_sheds_tier_3_behind_a_503_and_relief_restores_it() {
                     Arc::new(XChaChaCipher::new(key)),
                     Arc::new(Argon2idHasher::with_params(8, 1, 1).unwrap()),
                     Arc::new(SystemClock),
-                    Some(Arc::new(agent)),
                     ControlOptions::default(),
                 )
                 .with_monitoring(hub.clone()),
             );
+            app.start_fleet(Some(LocalAgent {
+                name: NodeName::new("local").unwrap(),
+                agent: Arc::new(agent),
+            }))
+            .await
+            .unwrap();
             let (_, token) = app.create_token(NewToken::admin("e2e")).await.unwrap();
             let token = token.to_string();
             let routes = router(app.clone());
