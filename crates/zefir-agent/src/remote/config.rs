@@ -6,7 +6,7 @@
 //! node_name = "edge-1"                 # alerts and metrics on this node
 //!
 //! [control_plane]
-//! url = "https://cp.example.com:8444"  # the Control Plane's [grpc] listener
+//! url = "https://cp.example.com:8444"  # the [grpc] listener (default: the enrolled URL)
 //! # ca_file = "/var/lib/zefir/tls/ca.pem"
 //! # cert_file = "/var/lib/zefir/tls/node.pem"
 //! # key_file = "/var/lib/zefir/tls/node.key"
@@ -70,7 +70,8 @@ impl From<NodeConfigError> for AgentConfigError {
 #[serde(deny_unknown_fields, default)]
 pub struct ControlPlaneSection {
     /// The Control Plane's gRPC URL, `https://host[:port]` (port 8444 when
-    /// omitted) (`ZEFIR_CONTROL_PLANE_URL`). Required.
+    /// omitted) (`ZEFIR_CONTROL_PLANE_URL`). Optional for an enrolled node,
+    /// which defaults to the URL it enrolled with.
     pub url: String,
     /// The fleet CA certificate (default `<data_dir>/tls/ca.pem`): the only
     /// trust anchor for the Control Plane's certificate.
@@ -211,35 +212,48 @@ impl AgentConfig {
         Ok(self.node.apply_env(env)?)
     }
 
-    /// Checks the node settings and the Control Plane URL.
+    /// Checks the node settings and the Control Plane URL, when set.
     ///
     /// # Errors
     ///
     /// [`AgentConfigError::Invalid`] for an invalid node setting (see
-    /// [`NodeConfig::validate`]) or a missing or non-`https://` URL.
+    /// [`NodeConfig::validate`]) or a non-`https://` URL.
     pub fn validate(&self) -> Result<(), AgentConfigError> {
         self.node.validate()?;
         self.control_plane_url()?;
         Ok(())
     }
 
-    /// The Control Plane URL.
+    /// The Control Plane URL, or `None` when it is not set (an enrolled node
+    /// then uses the URL it enrolled with).
     ///
     /// # Errors
     ///
-    /// [`AgentConfigError::Invalid`] unless it is `https://host[:port]`.
-    pub fn control_plane_url(&self) -> Result<&str, AgentConfigError> {
+    /// [`AgentConfigError::Invalid`] unless it is empty or
+    /// `https://host[:port]`.
+    pub fn control_plane_url(&self) -> Result<Option<&str>, AgentConfigError> {
         let url = self.control_plane.url.trim();
-        let authority = url.strip_prefix("https://").unwrap_or_default();
-        let authority = authority.strip_suffix('/').unwrap_or(authority);
-        if authority.is_empty() || authority.contains(['/', '?', '#', '@', ' ']) {
-            return Err(AgentConfigError::Invalid {
-                key: "control_plane.url",
-                reason: "expected https://host[:port] (the Control Plane's [grpc] listener)"
-                    .to_owned(),
-            });
+        if url.is_empty() {
+            return Ok(None);
         }
-        Ok(url)
+        validate_url(url).map(Some)
+    }
+
+    /// Loads `path` like [`Self::load`], or starts from the defaults (with
+    /// the environment overrides) when the file does not exist: enrollment
+    /// may run before the configuration file is written.
+    ///
+    /// # Errors
+    ///
+    /// Any [`AgentConfigError`] except a missing file.
+    pub fn load_or_default(path: &Path) -> Result<Self, AgentConfigError> {
+        if path.exists() {
+            return Self::load(path);
+        }
+        let mut config = Self::default();
+        config.apply_env(|key| std::env::var(key).ok())?;
+        config.validate()?;
+        Ok(config)
     }
 
     /// The node's PEM files, defaulting to `<data_dir>/tls/{ca.pem, node.pem,
@@ -269,6 +283,25 @@ impl AgentConfig {
     }
 }
 
+/// Checks a Control Plane URL: `https://host[:port]` (the `[grpc]`
+/// listener), with an optional trailing slash.
+///
+/// # Errors
+///
+/// [`AgentConfigError::Invalid`] (key `control_plane.url`) otherwise.
+pub fn validate_url(url: &str) -> Result<&str, AgentConfigError> {
+    let url = url.trim();
+    let authority = url.strip_prefix("https://").unwrap_or_default();
+    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    if authority.is_empty() || authority.contains(['/', '?', '#', '@', ' ']) {
+        return Err(AgentConfigError::Invalid {
+            key: "control_plane.url",
+            reason: "expected https://host[:port] (the Control Plane's [grpc] listener)".to_owned(),
+        });
+    }
+    Ok(url)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -291,7 +324,7 @@ mod tests {
         assert_eq!(config.node, NodeConfig::default());
         assert_eq!(
             config.control_plane_url().unwrap(),
-            "https://cp.example.com:8444"
+            Some("https://cp.example.com:8444")
         );
         assert_eq!(
             config.tls_files(),
@@ -354,7 +387,6 @@ mod tests {
     #[test]
     fn the_control_plane_url_must_be_https() {
         for url in [
-            "",
             "http://cp.example.com:8444",
             "cp.example.com:8444",
             "https://",
@@ -380,6 +412,27 @@ mod tests {
             config.control_plane.url = url.to_owned();
             config.validate().unwrap();
         }
+        // Optional: an enrolled node uses the URL it enrolled with.
+        for url in ["", "  "] {
+            let mut config = AgentConfig::default();
+            config.control_plane.url = url.to_owned();
+            config.validate().unwrap();
+            assert_eq!(config.control_plane_url().unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn a_missing_file_is_the_defaults_for_enrollment() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = AgentConfig::load_or_default(&dir.path().join("agent.toml")).unwrap();
+        // The environment may override the data directory; nothing else is set.
+        assert_eq!(config.control_plane.ca_file, None);
+        let path = dir.path().join("agent.toml");
+        std::fs::write(&path, "node_name = \"edge-1\"\n").unwrap();
+        let config = AgentConfig::load_or_default(&path).unwrap();
+        assert_eq!(config.node.node_name, "edge-1");
+        std::fs::write(&path, "nope = 1\n").unwrap();
+        assert!(AgentConfig::load_or_default(&path).is_err());
     }
 
     #[test]

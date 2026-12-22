@@ -1,7 +1,9 @@
 //! Node enrollment over real TCP and mutual TLS on `127.0.0.1`: the `Enroll`
 //! RPC (no client certificate), its refusals and rate limit, nodes that
 //! connect right after enrolling, certificate renewal, revocation, and the
-//! Control Plane's self-issued server certificate. The internal CA and every
+//! Control Plane's self-issued server certificate; then the agent's side
+//! (`zefir_agent::remote::enroll` pinned to the CA fingerprint, and the
+//! `CertificateRenewer` with hot reload of its dial). The internal CA and every
 //! key are generated in-test; no key material is committed.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
@@ -23,15 +25,18 @@ use zefir_adapters::clock::SystemClock;
 use zefir_adapters::crypto::Argon2idHasher;
 use zefir_adapters::pki::{CertificateAuthority, NodeCsr, node_csr};
 use zefir_adapters::sqlite::{
-    SqliteApiTokenRepository, SqliteAuditRepository, SqliteDomainRepository,
-    SqliteEnrollTokenRepository, SqliteProjectRepository, SqliteSecretRepository,
-    SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
-    SqliteWebhookRepository,
+    self as agent_sqlite, AgentIdentity, Schema, SqliteApiTokenRepository, SqliteAuditRepository,
+    SqliteDomainRepository, SqliteEnrollTokenRepository, SqliteIdentityStore,
+    SqliteProjectRepository, SqliteSecretRepository, SqliteServiceRepository,
+    SqliteSessionRepository, SqliteUserRepository, SqliteWebhookRepository,
 };
 use zefir_adapters::tls::rustls::{self, ClientConfig, RootCertStore};
 use zefir_adapters::tls::{TlsFiles, fingerprint, parse_certificates};
 use zefir_agent::AgentError;
-use zefir_agent::remote::{Dial, TlsDial};
+use zefir_agent::remote::{
+    AgentConfig, CertificateRenewer, Dial, EnrollError, EnrollOptions, GrpcRenewal, RenewalConfig,
+    RenewerPorts, TlsDial, enroll,
+};
 use zefir_agent::wire::proto::agent_service_client::AgentServiceClient;
 use zefir_agent::wire::{AgentMessage, ControlMessage, Hello, IntoProto as _, proto};
 use zefir_control::app::{
@@ -40,7 +45,8 @@ use zefir_control::app::{
 use zefir_control::fleet::FleetServer;
 use zefir_control::grpc::{CertificateAuthenticator, GrpcTls, SelfIssuedCertificate, serve_grpc};
 use zefir_domain::ports::{AuditRepository as _, Clock as _, ManualClock, NodeRepository as _};
-use zefir_domain::{AuditEntry, EnrollPolicy, NodeId, NodeName, NodeStatus, OutboxSeq};
+use zefir_domain::{AuditEntry, EnrollPolicy, NodeId, NodeName, NodeStatus, NodeTag, OutboxSeq};
+use zeroize::Zeroizing;
 
 use support::{Cp, CpDb, RemoteNode, WAIT, eventually, fleet_config};
 
@@ -682,4 +688,288 @@ async fn the_server_certificate_is_self_issued_and_renewed_in_memory() {
 
     shutdown.cancel();
     server.abort();
+}
+
+// --- The agent's side -------------------------------------------------------
+
+/// An agent configuration on a fresh data directory inside `dir`.
+fn agent_config(dir: &TempDir) -> AgentConfig {
+    AgentConfig {
+        data_dir: dir.path().join("zefir"),
+        ..AgentConfig::default()
+    }
+}
+
+fn enroll_options(cp: &EnrollCp, token: &str, ca_sha256: &str) -> EnrollOptions {
+    EnrollOptions {
+        control_plane_url: cp.url.clone(),
+        token: Zeroizing::new(token.to_owned()),
+        ca_sha256: ca_sha256.to_owned(),
+        name: None,
+        tags: Vec::new(),
+        force: false,
+        agent_version: "1.0.0".to_owned(),
+    }
+}
+
+async fn identity(config: &AgentConfig) -> Option<AgentIdentity> {
+    let db = agent_sqlite::open(&config.agent_db(), Schema::Agent, 1)
+        .await
+        .unwrap();
+    let identity = SqliteIdentityStore::new(db.clone()).load().await.unwrap();
+    db.close().await;
+    identity
+}
+
+#[cfg(unix)]
+fn mode(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[tokio::test]
+async fn the_agent_enrolls_against_the_pinned_ca_and_connects() {
+    let cp = EnrollCp::start().await;
+    let token = cp.token(None, &[], None).await;
+    let dir = TempDir::new().unwrap();
+    let config = agent_config(&dir);
+
+    let mut options = enroll_options(&cp, &token, &cp.ca.fingerprint().to_uppercase());
+    options.name = Some(NodeName::new("edge-1").unwrap());
+    options.tags = vec![NodeTag::new("prod").unwrap()];
+    let enrolled = enroll(&config, options).await.unwrap();
+    assert_eq!(enrolled.node_name, "edge-1");
+
+    // The files: under <data_dir>/tls, private, the CA the one pinned.
+    let files = config.tls_files();
+    assert_eq!(enrolled.files, files);
+    assert_eq!(files.cert_file, config.data_dir.join("tls/node.pem"));
+    assert_eq!(
+        std::fs::read_to_string(&files.ca_file).unwrap(),
+        cp.ca.certificate_pem()
+    );
+    assert_eq!(files.leaf().unwrap().0, enrolled.fingerprint);
+    #[cfg(unix)]
+    {
+        assert_eq!(mode(files.key_file.parent().unwrap()), 0o700);
+        for path in [&files.ca_file, &files.cert_file, &files.key_file] {
+            assert_eq!(mode(path), 0o600, "{}", path.display());
+        }
+    }
+    let record = cp.db.nodes.get(enrolled.node_id).await.unwrap().unwrap();
+    assert_eq!(
+        record.certificate.map(|c| c.fingerprint),
+        Some(enrolled.fingerprint.clone())
+    );
+    assert_eq!(
+        record
+            .node
+            .tags
+            .iter()
+            .map(NodeTag::as_str)
+            .collect::<Vec<_>>(),
+        ["prod"]
+    );
+    assert_eq!(
+        identity(&config).await,
+        Some(AgentIdentity {
+            node_id: enrolled.node_id,
+            control_plane_url: cp.url.clone(),
+            ca_fingerprint: cp.ca.fingerprint().to_owned(),
+        })
+    );
+
+    // The written files are all a node needs to connect.
+    connect(&cp.dial(&files)).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_wrong_pinned_fingerprint_is_refused_before_the_token_is_sent() {
+    let cp = EnrollCp::start().await;
+    let token = cp.token(Some("edge-1"), &[], None).await;
+    let dir = TempDir::new().unwrap();
+    let config = agent_config(&dir);
+    let impostor = CertificateAuthority::generate(cp.clock.now()).unwrap();
+
+    let err = enroll(&config, enroll_options(&cp, &token, impostor.fingerprint()))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EnrollError::CaMismatch { .. }), "{err:?}");
+    assert!(!err.to_string().contains(&token));
+    // The Control Plane never saw the token: unused, nothing audited.
+    assert!(cp.app.enroll_tokens().await.unwrap()[0].used_at.is_none());
+    assert_eq!(cp.audit("node.enroll_refused").await.len(), 0);
+    assert_eq!(cp.audit("node.enroll").await.len(), 0);
+    assert!(!config.tls_files().cert_file.exists());
+    assert_eq!(identity(&config).await, None);
+
+    // A malformed pin is refused before dialing.
+    let err = enroll(&config, enroll_options(&cp, &token, "abc"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EnrollError::Invalid(_)), "{err:?}");
+
+    // The token still works with the right pin.
+    enroll(&config, enroll_options(&cp, &token, cp.ca.fingerprint()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_bad_token_is_refused_and_nothing_is_written() {
+    let cp = EnrollCp::start().await;
+    let dir = TempDir::new().unwrap();
+    let config = agent_config(&dir);
+    let wrong = format!("zfe_{}", "B".repeat(43));
+
+    let err = enroll(&config, enroll_options(&cp, &wrong, cp.ca.fingerprint()))
+        .await
+        .unwrap_err();
+    match &err {
+        EnrollError::Refused { code, message } => {
+            assert_eq!(*code, Code::PermissionDenied);
+            assert_eq!(message, "invalid enrollment token");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(!err.to_string().contains(&wrong));
+    let files = config.tls_files();
+    for path in [&files.ca_file, &files.cert_file, &files.key_file] {
+        assert!(!path.exists(), "{}", path.display());
+    }
+    assert_eq!(identity(&config).await, None);
+}
+
+#[tokio::test]
+async fn an_enrolled_node_is_enrolled_again_only_with_force() {
+    let cp = EnrollCp::start().await;
+    let dir = TempDir::new().unwrap();
+    let config = agent_config(&dir);
+    let first = enroll(
+        &config,
+        enroll_options(
+            &cp,
+            &cp.token(Some("edge-1"), &[], None).await,
+            cp.ca.fingerprint(),
+        ),
+    )
+    .await
+    .unwrap();
+
+    let token = cp.token(Some("edge-2"), &[], None).await;
+    let err = enroll(&config, enroll_options(&cp, &token, cp.ca.fingerprint()))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, EnrollError::AlreadyEnrolled { node_id } if node_id == first.node_id),
+        "{err:?}"
+    );
+    let tokens = cp.app.enroll_tokens().await.unwrap();
+    assert!(tokens.iter().any(|t| t.used_at.is_none()), "not sent");
+
+    let mut options = enroll_options(&cp, &token, cp.ca.fingerprint());
+    options.force = true;
+    let second = enroll(&config, options).await.unwrap();
+    assert_ne!(second.node_id, first.node_id);
+    assert_eq!(second.node_name, "edge-2");
+    assert_eq!(config.tls_files().leaf().unwrap().0, second.fingerprint);
+    assert_eq!(identity(&config).await.unwrap().node_id, second.node_id);
+
+    // A certificate without an identity (a manually configured node) is kept
+    // too.
+    let other = TempDir::new().unwrap();
+    let config = agent_config(&other);
+    let cert_file = config.tls_files().cert_file;
+    std::fs::create_dir_all(cert_file.parent().unwrap()).unwrap();
+    std::fs::write(&cert_file, "operator certificate").unwrap();
+    let token = cp.token(Some("edge-3"), &[], None).await;
+    let err = enroll(&config, enroll_options(&cp, &token, cp.ca.fingerprint()))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, EnrollError::CertificateExists { .. }),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_agent_renews_its_certificate_and_reconnects_with_the_new_one() {
+    let cp = EnrollCp::start().await;
+    let dir = TempDir::new().unwrap();
+    let config = agent_config(&dir);
+    let token = cp.token(Some("edge-1"), &[], None).await;
+    let enrolled = enroll(&config, enroll_options(&cp, &token, cp.ca.fingerprint()))
+        .await
+        .unwrap();
+    let files = config.tls_files();
+    // A copy of the first certificate, to check it stays valid.
+    let original = TlsFiles {
+        ca_file: write(
+            dir.path().join("original-ca.pem"),
+            &std::fs::read_to_string(&files.ca_file).unwrap(),
+        ),
+        cert_file: write(
+            dir.path().join("original.pem"),
+            &std::fs::read_to_string(&files.cert_file).unwrap(),
+        ),
+        key_file: write(
+            dir.path().join("original.key"),
+            &std::fs::read_to_string(&files.key_file).unwrap(),
+        ),
+    };
+
+    // The node's clock decides; rustls and the Control Plane use real time.
+    let clock = Arc::new(ManualClock::new(SystemClock.now()));
+    let dial = Arc::new(cp.dial(&files));
+    let renewer = CertificateRenewer::new(
+        files.clone(),
+        NodeName::new("edge-1").unwrap(),
+        RenewerPorts {
+            dial: Arc::clone(&dial),
+            renewal: Arc::new(GrpcRenewal::new(Arc::clone(&dial))),
+            clock: clock.clone(),
+        },
+        RenewalConfig::default(),
+    )
+    .unwrap();
+    assert!(!renewer.renew_if_due().await.unwrap());
+    clock.advance(Duration::from_hours(19 * 24));
+    assert!(!renewer.renew_if_due().await.unwrap());
+
+    clock.advance(Duration::from_hours(2 * 24));
+    assert!(renewer.renew_if_due().await.unwrap());
+    let second = files.leaf().unwrap().0;
+    assert_ne!(second, enrolled.fingerprint);
+    files.certified_key().expect("the new key matches");
+    #[cfg(unix)]
+    assert_eq!(mode(&files.key_file), 0o600);
+    let record = cp.db.nodes.get(enrolled.node_id).await.unwrap().unwrap();
+    assert_eq!(
+        record.certificate.map(|c| c.fingerprint),
+        Some(second.clone())
+    );
+    assert_eq!(
+        record.previous_certificate.map(|c| c.fingerprint),
+        Some(enrolled.fingerprint.clone())
+    );
+    // The previous certificate is accepted until it expires.
+    connect(&cp.dial(&original)).await.unwrap();
+
+    // The node's clock is past two thirds of the new certificate's lifetime
+    // too: it renews again, and the first certificate is no longer known.
+    assert!(renewer.renew_if_due().await.unwrap());
+    let third = files.leaf().unwrap().0;
+    let record = cp.db.nodes.get(enrolled.node_id).await.unwrap().unwrap();
+    assert_eq!(record.certificate.map(|c| c.fingerprint), Some(third));
+    assert_eq!(
+        record.previous_certificate.map(|c| c.fingerprint),
+        Some(second)
+    );
+    assert_eq!(
+        connect(&cp.dial(&original)).await.unwrap_err(),
+        "PermissionDenied"
+    );
+    // The same dial, reloaded without a restart, presents the new
+    // certificate.
+    connect(dial.as_ref()).await.unwrap();
 }

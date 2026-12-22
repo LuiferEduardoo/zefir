@@ -238,9 +238,22 @@ the current minute's rollups) and waits for running deployments to finish.
 
 ## Remote agent
 
+```bash
+zefir-agent enroll --cp https://cp.example.com:8444 --token zfe_… --ca-sha256 3b1f… \
+  [--name edge-1] [--tags prod,eu] [--force] [--config /etc/zefir/agent.toml]
+zefir-agent run [--config /etc/zefir/agent.toml]
+```
+
 `zefir-agent run` reads `--config` (`ZEFIR_CONFIG`, default
 `/etc/zefir/agent.toml`; the file must exist), then applies `ZEFIR_*`
-variables. See [multi-server](multi-server.md) for the setup.
+variables. `zefir-agent enroll` reads the same file when it exists (for
+`data_dir` and the TLS file paths) and the defaults otherwise; the token may
+come from `ZEFIR_ENROLL_TOKEN` instead of `--token` (command-line arguments are
+visible to other local users). It writes the CA, the node certificate and its
+key (mode `0600`) to the `control_plane.*_file` paths and the node's identity
+to `agent.db`, and refuses to replace an existing identity or certificate
+without `--force`. See [multi-server](multi-server.md#3-enroll-the-node) for
+the setup.
 
 ```toml
 data_dir = "/var/lib/zefir"
@@ -256,9 +269,9 @@ acme_email = "ops@example.com"
 | Option | Environment | Default | Description |
 |---|---|---|---|
 | `data_dir` | `ZEFIR_DATA_DIR` | `/var/lib/zefir` | Holds `agent.db`, the node key `node.key` (created on first start, mode `0600`; it seals the secrets cached on the node) and the default TLS files under `tls/`. |
-| `control_plane.url` | `ZEFIR_CONTROL_PLANE_URL` | — (required) | The Control Plane's `[grpc]` listener: `https://host[:port]`, port `8444` when omitted. |
+| `control_plane.url` | `ZEFIR_CONTROL_PLANE_URL` | the enrolled URL | The Control Plane's `[grpc]` listener: `https://host[:port]`, port `8444` when omitted. Required unless the node was enrolled (`zefir-agent enroll` stores the URL in `agent.db`); when set, it wins. |
 | `control_plane.ca_file` | — | `<data_dir>/tls/ca.pem` | The fleet CA, the only trust anchor for the Control Plane's certificate. |
-| `control_plane.cert_file` | — | `<data_dir>/tls/node.pem` | This node's client certificate, issued by the fleet CA. |
+| `control_plane.cert_file` | — | `<data_dir>/tls/node.pem` | This node's client certificate, issued by the fleet CA. An enrolled node renews it at two thirds of its lifetime and replaces the file (and `key_file`) in place. |
 | `control_plane.key_file` | — | `<data_dir>/tls/node.key` | Its private key, mode `0600` (refused otherwise). |
 
 The node-scoped options are the Control Plane's: `naming_prefix`, `node_name`,

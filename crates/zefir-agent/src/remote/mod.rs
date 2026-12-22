@@ -22,25 +22,36 @@
 //!   ([`TlsDial`] for a real node: TCP and mutual TLS).
 //! - [`AgentConfig`]: the configuration of `zefir-agent run`
 //!   (`/etc/zefir/agent.toml`).
+//! - [`enroll`]: `zefir-agent enroll`, the first contact pinned to the fleet
+//!   CA's fingerprint; [`CertificateRenewer`]: the renewal loop of an enrolled
+//!   node, with hot reload of the [`TlsDial`].
 
 mod config;
 mod dial;
+mod enroll;
 mod executor;
 mod outbox;
 mod recovery;
+mod renewal;
 mod session;
 mod workloads;
 
 #[cfg(test)]
 mod tests;
 
-pub use config::{AgentConfig, AgentConfigError, ControlPlaneSection, DEFAULT_AGENT_CONFIG_PATH};
+pub use config::{
+    AgentConfig, AgentConfigError, ControlPlaneSection, DEFAULT_AGENT_CONFIG_PATH, validate_url,
+};
 pub use dial::{
     DEFAULT_GRPC_PORT, DialConfigError, KEEPALIVE_INTERVAL, KEEPALIVE_TIMEOUT, TlsDial,
 };
+pub use enroll::{EnrollError, EnrollOptions, Enrollment, enroll};
 pub use executor::{CommandExecutor, ExecutorPorts};
 pub use outbox::OutboxDeploymentRepository;
 pub use recovery::recover_interrupted;
+pub use renewal::{
+    CertificateRenewal, CertificateRenewer, GrpcRenewal, RenewError, RenewalConfig, RenewerPorts,
+};
 pub use session::{
     Dial, MAX_LOG_CHUNK_BYTES, MAX_LOG_STREAMS, Session, SessionConfig, SessionError, SessionPorts,
     SessionStatus, StreamLink,

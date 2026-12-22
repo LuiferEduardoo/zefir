@@ -133,8 +133,7 @@ configured; absent otherwise), see [multi-server](multi-server.md):
 
 ### Internal CA and enrollment
 
-See [multi-server](multi-server.md#enrollment) for the flow; the agent's
-`enroll` command and its renewal loop come with the next unit of M6b.
+See [multi-server](multi-server.md#enrollment) for the flow.
 
 - **Internal CA** (`zefir_adapters::pki`): ECDSA P-256, self-signed, valid 10
   years, may sign end-entity certificates only (path length 0). Generated on
@@ -170,9 +169,26 @@ See [multi-server](multi-server.md#enrollment) for the flow; the agent's
   name or tags the token does not allow, or a taken name does not consume the
   token. The token travels only inside TLS, is zeroed after use and never
   logged (`Debug` of the request redacts it).
+- **First contact pinned to the CA** (`zefir-agent enroll`): the agent
+  trusts only the `--ca-sha256` fingerprint. Its TLS verifier requires a
+  certificate with that fingerprint in the server's chain and verifies the
+  server certificate against it alone (signature, validity, host name); any
+  other server fails the handshake, so the token is never sent to it. The CA
+  certificate in the answer is checked against the pin again before it is
+  written. The token can be passed in `ZEFIR_ENROLL_TOKEN` (arguments are
+  visible to other local users), is zeroed on drop and never logged or echoed
+  in errors. An already enrolled node is not overwritten without `--force`.
 - **Renewal** (`RenewCertificate`, authenticated by the node's current or
   previous certificate): a new 30-day certificate from a fresh CSR becomes
-  current and the old one stays valid until it expires.
+  current and the old one stays valid until it expires. The agent renews at
+  two thirds of the lifetime with a **new key pair** each time, replaces its
+  key and certificate files atomically (written to a temporary file with mode
+  `0600`, synced, renamed) and reloads its TLS configuration without a
+  restart; failures are retried with backoff while the current certificate
+  keeps working.
+- **Node files**: `<data_dir>/tls` is created with mode `0700` and `ca.pem`,
+  `node.pem` and `node.key` with mode `0600`. At start an enrolled agent
+  refuses a `ca.pem` that is not the CA it pinned.
 - `Debug` output of the CA, of issued server keys and of node CSRs never
   prints a private key; errors never carry key material.
 
@@ -287,7 +303,10 @@ must only be reachable by the agent:
 
 - No rate limiting on the API or webhook beyond login throttling (put a reverse
   proxy in front).
-- Agents do not enroll or renew by themselves yet (`zefir-agent enroll` and
-  the renewal loop come with the next unit of M6b).
+- An agent session opened with a certificate stays open after that
+  certificate expires: the Control Plane checks certificates when a
+  connection or call starts. Renewal at two thirds and HTTP/2 reconnects keep
+  this window short in practice.
+- Nodes registered with the manual PKI are not renewed automatically.
 - Revocation keeps the node's row: its name cannot be reused by a new node.
 - The internal CA certificate (10 years) has no rotation procedure yet.

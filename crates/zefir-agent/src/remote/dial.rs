@@ -1,7 +1,7 @@
 //! [`TlsDial`]: the mutual TLS [`Dial`] of a real node.
 
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -39,10 +39,12 @@ pub struct DialConfigError {
 ///
 /// The Control Plane's certificate must chain to the fleet CA of the
 /// [`ClientConfig`] and name the URL's host; the node presents its own
-/// certificate, which is its only identity.
+/// certificate, which is its only identity. [`Self::reload`] swaps the
+/// configuration (a renewed certificate) for the next dials; open
+/// connections keep theirs.
 pub struct TlsDial {
     endpoint: Endpoint,
-    connector: TlsConnector,
+    connector: RwLock<TlsConnector>,
     host: String,
     port: u16,
     server_name: ServerName<'static>,
@@ -91,18 +93,36 @@ impl TlsDial {
             .keep_alive_while_idle(true);
         Ok(Self {
             endpoint,
-            connector: TlsConnector::from(tls),
+            connector: RwLock::new(TlsConnector::from(tls)),
             host,
             port,
             server_name,
         })
+    }
+
+    /// Uses `tls` for every later dial (hot reload after a certificate
+    /// renewal, without a restart). Connections already open are unaffected.
+    pub fn reload(&self, tls: Arc<ClientConfig>) {
+        // The lock only guards a clone or a swap: a poisoned one still holds
+        // a valid connector.
+        *self
+            .connector
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = TlsConnector::from(tls);
+    }
+
+    fn connector(&self) -> TlsConnector {
+        self.connector
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
 #[async_trait]
 impl Dial for TlsDial {
     async fn dial(&self) -> Result<Channel, SessionError> {
-        let connector = self.connector.clone();
+        let connector = self.connector();
         let host = self.host.clone();
         let port = self.port;
         let server_name = self.server_name.clone();

@@ -94,11 +94,43 @@ hourly.
 
 ### 3. Enroll the node
 
-On the new server, run the `install` command. The agent generates its ECDSA
-P-256 key pair locally (the private key never leaves the node), pins the CA by
-the `--ca-sha256` fingerprint (no trust on first use) and calls
-`AgentService.Enroll` with the token and a certificate signing request. The
-Control Plane:
+On the new server, run the `install` command (as the user that will run the
+agent, with the agent's configuration if it has one):
+
+```bash
+export ZEFIR_ENROLL_TOKEN=zfe_…   # arguments are visible to other local users
+zefir-agent enroll --cp https://cp.example.com:8444 --ca-sha256 3b1f… \
+  [--name edge-1] [--tags prod,eu] [--config /etc/zefir/agent.toml] [--force]
+```
+
+The agent:
+
+1. pins the CA by its `--ca-sha256` fingerprint (64 hex digits, colons
+   allowed). On this first contact it trusts nothing else (no system roots, no
+   trust on first use): the server's certificate chain must contain a
+   certificate with that fingerprint, and the server certificate must chain to
+   it and name the host of `--cp`. Otherwise the TLS handshake is aborted and
+   the token is **never sent**;
+2. generates its ECDSA P-256 key pair locally (the private key never leaves
+   the node) and a certificate signing request;
+3. calls `AgentService.Enroll` with the token, the CSR, the optional name and
+   tags and its version;
+4. checks that the CA certificate in the answer has the pinned fingerprint,
+   then writes `ca.pem`, `node.pem` and `node.key` (mode `0600`, directory
+   `0700`) under `<data_dir>/tls` (or the paths of `[control_plane]`) and
+   stores its identity (node id, Control Plane URL, CA fingerprint) in
+   `agent.db`;
+5. prints the node id, name, certificate fingerprint and expiry.
+
+The configuration file is optional here: without it the defaults and the
+`ZEFIR_*` variables apply (`data_dir = /var/lib/zefir`). A node that is
+already enrolled (an identity in `agent.db`) or has a certificate file is
+refused unless `--force` is given; `--force` replaces the identity and the TLS
+files but keeps `agent.db`'s cached state, and the old node stays on the
+Control Plane until you revoke it. After enrolling, `control_plane.url` may be
+left out of `agent.toml`: the agent uses the URL it enrolled with.
+
+The Control Plane:
 
 1. refuses an unknown, expired or used token with one generic error
    (`PERMISSION_DENIED` "invalid enrollment token"), recording the exact reason
@@ -115,22 +147,32 @@ Control Plane:
 5. adds the node to the fleet at once, audits `node.enroll` and answers with
    the node id, its certificate and the CA certificate.
 
-The node can `Connect` right away; it shows up `online` while its session is
-open (heartbeats every 5 s) and `offline` once it closes or stays silent for
-30 s.
-
-> The agent side of this step (`zefir-agent enroll`, its key generation and
-> automatic renewal) ships with the next unit of M6b. Until then, enroll with
-> the [manual PKI](#manual-pki) or call `Enroll` from your own tooling.
+The node can `Connect` right away (`zefir-agent run`, [below](#run-the-agent));
+it shows up `online` while its session is open (heartbeats every 5 s) and
+`offline` once it closes or stays silent for 30 s.
 
 ### Renewal
 
-A node renews its certificate with `AgentService.RenewCertificate`,
-authenticated by its current certificate, sending a fresh CSR: the Control
-Plane issues a new 30-day certificate, makes it current and keeps the previous
-one valid until it expires, so the node can switch without losing its session.
-Renewals are audited (`node.renew_certificate`). The agent renews at two thirds
-of the lifetime (next unit).
+`zefir-agent run` renews an enrolled node's certificate by itself. It checks
+hourly (and at start) and, from two thirds of the certificate's lifetime on
+(day 20 of 30), generates a **fresh** key pair and CSR and calls
+`AgentService.RenewCertificate`, authenticated by its current certificate. The
+Control Plane issues a new 30-day certificate, makes it current and keeps the
+previous one valid until it expires; the renewal is audited
+(`node.renew_certificate`).
+
+The agent then replaces `node.key` and `node.pem` atomically (each written to
+`<file>.new`, mode `0600`, synced, then renamed; an interrupted replacement is
+completed or discarded at the next start) and reloads its TLS configuration:
+the next connection presents the new certificate, without a restart, while the
+open session keeps its connection. A failed renewal is retried after 1 minute,
+doubling up to 1 hour, and the current certificate stays in use meanwhile, so
+a node that cannot reach the Control Plane has 10 days to recover. Once the
+certificate has expired the Control Plane refuses the renewal: enroll the node
+again with a new token and `--force`, and revoke the old node.
+
+Nodes registered with the [manual PKI](#manual-pki) (no identity in
+`agent.db`) are not renewed automatically.
 
 ### Revocation
 
@@ -244,7 +286,7 @@ data_dir = "/var/lib/zefir"            # agent.db, node.key, tls/
 node_name = "edge-1"                   # alerts and metrics on this node
 
 [control_plane]
-url = "https://cp.example.com:8444"
+url = "https://cp.example.com:8444"    # optional once enrolled
 # ca_file = "/var/lib/zefir/tls/ca.pem"     (defaults under <data_dir>/tls)
 # cert_file = "/var/lib/zefir/tls/node.pem"
 # key_file = "/var/lib/zefir/tls/node.key"
@@ -265,13 +307,17 @@ zefir-agent run --config /etc/zefir/agent.toml
 The agent needs Docker and Caddy on the node (like `serve --with-agent`). On
 start it:
 
-1. loads its TLS files (and logs its certificate's fingerprint);
+1. completes an interrupted certificate replacement, loads its TLS files (and
+   logs its certificate's fingerprint);
 2. opens `agent.db` and creates the node key `node.key` (mode `0600`) on first
-   start: it seals the secrets cached for this node;
+   start: it seals the secrets cached for this node. An enrolled node checks
+   that `ca.pem` is the CA it pinned at enrollment and, without
+   `control_plane.url`, dials the URL it enrolled with;
 3. starts the monitor and the shedder on the cached desired state;
 4. recovers deployments a previous run left unfinished;
 5. connects to the Control Plane, flushes its outbox and serves commands,
-   reconnecting with backoff whenever the stream drops.
+   reconnecting with backoff whenever the stream drops;
+6. for an enrolled node, starts the [renewal](#renewal) loop.
 
 When the Control Plane is unreachable the node keeps serving its routes,
 probing, restarting crashed containers and shedding; events and deployment

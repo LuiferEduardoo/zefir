@@ -10,8 +10,9 @@ Zefir gives you the parts of a PaaS that actually matter on a $5–$40 VPS — *
 > Priority Shedding, the web dashboard and the `zefir` CLI work. Multi-server is in
 > progress: a remote node can run `zefir-agent` over mutual TLS
 > ([multi-server](docs/multi-server.md)); the Control Plane runs an internal CA,
-> issues one-time enrollment tokens and revokes nodes, while the agent's
-> `enroll` command, placement and per-node routes are not done yet.
+> issues one-time enrollment tokens and revokes nodes, and agents enroll with
+> `zefir-agent enroll` and renew their certificates on their own; placement
+> and per-node routes are not done yet.
 > See [Roadmap](#roadmap).
 
 ## Why Zefir?
@@ -69,7 +70,7 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | `zefir-domain` | Pure domain: entities, validation, policies, ports (traits) |
 | `zefir-adapters` | Docker (bollard), Caddy Admin API, SQLite (sqlx), XChaCha20-Poly1305 secrets, network prober, host metrics (`/proc`), Telegram/Discord/Slack notifiers, mutual TLS material (rustls) |
 | `zefir-proto` | Agent ↔ Control Plane gRPC protocol (`zefir.agent.v1`) |
-| `zefir-agent` | Per-server agent: blue-green deployer, service lifecycle, crash recovery, monitoring loops (metrics, health, crash loops, heartbeats), Priority Shedding; `zefir-agent run` for a remote node |
+| `zefir-agent` | Per-server agent: blue-green deployer, service lifecycle, crash recovery, monitoring loops (metrics, health, crash loops, heartbeats), Priority Shedding; `zefir-agent enroll` and `zefir-agent run` for a remote node |
 | `zefir-control` | Control Plane: HTTP API, signed webhooks, tokens, deploy queue, alert routing, live events and shedding controls (`--with-agent` all-in-one mode), the mTLS gRPC listener of remote agents |
 | `zefir-cli` | `zefir` command-line client: profiles, services, deploys (with follow), rollbacks, logs, secrets, health, metrics, alerts, shedding |
 | `web/` | SvelteKit dashboard, embedded in `zefir-control` |
@@ -173,7 +174,7 @@ See [`docs/development.md`](docs/development.md) for details.
 - [Configuration](docs/configuration.md) — file, environment variables, commands
 - [Security](docs/security.md) — secrets, webhook signatures, tokens, notification credentials, Admin API exposure
 - [Networking, domains & TLS](docs/networking.md) — isolation model and Caddy integration
-- [Multi-server](docs/multi-server.md) — remote agents over mutual TLS, manual PKI walkthrough, `zefir-agent run`
+- [Multi-server](docs/multi-server.md) — remote agents over mutual TLS, enrollment and certificate renewal, manual PKI walkthrough, `zefir-agent run`
 - [Development](docs/development.md) — setup, commands, test conventions
 - [Plans & roadmap](docs/plans/)
 

@@ -1,12 +1,17 @@
 //! `zefir-agent`: the agent of a remote node.
 //!
 //! ```text
+//! zefir-agent enroll --cp URL --token T --ca-sha256 H [--name N] [--tags a,b] [--force]
 //! zefir-agent run [--config /etc/zefir/agent.toml]
 //! ```
 //!
-//! It manages Docker and Caddy on its server from its own database
+//! `enroll` redeems a one-time token from the Control Plane (first contact
+//! pinned to the fleet CA's fingerprint), generates the node's key locally and
+//! stores its certificate under `<data_dir>/tls` and its identity in
+//! `agent.db`. `run` manages Docker and Caddy on its server from its own database
 //! (`agent.db`) and keeps one mutual-TLS gRPC session open with the Control
-//! Plane, reconnecting with backoff. It keeps working while the Control Plane
+//! Plane, reconnecting with backoff, and renews the certificate of an enrolled
+//! node before it expires. It keeps working while the Control Plane
 //! is down: routes, probes, auto-restart and shedding run from the cached
 //! desired state, and events wait in the outbox. See `docs/multi-server.md`.
 //!
@@ -16,7 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -26,16 +31,20 @@ use zefir_adapters::clock::SystemClock;
 use zefir_adapters::crypto::{MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAppliedCommandRepository, SqliteDeploymentRepository,
-    SqliteDesiredStateRepository, SqliteOutboxRepository, SqliteReleaseRepository,
+    SqliteDesiredStateRepository, SqliteIdentityStore, SqliteOutboxRepository, SqlitePool,
+    SqliteReleaseRepository,
 };
+use zefir_adapters::tls::{TlsFiles, certificate_identity};
 use zefir_agent::node::{AGENT_DB_CONNECTIONS, NodeLinks, NodeRuntime};
 use zefir_agent::remote::{
-    AgentConfig, CommandExecutor, DEFAULT_AGENT_CONFIG_PATH, ExecutorPorts, LocalWorkloads,
-    OutboxDeploymentRepository, Session, SessionConfig, SessionPorts, StreamLink, TlsDial,
+    AgentConfig, CertificateRenewer, CommandExecutor, DEFAULT_AGENT_CONFIG_PATH, EnrollOptions,
+    ExecutorPorts, GrpcRenewal, LocalWorkloads, OutboxDeploymentRepository, RenewalConfig,
+    RenewerPorts, Session, SessionConfig, SessionPorts, StreamLink, TlsDial, enroll,
     recover_interrupted,
 };
-use zefir_domain::OutboxBound;
 use zefir_domain::ports::Clock;
+use zefir_domain::{NodeName, NodeTag, OutboxBound};
+use zeroize::Zeroizing;
 
 /// The Zefir agent of a remote node.
 #[derive(Debug, Parser)]
@@ -45,14 +54,55 @@ struct Cli {
     command: Command,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Subcommand)]
 enum Command {
+    /// Enrolls this node with the Control Plane using a one-time token.
+    Enroll {
+        /// The Control Plane's gRPC URL, `https://host[:port]`.
+        #[arg(long = "cp", value_name = "URL")]
+        control_plane: String,
+        /// The enrollment token (`zefir-control node token create`). Prefer
+        /// the environment variable: arguments are visible to other users.
+        #[arg(long, env = "ZEFIR_ENROLL_TOKEN", hide_env_values = true)]
+        token: String,
+        /// SHA-256 fingerprint of the fleet CA, printed with the token: the
+        /// only thing trusted on first contact.
+        #[arg(long = "ca-sha256", value_name = "HEX")]
+        ca_sha256: String,
+        /// The node name, if the token does not set it.
+        #[arg(long)]
+        name: Option<String>,
+        /// Placement tags, comma-separated, if the token does not set them.
+        #[arg(long, value_delimiter = ',')]
+        tags: Vec<String>,
+        /// Replaces an existing identity and certificate (revoke the old node
+        /// on the Control Plane).
+        #[arg(long)]
+        force: bool,
+        /// Configuration file (read for `data_dir` and the TLS file paths;
+        /// optional).
+        #[arg(long, env = "ZEFIR_CONFIG", default_value = DEFAULT_AGENT_CONFIG_PATH)]
+        config: PathBuf,
+    },
     /// Runs the agent: manages this node and connects to the Control Plane.
     Run {
         /// Configuration file.
         #[arg(long, env = "ZEFIR_CONFIG", default_value = DEFAULT_AGENT_CONFIG_PATH)]
         config: PathBuf,
     },
+}
+
+// Not derived: `Enroll` holds the token.
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Enroll { control_plane, .. } => f
+                .debug_struct("Enroll")
+                .field("control_plane", control_plane)
+                .finish_non_exhaustive(),
+            Self::Run { config } => f.debug_struct("Run").field("config", config).finish(),
+        }
+    }
 }
 
 fn init_tracing() {
@@ -71,8 +121,62 @@ fn init_tracing() {
 async fn main() -> Result<()> {
     init_tracing();
     match Cli::parse().command {
+        Command::Enroll {
+            control_plane,
+            token,
+            ca_sha256,
+            name,
+            tags,
+            force,
+            config,
+        } => {
+            let options = EnrollOptions {
+                control_plane_url: control_plane,
+                token: Zeroizing::new(token),
+                ca_sha256,
+                name: name
+                    .map(NodeName::new)
+                    .transpose()
+                    .context("invalid --name")?,
+                tags: tags
+                    .into_iter()
+                    .filter(|tag| !tag.trim().is_empty())
+                    .map(|tag| NodeTag::new(tag.trim()))
+                    .collect::<Result<_, _>>()
+                    .context("invalid --tags")?,
+                force,
+                agent_version: env!("CARGO_PKG_VERSION").to_owned(),
+            };
+            enroll_node(&AgentConfig::load_or_default(&config)?, options).await
+        }
         Command::Run { config } => run(&AgentConfig::load(&config)?).await,
     }
+}
+
+async fn enroll_node(config: &AgentConfig, options: EnrollOptions) -> Result<()> {
+    let enrolled = enroll(config, options).await?;
+    info!(
+        node_id = %enrolled.node_id,
+        node = %enrolled.node_name,
+        fingerprint = %enrolled.fingerprint,
+        "node enrolled"
+    );
+    // The operator reads the result on stdout; logs go to stderr.
+    #[allow(clippy::print_stdout)]
+    {
+        println!("node_id: {}", enrolled.node_id);
+        println!("node_name: {}", enrolled.node_name);
+        println!("fingerprint: {}", enrolled.fingerprint);
+        println!("not_after: {}", enrolled.not_after.as_millis());
+        println!("cert_file: {}", enrolled.files.cert_file.display());
+        if config.node.node_name != enrolled.node_name {
+            println!(
+                "hint: set node_name = \"{}\" in the agent configuration",
+                enrolled.node_name
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Loads the node key, generating it (mode `0600`) on first start. It seals
@@ -89,9 +193,28 @@ fn node_key(path: &Path) -> Result<MasterKey> {
     Ok(key)
 }
 
-async fn run(config: &AgentConfig) -> Result<()> {
+/// What `run` connects with.
+struct Connection {
+    files: TlsFiles,
+    url: String,
+    dial: Arc<TlsDial>,
+    db: SqlitePool,
+    /// The node has an identity in `agent.db`: its certificate is renewed.
+    enrolled: bool,
+}
+
+/// Loads the TLS files (completing an interrupted renewal), opens `agent.db`
+/// and resolves the Control Plane URL (the configured one, else the enrolled
+/// one).
+async fn connection(config: &AgentConfig) -> Result<Connection> {
     // Fail fast on the TLS material, before touching Docker or the database.
     let files = config.tls_files();
+    if files
+        .finish_pending()
+        .context("cannot complete an interrupted certificate renewal")?
+    {
+        info!("completed an interrupted certificate renewal");
+    }
     let tls = files
         .client_config()
         .context("cannot load the node's TLS files")?;
@@ -102,14 +225,48 @@ async fn run(config: &AgentConfig) -> Result<()> {
         not_after = not_after.as_millis(),
         "node certificate loaded"
     );
-    let url = config.control_plane_url()?;
-    let dial = TlsDial::new(url, tls)?;
 
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("cannot create {}", config.data_dir.display()))?;
+    let db = sqlite::open(&config.agent_db(), Schema::Agent, AGENT_DB_CONNECTIONS).await?;
+    let identity = SqliteIdentityStore::new(db.clone()).load().await?;
+    if let Some(identity) = &identity {
+        let (ca, _) = certificate_identity(&files.ca_file)?;
+        if ca != identity.ca_fingerprint {
+            bail!(
+                "{} is not the CA pinned at enrollment ({}); enroll the node again",
+                files.ca_file.display(),
+                identity.ca_fingerprint
+            );
+        }
+    }
+    let url = match (config.control_plane_url()?, &identity) {
+        (Some(url), _) => url.to_owned(),
+        (None, Some(identity)) => identity.control_plane_url.clone(),
+        (None, None) => bail!(
+            "control_plane.url is not set and the node is not enrolled (run `zefir-agent enroll`)"
+        ),
+    };
+    let dial = Arc::new(TlsDial::new(&url, tls)?);
+    Ok(Connection {
+        files,
+        url,
+        dial,
+        db,
+        enrolled: identity.is_some(),
+    })
+}
+
+async fn run(config: &AgentConfig) -> Result<()> {
+    let Connection {
+        files,
+        url,
+        dial,
+        db,
+        enrolled,
+    } = connection(config).await?;
     let cipher = Arc::new(XChaChaCipher::new(node_key(&config.node_key())?));
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let db = sqlite::open(&config.agent_db(), Schema::Agent, AGENT_DB_CONNECTIONS).await?;
 
     // The order matters: every outbox writer goes through the link, which
     // wakes the session after each append.
@@ -164,8 +321,23 @@ async fn run(config: &AgentConfig) -> Result<()> {
             clock: Arc::clone(&clock),
         },
     ));
+    if enrolled {
+        let renewer = Arc::new(CertificateRenewer::new(
+            files,
+            NodeName::new(config.node.node_name.as_str())?,
+            RenewerPorts {
+                dial: Arc::clone(&dial),
+                renewal: Arc::new(GrpcRenewal::new(Arc::clone(&dial))),
+                clock: Arc::clone(&clock),
+            },
+            RenewalConfig::default(),
+        )?);
+        tasks.spawn(renewer.run(shutdown.clone()));
+    } else {
+        info!("not enrolled: the node certificate is managed by the operator (no renewal)");
+    }
     let session = Session::new(
-        Arc::new(dial),
+        dial,
         link,
         SessionPorts {
             ops: node.ops().clone(),

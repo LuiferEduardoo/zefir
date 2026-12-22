@@ -3937,6 +3937,7 @@ dependencies = [
  "zefir-agent",
  "zefir-domain",
  "zefir-proto",
+ "zeroize",
 ]
 
 [[package]]
