@@ -183,7 +183,7 @@ Done units are marked ✅.
 **P1 — Releases**
 1. ✅ `build(control)`: `build.rs` failing without `web/build/index.html` when `ZEFIR_REQUIRE_DASHBOARD=1`. Tests: none in Rust (build script); exercised by the release workflow and a CI step that builds with the variable after `npm run build`. Docs: `development.md` (release builds).
 2. ✅ `ci(release)`: `.github/workflows/release.yml` (check, web, musl matrix, draft-then-publish, `workflow_dispatch` rehearsal); `Cargo.toml` release profile untouched unless the musl build needs it. Verified by a rehearsal run producing all assets. Docs: `development.md` (cutting a release), `installation.md#release-assets`.
-3. `feat(deploy)`: `install.sh` always downloads the `-musl` target; truncation-safe `main`. Tests: `install_script.rs` (asset name on a glibc-looking host, `ZEFIR_TARGET` override). Docs: `installation.md`, `multi-server.md#install-script`.
+3. ✅ `feat(deploy)`: `install.sh` always downloads the `-musl` target; truncation-safe `main`. Tests: `install_script.rs` (asset name on a glibc-looking host, `ZEFIR_TARGET` override). Docs: `installation.md`, `multi-server.md#install-script`.
 
 **P2 — Control Plane on the domain**
 4. `feat(control)`: proxy-only Unix-socket listener (`[proxy] socket`, `ZEFIR_PROXY_SOCKET`), client IP from `X-Forwarded-For` only there; unit/`RuntimeDirectory` for the socket directory. Tests: config parsing/validation; router over a `tokio` `UnixListener` (login throttle keyed by the forwarded IP; header ignored on the TCP listener; stale socket file replaced; socket mode). Docs: `configuration.md`, `security.md#transport`.

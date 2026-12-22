@@ -102,9 +102,10 @@ gh attestation verify zefir-control-<version>-x86_64-unknown-linux-musl \
   --repo LuiferEduardoo/zefir
 ```
 
-`<arch>` is `x86_64` or `aarch64`; `musl` is chosen when `/lib/ld-musl-*`
-exists (`ZEFIR_TARGET` overrides the detection). The default version is the
-Control Plane's own, so a node gets the agent matching its Control Plane.
+`<arch>` is `x86_64` or `aarch64` (from `uname -m`); the target is always
+`<arch>-unknown-linux-musl` (`ZEFIR_TARGET` overrides it). The default version
+is the one the script was released with (a Control Plane serves its own
+version), so a node gets the agent matching its Control Plane.
 
 ### From source
 

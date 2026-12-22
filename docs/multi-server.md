@@ -436,7 +436,8 @@ It:
    group (install Docker first); with `--cp` and a node that is not yet
    enrolled, the token (`ZEFIR_ENROLL_TOKEN`, or `--token`) and
    `--ca-sha256` must be set;
-2. detects the target (`x86_64` or `aarch64`, `gnu` or `musl`), downloads the
+2. detects the architecture (`x86_64` or `aarch64`; the binaries are static
+   `musl` builds, so the C library of the host does not matter), downloads the
    release binary and the release's `SHA256SUMS`, and verifies the binary's
    SHA-256. A missing or mismatching checksum aborts before anything is
    changed;
@@ -473,21 +474,23 @@ downloads and verifies the release, then prints what it would change.
 | `ZEFIR_ENROLL_TOKEN` | The enrollment token. |
 | `ZEFIR_VERSION` | The release to install (`--version`); default: the Control Plane's own version. |
 | `ZEFIR_RELEASE_URL` | Base URL of the releases (`https://`, or `file://` for a local copy), for a mirror. Default: `https://github.com/LuiferEduardoo/zefir/releases/download`. Plain `http://` is refused. |
-| `ZEFIR_TARGET` | The release target instead of the detected one (for example `aarch64-unknown-linux-musl`). |
+| `ZEFIR_TARGET` | The release target instead of `<arch>-unknown-linux-musl` (for example a mirror's own build). |
 | `ZEFIR_INTERACTIVE` | `auto` (default): hand over to `zefir install` when stdin is a terminal (never in a dry run or a staged install); `0`: never; `1`: always. |
 | `DESTDIR` | Stages every file under this directory and prints the system commands (user, ownership, enrollment, `systemctl`) instead of running them (tests, packaging). |
 
 A release `<version>` publishes, under `<base>/v<version>/`:
 
 ```text
-zefir-agent-<version>-x86_64-unknown-linux-gnu
 zefir-agent-<version>-x86_64-unknown-linux-musl
-zefir-agent-<version>-aarch64-unknown-linux-gnu
 zefir-agent-<version>-aarch64-unknown-linux-musl
 zefir-<version>-<target>           # the CLI, for the interactive hand-over
 zefir-control-<version>-<target>   # the Control Plane, idem
-SHA256SUMS            # `sha256sum` output for every file above
+install.sh                         # this script
+SHA256SUMS                         # `sha256sum` output for every file above
 ```
+
+The script's whole body runs in a `main` function called on its last line,
+so a download cut short while piping it into `sh` runs nothing.
 
 The checksums come from the same place as the binaries: they detect a corrupt
 or truncated download and a mirror serving other files, not a compromised

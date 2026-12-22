@@ -18,7 +18,7 @@ use zefir_control::http::INSTALL_SCRIPT;
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/install.sh");
 const UNIT: &str = include_str!("../../../deploy/systemd/zefir-agent.service");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const TARGET: &str = "x86_64-unknown-linux-gnu";
+const TARGET: &str = "x86_64-unknown-linux-musl";
 const BINARY: &[u8] = b"#!/bin/sh\necho fake zefir-agent\n";
 const TOKEN: &str = "zfe_do_not_print_me";
 const CLI_BINARY: &[u8] = b"#!/bin/sh\necho \"zefir $* token=${ZEFIR_ENROLL_TOKEN:-unset}\"\n";
@@ -101,10 +101,15 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.shell();
+        command.arg(SCRIPT).args(args);
+        command
+    }
+
+    /// The shell with the fixture's environment, without the script.
+    fn shell(&self) -> Command {
         let mut command = Command::new(shell());
         command
-            .arg(SCRIPT)
-            .args(args)
             .env_remove("ZEFIR_VERSION")
             .env_remove("ZEFIR_TARGET")
             .env_remove("ZEFIR_INTERACTIVE")
@@ -463,10 +468,12 @@ fn the_architecture_is_detected_from_uname() {
     let bin = f.dir.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    // Always the static (musl) build, also on this glibc host.
     for (machine, expected) in [
-        ("aarch64", Some("aarch64-unknown-linux-")),
-        ("arm64", Some("aarch64-unknown-linux-")),
-        ("amd64", Some("x86_64-unknown-linux-")),
+        ("aarch64", Some("aarch64-unknown-linux-musl")),
+        ("arm64", Some("aarch64-unknown-linux-musl")),
+        ("x86_64", Some("x86_64-unknown-linux-musl")),
+        ("amd64", Some("x86_64-unknown-linux-musl")),
         ("riscv64", None),
     ] {
         let uname = bin.join("uname");
@@ -483,16 +490,81 @@ fn the_architecture_is_detected_from_uname() {
             .output()
             .unwrap();
         let log = stderr(&output);
-        // The fake release only has the x86_64 gnu asset: the download of
+        // The fake release only has the x86_64 musl asset: the download of
         // any other target fails after the target was chosen.
         if let Some(target) = expected {
             assert!(
-                log.contains(&format!("downloading zefir-agent-{VERSION}-{target}")),
+                log.contains(&format!("downloading zefir-agent-{VERSION}-{target} ")),
                 "{machine}: {log}"
             );
+            assert_eq!(output.status.success(), target == TARGET, "{log}");
         } else {
             assert!(!output.status.success());
             assert!(log.contains("unsupported architecture: riscv64"), "{log}");
         }
+    }
+}
+
+#[test]
+fn zefir_target_overrides_the_detected_target() {
+    let f = Fixture::new();
+    let target = "x86_64-unknown-linux-gnu";
+    let asset = format!("zefir-agent-{VERSION}-{target}");
+    fs::write(f.release().join(&asset), BINARY).unwrap();
+    f.write_sums(&format!("{}  {asset}\n", sha256_hex(BINARY)));
+    let output = f
+        .command(&["--dry-run"])
+        .env("ZEFIR_TARGET", target)
+        .output()
+        .unwrap();
+    let log = stderr(&output);
+    assert!(output.status.success(), "{log}");
+    assert!(log.contains(&format!("verified {asset} ")), "{log}");
+
+    let output = f
+        .command(&["--dry-run"])
+        .env("ZEFIR_TARGET", "x86_64;rm")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("invalid ZEFIR_TARGET"));
+}
+
+#[test]
+fn a_truncated_download_runs_nothing() {
+    let script = fs::read(SCRIPT).unwrap();
+    // Piped whole, the script runs (the control case).
+    let piped = |bytes: &[u8], f: &Fixture| {
+        let mut child = f
+            .shell()
+            .args(["-s", "--", "--dry-run"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), bytes).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let f = Fixture::new();
+    let output = piped(&script, &f);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stderr(&output).contains("downloading"));
+
+    // Cut anywhere before the last line, it does nothing at all.
+    let last_line = script[..script.len() - 1]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .unwrap();
+    for cut in (1..8)
+        .map(|eighth| script.len() * eighth / 8)
+        .chain([last_line])
+    {
+        let f = Fixture::new();
+        let output = piped(&script[..cut], &f);
+        let log = stderr(&output);
+        assert!(!log.contains("downloading"), "cut at {cut}: {log}");
+        assert!(!log.contains("would "), "cut at {cut}: {log}");
+        assert_eq!(fs::read_dir(f.root()).unwrap().count(), 0, "cut at {cut}");
     }
 }
