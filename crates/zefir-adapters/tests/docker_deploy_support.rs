@@ -90,9 +90,14 @@ async fn image_digests_and_removal() {
             assert!(digest.has_digest());
             assert_eq!(digest.repository(), "traefik/whoami");
 
-            // A local-only tag has no registry digest.
+            // A local-only tag has no registry digest with the classic image store.
+            // The containerd image store (Docker's default since 29) lists a content
+            // digest under every name, so it resolves to the local repository instead.
             let local = scope.tag_image(WHOAMI, "app", "v1").await;
-            assert_eq!(rt.image_digest(&local).await.unwrap(), None);
+            if let Some(local_digest) = rt.image_digest(&local).await.unwrap() {
+                assert!(local_digest.has_digest());
+                assert_eq!(local_digest.repository(), local.repository());
+            }
 
             // Removing an extra tag only untags: the image and its containers stay.
             let net = network(scope).await;
