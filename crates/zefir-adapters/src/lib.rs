@@ -3,8 +3,9 @@
 //! Implementations of the ports defined in `zefir-domain`: Docker (bollard), the Caddy
 //! Admin API (reqwest), SQLite (sqlx), secret encryption (XChaCha20-Poly1305), host metrics
 //! (`/proc`, `statvfs`), notifiers (Telegram, Discord, Slack, external heartbeat) and the
-//! mutual TLS material of the agent ↔ Control Plane gRPC link (rustls) and the fleet's
-//! internal CA (rcgen).
+//! mutual TLS material of the agent ↔ Control Plane gRPC link (rustls), the fleet's
+//! internal CA (rcgen) and the read-only discovery of a Docker + nginx host for the
+//! migration.
 //!
 //! Adapters are thin translators between domain types and external systems. They hold
 //! no business rules. Each adapter lives behind a cargo feature of the same name so
@@ -15,6 +16,8 @@ pub mod caddy;
 pub mod clock;
 #[cfg(feature = "crypto")]
 pub mod crypto;
+#[cfg(feature = "discovery")]
+pub mod discovery;
 #[cfg(feature = "docker")]
 pub mod docker;
 #[cfg(feature = "host")]
