@@ -2,13 +2,14 @@
 //! line.
 //!
 //! Local commands (`login`, `logout`, `config`) work on the configuration file,
-//! `install` on this host;
+//! `install` and `migrate` on this host;
 //! every other command resolves the profile into a [`Ctx`] holding an API
 //! [`Client`] and the output streams.
 
 mod auth;
 mod deploy;
 mod logs;
+mod migrate;
 mod monitor;
 mod nodes;
 mod secrets;
@@ -156,5 +157,6 @@ pub async fn dispatch(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> Res
             };
             crate::install::run(&args, token, api, out).await
         }
+        Command::Migrate(command) => migrate::run(&global, command, out).await,
     }
 }

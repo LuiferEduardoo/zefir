@@ -165,6 +165,37 @@ pub enum Command {
     /// Install Zefir on this server (interactive without flags; run as root).
     #[command(long_about = INSTALL_ABOUT)]
     Install(InstallArgs),
+    /// Undo or finish a migration from Docker + nginx (run as root on the
+    /// migrated server).
+    #[command(subcommand)]
+    Migrate(MigrateCommand),
+}
+
+/// `zefir migrate …`.
+#[derive(Debug, Subcommand)]
+pub enum MigrateCommand {
+    /// Undo a migration: delete the Zefir services it created (never their
+    /// volumes), stop Caddy if the migration started it, start the old
+    /// containers again, restore nginx's files and start or reload nginx.
+    Rollback(MigrateArgs),
+    /// Remove the old containers of the migrated services (stopped since the
+    /// migration). Their volumes, images and nginx's files stay.
+    Finalize(MigrateArgs),
+}
+
+/// Options of `zefir migrate rollback` and `finalize`.
+#[derive(Debug, Clone, Default, Args)]
+pub struct MigrateArgs {
+    /// The migration's backup directory [default: the latest under
+    /// <data-dir>/migration].
+    #[arg(long, value_name = "DIR")]
+    pub backup: Option<PathBuf>,
+    /// The data directory [default: /var/lib/zefir].
+    #[arg(long, value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
+    /// Do not ask for confirmation.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
 }
 
 const INSTALL_ABOUT: &str = "Install Zefir on this server: all-in-one (the Control Plane with the \

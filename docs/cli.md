@@ -67,6 +67,8 @@ Services are always addressed as `<project>/<service>`. Every command has `--hel
 | `nodes revoke N` | Revoke a remote node for good (its certificates are refused) | `admin` |
 | `events [--metrics]` | Live events (health changes, alerts, shedding…), one line each | `read` |
 | `install [--mode M] [flags] [--yes] [--dry-run]` | Install Zefir on this server (all-in-one or agent), interactively on a terminal; see [installation](installation.md) | — (local, root) |
+| `migrate rollback [--backup DIR] [--data-dir DIR] [--yes]` | Undo a migration from Docker + nginx; see [migration](migration.md) | — (local, root) |
+| `migrate finalize [--backup DIR] [--data-dir DIR] [--yes]` | Remove the old containers of the migrated services (never their volumes) | — (local, root) |
 
 ## Installing a server
 
@@ -83,6 +85,12 @@ command line, never from `ZEFIR_TOKEN`). See [installation](installation.md).
 sudo zefir install                                   # interactive
 sudo zefir install --mode all-in-one --domain cp.example.com --dry-run
 ```
+
+`zefir migrate rollback` and `zefir migrate finalize` also run on the host
+(as root): they read the latest backup under `/var/lib/zefir/migration/`
+(`--backup` picks another, `--data-dir` another data directory), print what
+they will do and ask for confirmation (`--yes` without a terminal). See
+[migration](migration.md).
 
 ## Deploying from a script
 

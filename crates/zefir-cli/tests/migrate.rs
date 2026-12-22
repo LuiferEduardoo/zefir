@@ -1,13 +1,16 @@
 //! The migration's Control Plane adapter against an in-process mock of the
-//! API. No Docker: nothing here contacts the daemon.
+//! API, and `zefir migrate` without a backup or a confirmation. No Docker:
+//! nothing here contacts the daemon.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
 
 use std::num::NonZeroU16;
 
+use clap::Parser as _;
 use serde_json::json;
 use support::{Mock, Reply};
+use zefir_cli::Cli;
 use zefir_cli::install::options::Mode;
 use zefir_cli::migrate::api::{ApiConfig, HttpControlPlane};
 use zefir_cli::migrate::ports::{ControlPlane, ImportSpec};
@@ -182,4 +185,63 @@ async fn a_bad_token_or_a_missing_node_name_is_refused() {
     mock.on("GET", "/auth/session", vec![Reply::json(200, &json!({}))]);
     let err = api.connect().await.unwrap_err();
     assert!(err.0.contains("names no node"), "{err}");
+}
+
+async fn zefir(argv: &[&str]) -> (Result<(), zefir_cli::CliError>, String) {
+    let cli = Cli::try_parse_from(argv).unwrap();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let result = zefir_cli::run(cli, &mut out, &mut err).await;
+    (result, String::from_utf8(out).unwrap())
+}
+
+#[tokio::test]
+async fn migrate_commands_need_a_backup_and_a_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_str().unwrap();
+    let (result, _) = zefir(&["zefir", "migrate", "rollback", "--data-dir", data_dir]).await;
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("no migration backup found"), "{err}");
+
+    let backup = dir.path().join("migration/20261223T042640Z");
+    std::fs::create_dir_all(&backup).unwrap();
+    std::fs::write(
+        backup.join("manifest.json"),
+        json!({
+            "version": 1,
+            "started_at": "20261223T042640Z",
+            "edge_started": true,
+            "services": [{
+                "container": "shop", "project": "imported", "service": "shop",
+                "state": "migrated", "created": true, "stopped": true,
+                "restart_policy": "unless-stopped"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // The test's stdin is not a terminal: without --yes nothing changes.
+    let (result, out) = zefir(&["zefir", "migrate", "rollback", "--data-dir", data_dir]).await;
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("pass --yes"), "{err}");
+    assert!(
+        out.contains("delete the Zefir service imported/shop (its volumes stay)"),
+        "{out}"
+    );
+    assert!(out.contains("start container `shop` again"), "{out}");
+    let (result, out) = zefir(&[
+        "zefir",
+        "migrate",
+        "finalize",
+        "--backup",
+        backup.to_str().unwrap(),
+    ])
+    .await;
+    assert!(result.unwrap_err().to_string().contains("pass --yes"));
+    assert!(out.contains("remove the old containers shop"), "{out}");
+    let manifest = std::fs::read_to_string(backup.join("manifest.json")).unwrap();
+    assert!(
+        manifest.contains("\"created\":true"),
+        "unchanged: {manifest}"
+    );
 }
