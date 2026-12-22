@@ -12,11 +12,21 @@ that never becomes ready never receives a single request.
 - **Signed webhook** from CI: `POST /api/v1/hooks/deploy/{project}/{service}`,
   authenticated with an HMAC-SHA256 signature instead of a token (below).
 
-Both return `202 Accepted` with the deployment id immediately; the deployment runs
-in the background, on the node the service's
-[placement](multi-server.md#placement) selects (the local node in all-in-one
-mode). Follow it with `GET /api/v1/deployments/{id}` and
+Both return `202 Accepted` immediately with a **rollout**: one deployment on
+every node the service's [placement](multi-server.md#placement) selects (the
+local node in all-in-one mode), all of the same release. The deployments run in
+the background, in parallel, each on its own node. Follow the whole rollout with
+`GET /api/v1/rollouts/{id}` (`running`, then `succeeded`, `partial` or `failed`)
+and each deployment with `GET /api/v1/deployments/{id}` and
 `GET /api/v1/deployments/{id}/events`.
+
+A node that is offline when the rollout is queued gets a deployment that fails
+at once (`node offline`); the other nodes proceed, and the rollout ends
+`partial` if any of them succeeds. The node catches up at its next deploy.
+
+The webhook body may narrow the rollout to some of the placed nodes with
+`"targets": {"nodes": [...], "tags": [...]}` (see [API](api.md#deploy-webhook));
+targets never add a node the placement does not select.
 
 ### CI: GitHub Actions
 
@@ -122,7 +132,7 @@ stateDiagram-v2
 
 | State | What the agent does |
 |---|---|
-| `queued` | The deployment holds the service's **deploy lock**: at most one unfinished deployment per service and node (a partial unique index on `deployments (service_id, node_id)`). Until fan-out deploys exist the Control Plane also refuses a second deployment of a service on any node; a second request gets `409 Conflict`. |
+| `queued` | The deployment holds the service's **deploy lock** on its node: at most one unfinished deployment per service and node (a partial unique index on `deployments (service_id, node_id)`). A rollout is refused as a whole with `409 Conflict` while one of its reachable nodes still runs a deployment of the service; the deployments of a rollout are recorded together or not at all. |
 | `pulling` | Ensures the project (and edge) networks, pulls the image (`pull_policy`, default `always`) and records its registry digest (`repository@sha256:…`). |
 | `migrating` | Only if the service has a `migrate_cmd`: runs it to completion in an ephemeral container of the **new image**, with the service's environment (including secrets) and networks. A non-zero exit code aborts the deployment. |
 | `starting_candidate` | Starts the new release in a container named `zefir-<project>--<service>-<id>` (distinct from the live one), on the same networks. |
@@ -191,7 +201,9 @@ records the digest its image resolved to, and a rollback deploys that digest, so
 runs exactly the bytes that ran before even if the tag moved. Rollback targets are
 the last `K` deployed releases of the service (`K = 5` by default). A rollback is an
 ordinary blue-green deployment (`triggered_by = rollback`): it is probed, cut over
-and drained like any other.
+and drained like any other, as a rollout on every node the service is placed on.
+A release that went live on some nodes of a `partial` rollout is a rollback
+target.
 
 ## Crash recovery
 

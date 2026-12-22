@@ -57,7 +57,7 @@ pub use error::ValidationError;
 pub use hostname::Hostname;
 pub use id::{
     AlertChannelId, AlertId, ApiTokenId, CommandId, DeploymentId, DomainId, EnrollTokenId, NodeId,
-    ProjectId, ReleaseId, SecretId, ServiceId, SessionId, UserId,
+    ProjectId, ReleaseId, RolloutId, SecretId, ServiceId, SessionId, UserId,
 };
 pub use image::ImageRef;
 pub use instance::ServiceInstance;

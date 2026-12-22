@@ -6,7 +6,7 @@ use sqlx::sqlite::{SqlitePool, SqliteRow};
 use zefir_domain::ports::{DeploymentRepository, ReleaseRepository, RepositoryError};
 use zefir_domain::{
     DeployTrigger, Deployment, DeploymentEvent, DeploymentId, DeploymentStatus, ImageRef, Release,
-    ReleaseId, ServiceId, Timestamp,
+    ReleaseId, RolloutId, ServiceId, Timestamp,
 };
 
 use super::rows::{corrupt, get, map_err, not_found, parse, timestamp};
@@ -193,8 +193,8 @@ impl SqliteDeploymentRepository {
 macro_rules! select_deployments {
     ($tail:literal) => {
         concat!(
-            "SELECT id, service_id, release_id, node_id, status, triggered_by, started_at, ",
-            "finished_at, error FROM deployments ",
+            "SELECT id, service_id, release_id, node_id, rollout_id, status, triggered_by, ",
+            "started_at, finished_at, error FROM deployments ",
             $tail
         )
     };
@@ -208,6 +208,9 @@ fn deployment_from_row(row: &SqliteRow) -> Result<Deployment, RepositoryError> {
         node_id: get::<Option<String>>(row, "node_id")?
             .map(|raw| raw.parse().map_err(|e| corrupt("node_id", e)))
             .transpose()?,
+        rollout_id: get::<Option<String>>(row, "rollout_id")?
+            .map(|raw| raw.parse().map_err(|e| corrupt("rollout_id", e)))
+            .transpose()?,
         status: parse::<DeploymentStatus>(row, "status")?,
         trigger: parse::<DeployTrigger>(row, "triggered_by")?,
         started_at: timestamp(row, "started_at")?,
@@ -216,26 +219,42 @@ fn deployment_from_row(row: &SqliteRow) -> Result<Deployment, RepositoryError> {
     })
 }
 
+async fn insert_deployment<'e>(
+    executor: impl sqlx::SqliteExecutor<'e>,
+    deployment: &Deployment,
+) -> Result<(), RepositoryError> {
+    sqlx::query(
+        "INSERT INTO deployments (id, service_id, release_id, node_id, rollout_id, status, \
+         triggered_by, started_at, finished_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(deployment.id.to_string())
+    .bind(deployment.service_id.to_string())
+    .bind(deployment.release_id.to_string())
+    .bind(deployment.node_id.map(|id| id.to_string()))
+    .bind(deployment.rollout_id.map(|id| id.to_string()))
+    .bind(deployment.status.as_str())
+    .bind(deployment.trigger.as_str())
+    .bind(deployment.started_at.as_millis())
+    .bind(deployment.finished_at.map(Timestamp::as_millis))
+    .bind(deployment.error.as_deref())
+    .execute(executor)
+    .await
+    .map_err(map_err)?;
+    Ok(())
+}
+
 #[async_trait]
 impl DeploymentRepository for SqliteDeploymentRepository {
     async fn insert(&self, deployment: &Deployment) -> Result<(), RepositoryError> {
-        sqlx::query(
-            "INSERT INTO deployments (id, service_id, release_id, node_id, status, \
-             triggered_by, started_at, finished_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(deployment.id.to_string())
-        .bind(deployment.service_id.to_string())
-        .bind(deployment.release_id.to_string())
-        .bind(deployment.node_id.map(|id| id.to_string()))
-        .bind(deployment.status.as_str())
-        .bind(deployment.trigger.as_str())
-        .bind(deployment.started_at.as_millis())
-        .bind(deployment.finished_at.map(Timestamp::as_millis))
-        .bind(deployment.error.as_deref())
-        .execute(&self.pool)
-        .await
-        .map_err(map_err)?;
-        Ok(())
+        insert_deployment(&self.pool, deployment).await
+    }
+
+    async fn insert_all(&self, deployments: &[Deployment]) -> Result<(), RepositoryError> {
+        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        for deployment in deployments {
+            insert_deployment(&mut *tx, deployment).await?;
+        }
+        tx.commit().await.map_err(map_err)
     }
 
     async fn update(&self, deployment: &Deployment) -> Result<(), RepositoryError> {
@@ -289,6 +308,22 @@ impl DeploymentRepository for SqliteDeploymentRepository {
             "ORDER BY started_at DESC, id DESC LIMIT ?"
         ))
         .bind(limit(count))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_err)?
+        .iter()
+        .map(deployment_from_row)
+        .collect()
+    }
+
+    async fn list_by_rollout(
+        &self,
+        rollout: RolloutId,
+    ) -> Result<Vec<Deployment>, RepositoryError> {
+        sqlx::query(select_deployments!(
+            "WHERE rollout_id = ? ORDER BY started_at, id"
+        ))
+        .bind(rollout.to_string())
         .fetch_all(&self.pool)
         .await
         .map_err(map_err)?

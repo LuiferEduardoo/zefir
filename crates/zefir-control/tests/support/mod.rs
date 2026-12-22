@@ -344,6 +344,7 @@ impl CpDb {
             service_id: definition.service.id,
             release_id: release.id,
             node_id: self.deploy_node,
+            rollout_id: None,
             status: DeploymentStatus::Queued,
             trigger: DeployTrigger::Manual,
             started_at: Timestamp::from_millis(1_000),

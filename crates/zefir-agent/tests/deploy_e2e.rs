@@ -164,6 +164,7 @@ impl Stack {
             service_id: def.service.id,
             release_id: release.id,
             node_id: None,
+            rollout_id: None,
             status: DeploymentStatus::Queued,
             trigger: DeployTrigger::Manual,
             started_at: now,

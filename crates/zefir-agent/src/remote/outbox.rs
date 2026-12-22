@@ -7,7 +7,8 @@ use zefir_domain::ports::{
     Clock, DeploymentRepository, OutboxRepository, ReleaseRepository, RepositoryError,
 };
 use zefir_domain::{
-    Deployment, DeploymentEvent, DeploymentId, DeploymentSnapshot, OutboxPayload, ServiceId,
+    Deployment, DeploymentEvent, DeploymentId, DeploymentSnapshot, OutboxPayload, RolloutId,
+    ServiceId,
 };
 
 /// A [`DeploymentRepository`] that also appends a full [`DeploymentSnapshot`]
@@ -89,6 +90,14 @@ impl DeploymentRepository for OutboxDeploymentRepository {
         self.snapshot(deployment.id).await
     }
 
+    async fn insert_all(&self, deployments: &[Deployment]) -> Result<(), RepositoryError> {
+        self.inner.insert_all(deployments).await?;
+        for deployment in deployments {
+            self.snapshot(deployment.id).await?;
+        }
+        Ok(())
+    }
+
     async fn update(&self, deployment: &Deployment) -> Result<(), RepositoryError> {
         self.inner.update(deployment).await?;
         self.snapshot(deployment.id).await
@@ -108,6 +117,13 @@ impl DeploymentRepository for OutboxDeploymentRepository {
 
     async fn list_recent(&self, limit: usize) -> Result<Vec<Deployment>, RepositoryError> {
         self.inner.list_recent(limit).await
+    }
+
+    async fn list_by_rollout(
+        &self,
+        rollout: RolloutId,
+    ) -> Result<Vec<Deployment>, RepositoryError> {
+        self.inner.list_by_rollout(rollout).await
     }
 
     async fn list_active(&self) -> Result<Vec<Deployment>, RepositoryError> {

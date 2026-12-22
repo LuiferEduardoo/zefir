@@ -37,10 +37,12 @@ use zefir_domain::{
 
 const NOW: i64 = 1_800_000_000_000;
 
-/// Fails every deployment and records what it was asked to do.
+/// Fails every deployment and records what it was asked to do; an `offline`
+/// one reports no session.
 #[derive(Default)]
 struct FakeAgent {
     calls: Mutex<Vec<String>>,
+    offline: bool,
 }
 
 impl FakeAgent {
@@ -51,6 +53,9 @@ impl FakeAgent {
 
 #[async_trait]
 impl NodeAgent for FakeAgent {
+    fn is_connected(&self) -> bool {
+        !self.offline
+    }
     async fn deploy(&self, request: DeployRequest) -> Result<Deployment, AgentError> {
         self.calls
             .lock()
@@ -243,6 +248,7 @@ impl Harness {
             service_id: service,
             release_id: release,
             node_id: node,
+            rollout_id: None,
             status: DeploymentStatus::Probing,
             trigger: DeployTrigger::Manual,
             started_at: Timestamp::EPOCH,
@@ -254,6 +260,10 @@ impl Harness {
     }
 
     async fn alerts(&self) -> usize {
+        self.alert_records().await.len()
+    }
+
+    async fn alert_records(&self) -> Vec<zefir_domain::AlertRecord> {
         self.hub
             .alerts(AlertQuery {
                 limit: 100,
@@ -262,7 +272,6 @@ impl Harness {
             })
             .await
             .unwrap()
-            .len()
     }
 }
 
@@ -352,6 +361,9 @@ async fn deployments_are_recorded_on_the_local_node() {
         .app
         .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
         .await
+        .unwrap()
+        .first()
+        .cloned()
         .unwrap();
     assert_eq!(queued.node_id, Some(local));
     h.app.shutdown().await;
@@ -423,6 +435,9 @@ async fn a_remote_nodes_failed_deploy_is_alerted_by_the_progress_sink_only() {
         .app
         .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
         .await
+        .unwrap()
+        .first()
+        .cloned()
         .unwrap();
     assert_eq!(queued.node_id, Some(edge.id));
     h.app.shutdown().await;
@@ -568,4 +583,80 @@ async fn remote_nodes_join_the_fleet_at_startup_unless_revoked() {
     let entry = h.app.fleet().get(edge.id).unwrap();
     let err = entry.agent.shedding().await.unwrap_err();
     assert_eq!(err.to_string(), "node `edge-1` is offline");
+}
+
+#[tokio::test]
+async fn deploy_failures_are_alerted_once_per_node_naming_it() {
+    let h = harness().await;
+    let local_agent = Arc::new(FakeAgent::default());
+    h.start_local(local_agent.clone()).await;
+    let edge = h.remote_node("edge-1").await;
+    let edge_agent = Arc::new(FakeAgent {
+        offline: true,
+        ..FakeAgent::default()
+    });
+    h.app.fleet().insert(DirectoryEntry {
+        id: edge.id,
+        name: edge.name.clone(),
+        local: false,
+        agent: edge_agent.clone(),
+    });
+    h.service().await;
+    for node in ["local", "edge-1"] {
+        h.app
+            .set_node_tags(node, &["prod".to_owned()])
+            .await
+            .unwrap();
+    }
+    h.app
+        .update_service(
+            "shop",
+            "api",
+            serde_json::from_value(json!({ "image": "acme/api:1", "placement": "tags:prod" }))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let rollout = h
+        .app
+        .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap();
+    h.app.shutdown().await;
+    let offline = &rollout.deployments[0];
+    assert_eq!(offline.node, Some(edge.name.clone()));
+    assert_eq!(offline.deployment.error.as_deref(), Some("node offline"));
+    // The offline node is never asked; the local one runs (and fails).
+    assert_eq!(edge_agent.calls(), Vec::<String>::new());
+    assert_eq!(
+        local_agent.calls(),
+        [format!("deploy {}", rollout.deployments[1].deployment.id)]
+    );
+
+    let mut alerted: Vec<_> = h
+        .alert_records()
+        .await
+        .into_iter()
+        .map(|record| {
+            (
+                record.alert.node.map(|node| node.to_string()),
+                record.alert.title,
+            )
+        })
+        .collect();
+    alerted.sort();
+    assert_eq!(
+        alerted,
+        [
+            (
+                Some("edge-1".to_owned()),
+                "Deployment of shop/api on edge-1 failed".to_owned()
+            ),
+            (
+                Some("local".to_owned()),
+                "Deployment of shop/api on local failed".to_owned()
+            ),
+        ]
+    );
 }

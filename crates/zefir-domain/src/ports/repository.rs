@@ -12,9 +12,9 @@ use crate::{
     AlertChannel, AlertChannelId, AlertRecord, ApiToken, ApiTokenId, AuditEntry, Deployment,
     DeploymentEvent, DeploymentId, DomainId, EnrollToken, EnrollTokenId, EnvKey, Hostname,
     ImageRef, Node, NodeCertificate, NodeId, NodeName, NodeRecord, NodeStatus, NodeTag, Project,
-    ProjectId, ProjectName, Release, ReleaseId, SealedSecret, Secret, SecretScope, Service,
-    ServiceDomain, ServiceId, ServiceInstance, ServiceName, Session, SessionId, Timestamp, User,
-    UserId, Username,
+    ProjectId, ProjectName, Release, ReleaseId, RolloutId, SealedSecret, Secret, SecretScope,
+    Service, ServiceDomain, ServiceId, ServiceInstance, ServiceName, Session, SessionId, Timestamp,
+    User, UserId, Username,
 };
 
 /// A persistence failure.
@@ -158,6 +158,10 @@ pub trait ReleaseRepository: Send + Sync {
 pub trait DeploymentRepository: Send + Sync {
     /// Records a new deployment (taking the service's deploy lock).
     async fn insert(&self, deployment: &Deployment) -> Result<(), RepositoryError>;
+    /// Records the deployments of a rollout: all of them, or none when one
+    /// fails (for example [`RepositoryError::Conflict`] when one of its nodes
+    /// is locked).
+    async fn insert_all(&self, deployments: &[Deployment]) -> Result<(), RepositoryError>;
     /// Persists a deployment's status, finish time and error (its node never
     /// changes).
     async fn update(&self, deployment: &Deployment) -> Result<(), RepositoryError>;
@@ -171,6 +175,10 @@ pub trait DeploymentRepository: Send + Sync {
     ) -> Result<Vec<Deployment>, RepositoryError>;
     /// The last `limit` deployments of every service, most recent first.
     async fn list_recent(&self, limit: usize) -> Result<Vec<Deployment>, RepositoryError>;
+    /// The deployments of a rollout ([`Deployment::rollout_id`]), oldest
+    /// first.
+    async fn list_by_rollout(&self, rollout: RolloutId)
+    -> Result<Vec<Deployment>, RepositoryError>;
     /// Every deployment that is not finished, oldest first.
     async fn list_active(&self) -> Result<Vec<Deployment>, RepositoryError>;
     /// Appends a progress event and returns `true`, or returns `false` when the

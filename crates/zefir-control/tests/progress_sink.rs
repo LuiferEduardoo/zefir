@@ -13,7 +13,7 @@ use zefir_control::fleet::{ProgressPorts, ProgressSink, SnapshotOutcome};
 use zefir_domain::ports::{DeploymentRepository, ReleaseRepository as _, RepositoryError};
 use zefir_domain::{
     DeployTrigger, Deployment, DeploymentEvent, DeploymentId, DeploymentSnapshot, DeploymentStatus,
-    ImageRef, NodeId, NodeName, Release, ReleaseId, ServiceId, Timestamp,
+    ImageRef, NodeId, NodeName, Release, ReleaseId, RolloutId, ServiceId, Timestamp,
 };
 
 use support::CpDb;
@@ -92,6 +92,7 @@ fn queued(service: ServiceId) -> (Deployment, Release) {
         service_id: service,
         release_id: release.id,
         node_id: None,
+        rollout_id: None,
         status: DeploymentStatus::Queued,
         trigger: DeployTrigger::Webhook,
         started_at: Timestamp::from_millis(1_000),
@@ -134,6 +135,8 @@ async fn unknown_deployments_are_inserted_and_followed_to_the_end() {
         stored,
         Deployment {
             node_id: Some(node),
+            // A deployment the Control Plane did not queue forms its own rollout.
+            rollout_id: Some(RolloutId::from_uuid(deployment.id.as_uuid())),
             ..snapshots[3].deployment.clone()
         }
     );
@@ -214,6 +217,9 @@ impl DeploymentRepository for ReadersMeet {
     async fn insert(&self, deployment: &Deployment) -> Result<(), RepositoryError> {
         self.inner.insert(deployment).await
     }
+    async fn insert_all(&self, deployments: &[Deployment]) -> Result<(), RepositoryError> {
+        self.inner.insert_all(deployments).await
+    }
     async fn update(&self, deployment: &Deployment) -> Result<(), RepositoryError> {
         self.inner.update(deployment).await
     }
@@ -229,6 +235,12 @@ impl DeploymentRepository for ReadersMeet {
     }
     async fn list_recent(&self, limit: usize) -> Result<Vec<Deployment>, RepositoryError> {
         self.inner.list_recent(limit).await
+    }
+    async fn list_by_rollout(
+        &self,
+        rollout: RolloutId,
+    ) -> Result<Vec<Deployment>, RepositoryError> {
+        self.inner.list_by_rollout(rollout).await
     }
     async fn list_active(&self) -> Result<Vec<Deployment>, RepositoryError> {
         self.inner.list_active().await

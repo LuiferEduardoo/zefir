@@ -134,7 +134,8 @@ SQLite through `sqlx`, one database per role:
 
 On a remote node, `agent.db`'s `releases`, `deployments` and `deployment_events`
 have the same columns as in `cp.db` but no foreign keys (`deployments.node_id`
-stays NULL there: a node never records which node it is), so
+and `deployments.rollout_id` stay NULL there: a node never records which node it
+is, and rollouts are a Control Plane notion), so
 `SqliteReleaseRepository` and `SqliteDeploymentRepository` work against either
 database. The outbox keeps at most 10 000 entries; when it is full the oldest
 monitor events are dropped first, deployment snapshots only when nothing else is
@@ -197,7 +198,9 @@ session.
    events are forwarded to the `MonitoringHub`.
 3. Every outbox entry is acknowledged once handled. Deployment snapshots go to
    the `ProgressSink`, which upserts them (an unknown deployment or release is
-   inserted, a finished deployment never changes, events are appended once) and
+   inserted, a finished deployment never changes, events are appended once —
+   a unique index makes that hold even when two sessions of a node upsert the
+   same snapshot — and a deployment keeps the rollout it was queued in) and
    raises the deploy alert, naming the node, when a snapshot finishes a
    deployment as failed. Every deployment is recorded on the node that sent
    it (the protocol carries no node); a snapshot of a deployment recorded on
@@ -246,11 +249,17 @@ fleet server's `DesiredSource`, and `ControlPlane::push_desired` sends a remote
 node a fresh complete `DesiredSnapshot` (`FleetServer::push_desired`) when a
 service placed on it, a secret of such a service, or its tags change; nodes a
 service leaves get a `Remove`. The embedded agent's `RepositoryWorkloads` lists
-only the services placed on the local node. Each deployment records its node
-(`deployments.node_id`) and the deploy lock is one active deployment per
-service and node. The local node's deploy outcome comes back from
+only the services placed on the local node. A deploy or rollback is a
+**rollout** (`app::Rollout`): one deployment per node the placement selects
+(narrowed by a webhook's `targets`), sharing a `deployments.rollout_id` and one
+release, recorded together (`DeploymentRepository::insert_all`). Each
+deployment records its node (`deployments.node_id`) and the deploy lock is one
+active deployment per service and node. A node whose agent has no session
+(`NodeAgent::is_connected`) gets a deployment that fails at once ("node
+offline"); the others run in parallel. `GET /rollouts/{id}` aggregates them
+with `RolloutStatus::aggregate`. The local node's deploy outcome comes back from
 `NodeAgent::deploy` and raises its alert there; a remote node's comes through
-the `ProgressSink`, which alone alerts. `recover` only recovers the local
+the `ProgressSink`, which alone alerts; every deploy alert names its node. `recover` only recovers the local
 node's interrupted deployments: a remote agent recovers its own at startup and
 reports them through its outbox.
 

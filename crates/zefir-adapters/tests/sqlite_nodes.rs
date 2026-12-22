@@ -566,6 +566,7 @@ fn deployment(release: &Release, node: Option<NodeId>, status: DeploymentStatus)
         service_id: release.service_id,
         release_id: release.id,
         node_id: node,
+        rollout_id: None,
         status,
         trigger: DeployTrigger::Manual,
         started_at: Timestamp::EPOCH,

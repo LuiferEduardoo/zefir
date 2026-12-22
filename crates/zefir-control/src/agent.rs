@@ -20,6 +20,12 @@ pub use zefir_agent::node::LogLines;
 /// What the Control Plane can ask of a node's agent.
 #[async_trait]
 pub trait NodeAgent: Send + Sync {
+    /// Whether the node can be reached right now. An embedded agent always
+    /// can; a remote one only while its node holds a session. A deploy to a
+    /// node that cannot be reached fails at once ("node offline").
+    fn is_connected(&self) -> bool {
+        true
+    }
     /// Runs a queued deployment to completion.
     async fn deploy(&self, request: DeployRequest) -> Result<Deployment, AgentError>;
     /// Cleans up a deployment interrupted by a restart.

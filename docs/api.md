@@ -19,7 +19,7 @@ bearer tokens travel in headers.
   | `401` | Missing/invalid/expired credentials, bad login, or a rejected webhook (no detail is given) |
   | `403` | Authenticated, but the token lacks the [scope](#scopes), or a cookie-authenticated request failed the [CSRF check](#csrf) |
   | `404` | Unknown project, service, secret, deployment or release |
-  | `409` | Duplicate name or hostname, a deployment already running, nothing to roll back to, service not deployed yet |
+  | `409` | Duplicate name or hostname, a deployment already running on one of the service's nodes, nothing to roll back to, service not deployed yet |
   | `429` | Too many failed logins: retry after the `Retry-After` header (seconds) |
   | `502` | A notification channel rejected a test notification (the message never contains credentials) |
   | `503` | No agent attached (`serve` without `--with-agent`), or monitoring disabled |
@@ -191,7 +191,7 @@ X-Zefir-Timestamp: 1767225600
 X-Zefir-Signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>">
 Content-Type: application/json
 
-{"image": "ghcr.io/acme/api:sha-4f2a9c1"}
+{"image": "ghcr.io/acme/api:sha-4f2a9c1", "targets": {"nodes": ["edge-1"], "tags": ["eu"]}}
 ```
 
 - The signing secret is per service: `POST …/services/{service}/webhook-secret`.
@@ -199,7 +199,15 @@ Content-Type: application/json
 - Each signature is accepted **once** (replay protection).
 - Unknown services, missing secrets, bad or expired signatures and replays all
   answer `401` without detail.
-- On success: `202 Accepted` with `{"deployment_id", "status": "queued", "url"}`.
+- `targets` is optional (both lists too). It **narrows** the nodes the
+  service's [placement](multi-server.md#placement) selects and never widens it:
+  `nodes` keeps the nodes with one of these names, `tags` the nodes carrying
+  all of these tags. Targets that select none of the placed nodes answer `409`;
+  an invalid name or tag, or an unknown key, `400`. The targets are part of the
+  signed body, and a leaked webhook secret still cannot push the service onto a
+  node its placement does not select.
+- On success: `202 Accepted` with the [rollout](#deployments-and-releases)
+  (`{"deployment_id", "status", "url", "rollout"}`).
 
 See [deployments](deployments.md#ci-github-actions) for a complete GitHub Actions
 step.
@@ -271,12 +279,12 @@ has none).
 
 Deploys, rollbacks, start, stop, restart, logs, metrics and health of a service
 go to the nodes its placement selects (logs, metrics and health to the first
-one, by name). They answer `409` when the placement selects no node (an
-unknown or revoked node, tags no node carries, or no placement on a fleet of
-several remote nodes and no local node: "set a placement"), and a deploy or
-rollback also when it selects several nodes (fan-out deploys are not available
-yet). Changing a placement removes the service from the nodes that no longer
-match (best effort); nodes that start matching run it after the next deploy.
+one, by name; a deploy or rollback is a [rollout](#deployments-and-releases)
+with one deployment per node). They answer `409` when the placement selects no
+node (an unknown or revoked node, tags no node carries, or no placement on a
+fleet of several remote nodes and no local node: "set a placement"). Changing a
+placement removes the service from the nodes that no longer match (best
+effort); nodes that start matching run it after the next deploy.
 
 ## Secrets
 
@@ -300,19 +308,21 @@ key. New values take effect at the next deployment.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| `POST` | `/projects/{project}/services/{service}/deployments` | `{"image": "…"}` | `202` `{"deployment_id", "status", "url"}` |
+| `POST` | `/projects/{project}/services/{service}/deployments` | `{"image": "…"}` | `202` the rollout (below) |
 | `GET` | `/projects/{project}/services/{service}/deployments?limit=20` | | `200` list, newest first |
 | `GET` | `/deployments?limit=20` | | `200` recent deployments of every service, newest first; each item also has `"service": {"id", "project", "name"}` |
 | `GET` | `/deployments/{id}` | | `200` deployment |
 | `GET` | `/deployments/{id}/events` | | `200` progress events |
+| `GET` | `/rollouts/{id}` | | `200` rollout status and its deployments; `404` unknown |
 | `GET` | `/projects/{project}/services/{service}/releases` | | `200` rollback targets, newest (live) first |
-| `POST` | `/projects/{project}/services/{service}/rollback` | optional `{"release_id": "…"}` | `202`; default target: the previous release |
+| `POST` | `/projects/{project}/services/{service}/rollback` | optional `{"release_id": "…"}` | `202` the rollout; default target: the previous release |
 
 A deployment:
 
 ```json
 {
   "id": "…", "service_id": "…", "release_id": "…",
+  "node_id": "…", "rollout_id": "…",
   "status": "draining",
   "trigger": "webhook",
   "started_at": 1767225600123, "finished_at": null, "error": null,
@@ -320,14 +330,58 @@ A deployment:
 }
 ```
 
+`node_id` is `null` only for deployments recorded before the fleet existed and
+never adopted by a local node.
+
+A deploy, rollback or webhook is a **rollout**: one deployment per node the
+service is placed on, sharing one release and a `rollout_id`. The `202` answer
+keeps the shape of a single deployment (the one on the first node, by name) and
+adds the rollout:
+
+```json
+{
+  "deployment_id": "…", "status": "queued", "url": "/api/v1/deployments/…",
+  "rollout": {
+    "id": "…", "status": "running", "url": "/api/v1/rollouts/…",
+    "deployments": [
+      { "deployment_id": "…", "node": "edge-1", "status": "queued", "error": null, "url": "/api/v1/deployments/…" },
+      { "deployment_id": "…", "node": "edge-2", "status": "failed", "error": "node offline", "url": "/api/v1/deployments/…" }
+    ]
+  }
+}
+```
+
+`GET /rollouts/{id}`:
+
+```json
+{
+  "id": "…", "status": "partial",
+  "service": { "id": "…", "project": "shop", "name": "api" },
+  "release_id": "…", "image": "ghcr.io/acme/api@sha256:…", "trigger": "manual",
+  "started_at": 1767225600123, "finished_at": 1767225631456,
+  "deployments": [ { "…deployment…": "", "node": "edge-1" } ]
+}
+```
+
+A rollout's `status` is `running` while any deployment is active, then
+`succeeded` (all succeeded), `partial` (some succeeded, some failed) or `failed`
+(all failed); `finished_at` is the last deployment's, once every one finished.
+Deployments are listed by node name, each with its `node`.
+
 `status` is one of `queued`, `pulling`, `migrating`, `starting_candidate`,
 `probing`, `cutting_over`, `draining`, `succeeded`, `rolling_back`, `failed`
 ([state machine](deployments.md#the-state-machine)); `trigger` is `manual`,
 `webhook` or `rollback`. An event is `{"status", "message", "at"}`. A release is
 `{"id", "image", "digest", "created_at", "deployed_at"}`.
 
-Only one deployment per service runs at a time; a second request gets `409`.
-Deploying a stopped service starts it. Deploying a **shed** service gets `409`
+Only one deployment per service and node runs at a time: a rollout is refused
+with `409` (naming the node) while a deployment of the service is still active
+on one of its reachable nodes, and nothing of it is recorded. A node that is
+**offline** when the rollout is queued gets a deployment that fails at once
+with `"error": "node offline"` (it takes no lock); the other nodes proceed and
+the rollout ends `partial`.
+Deploying a stopped service starts it. Deploying a service **shed** on one of
+its nodes gets `409`
 (it would bring back a service stopped to protect the node): start it (it is then
 pinned) or `POST /shedding/release-all` first.
 

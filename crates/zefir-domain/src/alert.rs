@@ -323,8 +323,12 @@ impl Alert {
         }
     }
 
-    /// A deployment failed. `rolled_back` is `true` when a previous release kept
-    /// serving.
+    /// A deployment failed on `node` (`None` when unknown). `rolled_back` is
+    /// `true` when a previous release kept serving.
+    ///
+    /// The title names the node, and each node of a rollout has its own
+    /// fingerprint (`deploy:<node>:<service>`), so the failures of one rollout
+    /// on several nodes are each reported.
     #[must_use]
     pub fn deploy_failed(
         node: Option<&NodeName>,
@@ -334,20 +338,25 @@ impl Alert {
         rolled_back: bool,
         at: Timestamp,
     ) -> Self {
+        let on = node.map(|node| format!(" on {node}")).unwrap_or_default();
         let (kind, severity, title) = if rolled_back {
             (
                 AlertKind::DeployRolledBack,
                 Severity::Warning,
-                format!("Deployment of {service} rolled back"),
+                format!("Deployment of {service}{on} rolled back"),
             )
         } else {
             (
                 AlertKind::DeployFailed,
                 Severity::Critical,
-                format!("Deployment of {service} failed"),
+                format!("Deployment of {service}{on} failed"),
             )
         };
-        let mut alert = Self::new(kind, severity, format!("deploy:{}", service.id), at)
+        let fingerprint = match node {
+            Some(node) => format!("deploy:{node}:{}", service.id),
+            None => format!("deploy:{}", service.id),
+        };
+        let mut alert = Self::new(kind, severity, fingerprint, at)
             .text(title, format!("Deployment {deployment}: {error}"));
         alert.node = node.cloned();
         alert.service = Some(service.clone());
@@ -1115,5 +1124,27 @@ mod tests {
             assert_eq!(k.as_str().parse::<ChannelKind>().unwrap(), k);
         }
         assert!(Severity::Critical > Severity::Warning);
+    }
+
+    #[test]
+    fn deploy_alerts_name_their_node() {
+        let s = svc();
+        let n = node();
+        let other = NodeName::new("edge-2").unwrap();
+        let id = DeploymentId::generate();
+        let failed = Alert::deploy_failed(Some(&n), &s, id, "node offline", false, at(1));
+        assert_eq!(failed.kind, AlertKind::DeployFailed);
+        assert_eq!(failed.node.as_ref(), Some(&n));
+        assert_eq!(failed.title, format!("Deployment of {s} on {n} failed"));
+        let rolled = Alert::deploy_failed(Some(&other), &s, id, "probe failed", true, at(1));
+        assert_eq!(
+            rolled.title,
+            format!("Deployment of {s} on edge-2 rolled back")
+        );
+        // One fingerprint per node: a rollout failing on two nodes is two alerts.
+        assert_ne!(failed.fingerprint, rolled.fingerprint);
+        let unknown = Alert::deploy_failed(None, &s, id, "boom", false, at(1));
+        assert_eq!(unknown.title, format!("Deployment of {s} failed"));
+        assert_eq!(unknown.fingerprint, format!("deploy:{}", s.id));
     }
 }

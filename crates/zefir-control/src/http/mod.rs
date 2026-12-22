@@ -42,16 +42,19 @@ use self::monitoring as mon;
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zefir_domain::{Actor, ActorKind, DeployTrigger, DeploymentId, ReleaseId, Scope, SecretValue};
+use zefir_domain::{
+    Actor, ActorKind, DeployTrigger, DeploymentId, ReleaseId, RolloutId, Scope, SecretValue,
+};
 
 use self::auth::Client;
 use self::dto::{
-    DeploymentDto, EventDto, ProjectDto, ReleaseDto, SecretDto, ServiceDto, ServiceRefDto,
+    DeploymentDto, EventDto, ProjectDto, ReleaseDto, RolloutDto, SecretDto, ServiceDto,
+    ServiceRefDto,
 };
 pub use self::error::ApiError;
 use crate::app::{
-    AppError, AuditEvent, ControlPlane, Credentials, Principal, ProjectInput, SecretTarget,
-    ServiceInput,
+    AppError, AuditEvent, ControlPlane, Credentials, Principal, ProjectInput, Rollout,
+    SecretTarget, ServiceInput,
 };
 use crate::webhook::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
@@ -91,6 +94,7 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route("/deployments", get(list_recent_deployments))
         .route("/deployments/{id}", get(get_deployment))
         .route("/deployments/{id}/events", get(deployment_events))
+        .route("/rollouts/{id}", get(get_rollout))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/session", get(auth::session))
         .route("/auth/sessions", get(auth::sessions))
@@ -236,7 +240,7 @@ async fn webhook_deploy(
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<impl IntoResponse> {
-    let deployment = app
+    let rollout = app
         .webhook_deploy(
             &project,
             &service,
@@ -245,6 +249,8 @@ async fn webhook_deploy(
             &body,
         )
         .await?;
+    let response = accepted(&rollout)?;
+    let deployment = first(&rollout)?;
     // Rejected webhooks are only logged: recording them would let anyone fill
     // the audit log.
     app.record(AuditEvent {
@@ -257,21 +263,54 @@ async fn webhook_deploy(
         target: uri.path().to_owned(),
         ip: client.ip,
         status: Some(StatusCode::ACCEPTED.as_u16()),
-        details: json!({ "deployment_id": deployment.id.to_string() }),
+        details: json!({
+            "deployment_id": deployment.id.to_string(),
+            "rollout_id": rollout.id.to_string(),
+        }),
     })
     .await;
-    Ok(accepted(&deployment))
+    Ok(response)
 }
 
-fn accepted(deployment: &zefir_domain::Deployment) -> (StatusCode, Json<Value>) {
-    (
+/// The deployment on the first node of a queued rollout (it has at least one).
+fn first(rollout: &Rollout) -> Result<&zefir_domain::Deployment, ApiError> {
+    rollout.first().ok_or_else(|| {
+        AppError::Internal(format!("rollout {} has no deployment", rollout.id)).into()
+    })
+}
+
+/// The `202` answer to a deploy, rollback or webhook: the deployment on the
+/// first node (by name) at the top level, as before rollouts existed, plus the
+/// whole rollout.
+fn accepted(rollout: &Rollout) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let deployment = first(rollout)?;
+    let deployments: Vec<Value> = rollout
+        .deployments
+        .iter()
+        .map(|d| {
+            json!({
+                "deployment_id": d.deployment.id.to_string(),
+                "node": d.node.as_ref().map(ToString::to_string),
+                "status": d.deployment.status.as_str(),
+                "error": d.deployment.error,
+                "url": format!("/api/v1/deployments/{}", d.deployment.id),
+            })
+        })
+        .collect();
+    Ok((
         StatusCode::ACCEPTED,
         Json(json!({
             "deployment_id": deployment.id.to_string(),
             "status": deployment.status.as_str(),
             "url": format!("/api/v1/deployments/{}", deployment.id),
+            "rollout": {
+                "id": rollout.id.to_string(),
+                "status": rollout.status().as_str(),
+                "url": format!("/api/v1/rollouts/{}", rollout.id),
+                "deployments": deployments,
+            },
         })),
-    )
+    ))
 }
 
 // --- Projects ------------------------------------------------------------------
@@ -492,10 +531,10 @@ async fn trigger_deploy(
     Path((project, service)): Path<(String, String)>,
     Json(body): Json<DeployBody>,
 ) -> ApiResult<impl IntoResponse> {
-    let deployment = app
+    let rollout = app
         .deploy(&project, &service, &body.image, DeployTrigger::Manual)
         .await?;
-    Ok(accepted(&deployment))
+    accepted(&rollout)
 }
 
 async fn rollback(
@@ -508,8 +547,8 @@ async fn rollback(
         .map(|id| id.parse::<ReleaseId>())
         .transpose()
         .map_err(AppError::from)?;
-    let deployment = app.rollback(&project, &service, release).await?;
-    Ok(accepted(&deployment))
+    let rollout = app.rollback(&project, &service, release).await?;
+    accepted(&rollout)
 }
 
 async fn list_deployments(
@@ -561,6 +600,17 @@ async fn get_deployment(
     let mut dto = DeploymentDto::from(&deployment);
     dto.image = Some(release.pinned_image().to_string());
     Ok(Json(dto))
+}
+
+async fn get_rollout(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<RolloutDto>> {
+    let id: RolloutId = id
+        .parse()
+        .map_err(|e: zefir_domain::ValidationError| ApiError(e.into()))?;
+    let (rollout, release, service) = app.rollout(id).await?;
+    Ok(Json(RolloutDto::new(&rollout, &release, &service)))
 }
 
 async fn deployment_events(

@@ -70,7 +70,7 @@ impl ControlPlane {
     ///
     /// `Unavailable` if this process does not reach it (a remote node while no
     /// `[grpc]` listener serves remote agents).
-    fn entry(&self, id: NodeId, views: &[NodeView]) -> Result<DirectoryEntry, AppError> {
+    pub(super) fn entry(&self, id: NodeId, views: &[NodeView]) -> Result<DirectoryEntry, AppError> {
         self.fleet.get(id).ok_or_else(|| {
             let name = views
                 .iter()

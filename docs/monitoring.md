@@ -174,6 +174,14 @@ condition (for example `service-down:<node>:<service id>`).
 | `shedding` | warning | Priority Shedding stops services (the message lists every shed service; escalating to tier 2 while firing is deduplicated) | the controller is back to normal or an operator released everything (lists restored services) |
 | `test` | info | `POST /alert-channels/{id}/test` | — |
 
+Deploy alerts name the node the deployment ran on, local or remote
+(`Deployment of shop/api on edge-1 rolled back`), and have one fingerprint per
+node and service (`deploy:<node>:<service id>`): a rollout that fails on two
+nodes raises two alerts. A deployment that fails at once because its node is
+offline (`node offline`) is alerted the same way. A remote node's failure is
+raised when its outbox reports it, so a failure that happened while the Control
+Plane was down is alerted when the node reconnects.
+
 **Noise control** (`[alerts]`):
 
 - **dedupe**: a condition already firing is not raised twice;

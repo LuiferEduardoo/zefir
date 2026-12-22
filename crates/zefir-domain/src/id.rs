@@ -86,6 +86,13 @@ define_id!(
     "deployment id"
 );
 define_id!(
+    /// Identifies a rollout: one deploy (or rollback) of a release to every
+    /// node a service is placed on, one [`crate::Deployment`] per node
+    /// ([`crate::Deployment::rollout_id`]).
+    RolloutId,
+    "rollout id"
+);
+define_id!(
     /// Identifies a [`crate::Secret`].
     SecretId,
     "secret id"

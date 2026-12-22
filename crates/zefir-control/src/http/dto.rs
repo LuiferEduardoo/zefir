@@ -6,8 +6,10 @@ use serde::Serialize;
 use zefir_domain::monitor::ServiceRef;
 use zefir_domain::{
     ApiToken, AuditEntry, Deployment, DeploymentEvent, EnrollToken, Exposure, NodeRecord, NodeTag,
-    ProbeKind, Project, Release, Secret, SecretScope, Service, ServiceDomain, User,
+    ProbeKind, Project, Release, Secret, SecretScope, Service, ServiceDomain, Timestamp, User,
 };
+
+use crate::app::Rollout;
 
 /// The placeholder shown instead of a secret value.
 pub const MASK: &str = "********";
@@ -146,11 +148,18 @@ pub struct DeploymentDto {
     pub id: String,
     pub service_id: String,
     pub release_id: String,
+    /// The node it runs on (`null` for deployments recorded before the fleet).
+    pub node_id: Option<String>,
+    /// The rollout it belongs to (`null` on agents' own copies only).
+    pub rollout_id: Option<String>,
     pub status: &'static str,
     pub trigger: &'static str,
     pub started_at: i64,
     pub finished_at: Option<i64>,
     pub error: Option<String>,
+    /// The name of its node, in rollouts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
     /// The image being deployed, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
@@ -183,13 +192,67 @@ impl From<&Deployment> for DeploymentDto {
             id: d.id.to_string(),
             service_id: d.service_id.to_string(),
             release_id: d.release_id.to_string(),
+            node_id: d.node_id.map(|id| id.to_string()),
+            rollout_id: d.rollout_id.map(|id| id.to_string()),
             status: d.status.as_str(),
             trigger: d.trigger.as_str(),
             started_at: d.started_at.as_millis(),
-            finished_at: d.finished_at.map(zefir_domain::Timestamp::as_millis),
+            finished_at: d.finished_at.map(Timestamp::as_millis),
             error: d.error.clone(),
+            node: None,
             image: None,
             service: None,
+        }
+    }
+}
+
+/// A rollout: one deploy or rollback of a release to the nodes of a service.
+#[derive(Debug, Serialize)]
+pub struct RolloutDto {
+    pub id: String,
+    /// `running`, `succeeded`, `partial` or `failed`.
+    pub status: &'static str,
+    pub service: ServiceRefDto,
+    pub release_id: String,
+    /// The image deployed (pinned to its digest when known).
+    pub image: String,
+    pub trigger: &'static str,
+    /// When the first deployment was queued.
+    pub started_at: i64,
+    /// When the last deployment finished, once every one has.
+    pub finished_at: Option<i64>,
+    /// One deployment per node, by node name.
+    pub deployments: Vec<DeploymentDto>,
+}
+
+impl RolloutDto {
+    #[must_use]
+    pub fn new(rollout: &Rollout, release: &Release, service: &ServiceRef) -> Self {
+        let status = rollout.status();
+        let all = || rollout.deployments.iter().map(|d| &d.deployment);
+        Self {
+            id: rollout.id.to_string(),
+            status: status.as_str(),
+            service: service.into(),
+            release_id: release.id.to_string(),
+            image: release.pinned_image().to_string(),
+            trigger: rollout.first().map_or("manual", |d| d.trigger.as_str()),
+            started_at: all().map(|d| d.started_at.as_millis()).min().unwrap_or(0),
+            finished_at: if status.is_finished() {
+                all()
+                    .filter_map(|d| d.finished_at.map(Timestamp::as_millis))
+                    .max()
+            } else {
+                None
+            },
+            deployments: rollout
+                .deployments
+                .iter()
+                .map(|d| DeploymentDto {
+                    node: d.node.as_ref().map(ToString::to_string),
+                    ..DeploymentDto::from(&d.deployment)
+                })
+                .collect(),
         }
     }
 }

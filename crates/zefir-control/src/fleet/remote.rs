@@ -248,6 +248,10 @@ fn unexpected(result: ReplyResult) -> AgentError {
 
 #[async_trait]
 impl NodeAgent for RemoteAgent {
+    fn is_connected(&self) -> bool {
+        Self::is_connected(self)
+    }
+
     async fn deploy(&self, request: DeployRequest) -> Result<Deployment, AgentError> {
         let kind = CommandKind::Deploy {
             deployment: request.deployment,

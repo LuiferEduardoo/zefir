@@ -755,6 +755,23 @@ async fn deploys_are_queued_locked_and_reported() {
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(body["status"], "queued");
     let id = body["deployment_id"].as_str().unwrap().to_owned();
+    // The rollout: one deployment per node, the first one at the top level.
+    let rollout = body["rollout"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(body["rollout"]["status"], "running");
+    assert_eq!(
+        body["rollout"]["url"],
+        format!("/api/v1/rollouts/{rollout}")
+    );
+    assert_eq!(
+        body["rollout"]["deployments"],
+        json!([{
+            "deployment_id": id,
+            "node": "local",
+            "status": "queued",
+            "error": null,
+            "url": format!("/api/v1/deployments/{id}"),
+        }])
+    );
 
     let (status, body) = h
         .api(
@@ -794,6 +811,35 @@ async fn deploys_are_queued_locked_and_reported() {
     );
 
     let (status, _) = h.api("GET", "/deployments/not-an-id", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = h.api("GET", &format!("/rollouts/{rollout}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["id"], rollout);
+    assert_eq!(body["status"], "succeeded");
+    assert_eq!(body["service"]["name"], "api");
+    assert_eq!(body["image"], "ghcr.io/acme/api:2");
+    assert_eq!(body["trigger"], "manual");
+    assert!(body["finished_at"].is_i64(), "{body}");
+    let deployments = body["deployments"].as_array().unwrap();
+    assert_eq!(deployments.len(), 1);
+    assert_eq!(deployments[0]["id"], id);
+    assert_eq!(deployments[0]["node"], "local");
+    assert_eq!(deployments[0]["rollout_id"], rollout);
+    assert_eq!(deployments[0]["status"], "succeeded");
+    let (_, body) = h.api("GET", &format!("/deployments/{id}"), None).await;
+    assert_eq!(body["rollout_id"], rollout);
+    assert!(body["node_id"].is_string(), "{body}");
+
+    let (status, _) = h
+        .api(
+            "GET",
+            &format!("/rollouts/{}", zefir_domain::RolloutId::generate()),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = h.api("GET", "/rollouts/not-an-id", None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
@@ -1509,4 +1555,43 @@ async fn rotating_the_webhook_secret_invalidates_the_old_one() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn webhook_targets_are_signed_and_only_narrow() {
+    let h = harness().await;
+    h.shop().await;
+    let secret = h.webhook_secret().await;
+    let hook = |body: &'static str| {
+        let signature = sign(secret.as_bytes(), NOW, body.as_bytes());
+        h.hook("shop/api", body, Some(NOW.to_string()), Some(signature))
+    };
+
+    // A node the service is not placed on selects nothing.
+    let (status, body) =
+        hook(r#"{"image":"ghcr.io/acme/api:2","targets":{"nodes":["edge-9"]}}"#).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) =
+        hook(r#"{"image":"ghcr.io/acme/api:2","targets":{"tags":["Not A Tag"]}}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = hook(r#"{"image":"ghcr.io/acme/api:2","targets":{"zones":["eu"]}}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, body) =
+        hook(r#"{"image":"ghcr.io/acme/api:2","targets":{"nodes":["local"]}}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["rollout"]["deployments"][0]["node"], "local");
+
+    // The targets are part of the signed body.
+    let signature = sign(secret.as_bytes(), NOW + 1, PAYLOAD.as_bytes());
+    let (status, _) = h
+        .hook(
+            "shop/api",
+            r#"{"image":"ghcr.io/acme/api:sha-abc123","targets":{"nodes":["local"]}}"#,
+            Some((NOW + 1).to_string()),
+            Some(signature),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    h.app.shutdown().await;
 }

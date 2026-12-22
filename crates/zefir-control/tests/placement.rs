@@ -22,14 +22,16 @@ use zefir_adapters::sqlite::{
 use zefir_agent::monitor::WorkloadSource as _;
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
 use zefir_control::agent::NodeAgent;
+use zefir_control::app::Rollout;
 use zefir_control::app::{
-    AppError, ControlOptions, ControlPlane, LocalAgent, ProjectInput, Repositories,
+    AppError, ControlOptions, ControlPlane, LocalAgent, NODE_OFFLINE, ProjectInput, Repositories,
     RepositoryWorkloads, SecretTarget,
 };
+use zefir_control::webhook::sign;
 use zefir_domain::ports::{DesiredStateRepository as _, ManualClock, NodeRepository as _};
 use zefir_domain::{
-    DeployTrigger, Deployment, DeploymentStatus, Node, NodeId, NodeName, NodeTag, SecretValue,
-    ServiceId, Timestamp,
+    DeployTrigger, Deployment, DeploymentStatus, Node, NodeId, NodeName, NodeTag, RolloutStatus,
+    SecretValue, ServiceId, Timestamp,
 };
 
 use support::{Cp, CpDb, Network, RemoteNode, eventually, fleet_config};
@@ -326,6 +328,9 @@ async fn intent_changes_push_the_desired_state_to_the_affected_nodes() {
         .app
         .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
         .await
+        .unwrap()
+        .first()
+        .cloned()
         .unwrap();
     assert_eq!(deployment.node_id, Some(h.edge2.id));
     h.db.wait_status(deployment.id, DeploymentStatus::Succeeded)
@@ -456,25 +461,252 @@ async fn the_embedded_agent_only_runs_services_placed_on_the_local_node() {
         .app
         .deploy("shop", "default", "acme/api:2", DeployTrigger::Manual)
         .await
+        .unwrap()
+        .first()
+        .cloned()
         .unwrap();
     let local = h.app.fleet().local().unwrap().id;
     assert_eq!(deployment.node_id, Some(local));
-    let err = h
+    // The arm64 service runs on the local node and on edge-2, which has no
+    // session: its deployment fails at once, the local one proceeds.
+    let rollout = h
         .app
         .deploy("shop", "arm", "acme/api:2", DeployTrigger::Manual)
         .await
-        .unwrap_err();
-    assert!(
-        matches!(&err, AppError::Conflict(message) if message.contains("several nodes")),
-        "{err}"
+        .unwrap();
+    let nodes: Vec<_> = rollout
+        .deployments
+        .iter()
+        .map(|d| (d.node.as_ref().unwrap().to_string(), d.deployment.status))
+        .collect();
+    assert_eq!(
+        nodes,
+        [
+            ("edge-2".to_owned(), DeploymentStatus::Failed),
+            ("main".to_owned(), DeploymentStatus::Queued),
+        ]
     );
     // edge-1 is attached but has no session: the deployment is recorded on
-    // it and cannot run (it fails at once with fan-out, decision 3).
+    // it and fails at once (decision 3).
     let queued = h
         .app
         .deploy("shop", "edge", "acme/api:2", DeployTrigger::Manual)
         .await
+        .unwrap()
+        .first()
+        .cloned()
         .unwrap();
+    assert_eq!(queued.status, DeploymentStatus::Failed);
+    assert_eq!(queued.error.as_deref(), Some(NODE_OFFLINE));
     assert_eq!(queued.node_id, Some(h.edge1.id));
+    h.app.shutdown().await;
+}
+
+/// The nodes and statuses of a rollout's deployments, by node name.
+fn nodes_of(rollout: &Rollout) -> Vec<(String, DeploymentStatus)> {
+    rollout
+        .deployments
+        .iter()
+        .map(|d| (d.node.as_ref().unwrap().to_string(), d.deployment.status))
+        .collect()
+}
+
+/// Waits until every deployment of `rollout` is finished in `cp.db` and
+/// returns the rollout as recorded.
+async fn finished(h: &Harness, rollout: &Rollout) -> Rollout {
+    eventually("the rollout to finish", || async {
+        h.app
+            .rollout(rollout.id)
+            .await
+            .unwrap()
+            .0
+            .status()
+            .is_finished()
+    })
+    .await;
+    h.app.rollout(rollout.id).await.unwrap().0
+}
+
+#[tokio::test]
+async fn deploys_and_rollbacks_fan_out_to_every_placed_node() {
+    let h = harness(false).await;
+    let edge1 = h.connect(&h.edge1).await;
+    let edge2 = h.connect(&h.edge2).await;
+    h.service("api", json!("tags:prod")).await;
+
+    let first = h
+        .app
+        .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap();
+    assert_eq!(
+        nodes_of(&first),
+        [
+            ("edge-1".to_owned(), DeploymentStatus::Queued),
+            ("edge-2".to_owned(), DeploymentStatus::Queued),
+        ]
+    );
+    let deployments: Vec<_> = first.deployments.iter().map(|d| &d.deployment).collect();
+    assert!(
+        deployments
+            .iter()
+            .all(|d| d.rollout_id == Some(first.id) && d.release_id == deployments[0].release_id),
+        "one rollout, one release"
+    );
+    assert_eq!(deployments[0].node_id, Some(h.edge1.id));
+    assert_eq!(deployments[1].node_id, Some(h.edge2.id));
+    let done = finished(&h, &first).await;
+    assert_eq!(done.status(), RolloutStatus::Succeeded);
+    let (_, release, service) = h.app.rollout(first.id).await.unwrap();
+    assert_eq!(release.image.as_str(), "acme/api:2");
+    assert_eq!(service.name.as_str(), "api");
+    assert_eq!(edge1.fakes.running().len(), 1);
+    assert_eq!(edge2.fakes.running().len(), 1);
+
+    // The deploy lock is per (service, node): edge-2 holds its deployment
+    // at the probe, so the next rollout is refused, naming the node.
+    edge2.fakes.probe_gate.close();
+    let second = h
+        .app
+        .deploy("shop", "api", "acme/api:3", DeployTrigger::Manual)
+        .await
+        .unwrap();
+    edge2.fakes.probe_gate.held().await;
+    h.db.wait_status(
+        second.deployments[0].deployment.id,
+        DeploymentStatus::Succeeded,
+    )
+    .await;
+    let err = h
+        .app
+        .deploy("shop", "api", "acme/api:4", DeployTrigger::Manual)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AppError::Conflict(message) if message.contains("edge-2")),
+        "{err}"
+    );
+    edge2.fakes.probe_gate.open();
+    assert_eq!(
+        finished(&h, &second).await.status(),
+        RolloutStatus::Succeeded
+    );
+
+    // A rollback redeploys the previous release on every node.
+    let rollback = h.app.rollback("shop", "api", None).await.unwrap();
+    assert_eq!(rollback.deployments.len(), 2);
+    let done = finished(&h, &rollback).await;
+    assert_eq!(done.status(), RolloutStatus::Succeeded);
+    for d in &done.deployments {
+        assert_eq!(d.deployment.trigger, DeployTrigger::Rollback);
+        assert_eq!(d.deployment.release_id, deployments[0].release_id);
+    }
+    h.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_offline_node_fails_at_once_and_the_rollout_is_partial() {
+    let h = harness(false).await;
+    let _edge1 = h.connect(&h.edge1).await;
+    h.service("api", json!("tags:prod")).await;
+
+    let rollout = h
+        .app
+        .deploy("shop", "api", "acme/api:2", DeployTrigger::Manual)
+        .await
+        .unwrap();
+    assert_eq!(
+        nodes_of(&rollout),
+        [
+            ("edge-1".to_owned(), DeploymentStatus::Queued),
+            ("edge-2".to_owned(), DeploymentStatus::Failed),
+        ]
+    );
+    let offline = &rollout.deployments[1].deployment;
+    assert_eq!(offline.error.as_deref(), Some(NODE_OFFLINE));
+    assert!(offline.finished_at.is_some());
+    let events = h.app.deployment_events(offline.id).await.unwrap();
+    assert_eq!(
+        events.iter().map(|e| e.status).collect::<Vec<_>>(),
+        [DeploymentStatus::Queued, DeploymentStatus::Failed]
+    );
+
+    let done = finished(&h, &rollout).await;
+    assert_eq!(
+        nodes_of(&done),
+        [
+            ("edge-1".to_owned(), DeploymentStatus::Succeeded),
+            ("edge-2".to_owned(), DeploymentStatus::Failed),
+        ]
+    );
+    assert_eq!(done.status(), RolloutStatus::Partial);
+    // The failed node takes no lock: the next rollout is accepted.
+    let next = h
+        .app
+        .deploy("shop", "api", "acme/api:3", DeployTrigger::Manual)
+        .await
+        .unwrap();
+    finished(&h, &next).await;
+    h.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn webhook_targets_narrow_the_placement_and_never_widen_it() {
+    let h = harness(false).await;
+    let _edge1 = h.connect(&h.edge1).await;
+    let _edge2 = h.connect(&h.edge2).await;
+    h.service("api", json!("tags:prod")).await;
+    let secret = h.app.rotate_webhook_secret("shop", "api").await.unwrap();
+    // The Control Plane's clock is at 1 000 s.
+    let hook = |body: Value| {
+        let body = body.to_string();
+        let signature = sign(secret.as_bytes(), 1_000, body.as_bytes());
+        let app = h.app.clone();
+        async move {
+            app.webhook_deploy(
+                "shop",
+                "api",
+                Some("1000"),
+                Some(&signature),
+                body.as_bytes(),
+            )
+            .await
+        }
+    };
+
+    let rollout = hook(json!({ "image": "acme/api:2", "targets": { "nodes": ["edge-2"] } }))
+        .await
+        .unwrap();
+    assert_eq!(
+        nodes_of(&rollout),
+        [("edge-2".to_owned(), DeploymentStatus::Queued)]
+    );
+    finished(&h, &rollout).await;
+    let rollout = hook(json!({ "image": "acme/api:3", "targets": { "tags": ["arm64"] } }))
+        .await
+        .unwrap();
+    assert_eq!(
+        nodes_of(&rollout),
+        [("edge-2".to_owned(), DeploymentStatus::Queued)]
+    );
+    finished(&h, &rollout).await;
+
+    // Targets outside the placement select nothing.
+    h.place("api", json!("node:edge-1")).await;
+    let err = hook(json!({ "image": "acme/api:4", "targets": { "nodes": ["edge-2"] } }))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Conflict(_)), "{err}");
+    let err = hook(json!({ "image": "acme/api:4", "targets": { "tags": ["Bad"] } }))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "{err}");
+    // No targets: every placed node.
+    let rollout = hook(json!({ "image": "acme/api:4" })).await.unwrap();
+    assert_eq!(
+        nodes_of(&rollout),
+        [("edge-1".to_owned(), DeploymentStatus::Queued)]
+    );
+    finished(&h, &rollout).await;
     h.app.shutdown().await;
 }

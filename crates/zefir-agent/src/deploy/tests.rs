@@ -175,6 +175,7 @@ impl Harness {
             service_id: self.def.service.id,
             release_id: release.id,
             node_id: None,
+            rollout_id: None,
             status: DeploymentStatus::Queued,
             trigger,
             started_at: Timestamp::from_millis(1_000),

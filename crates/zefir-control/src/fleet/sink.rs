@@ -11,6 +11,7 @@ use zefir_domain::ports::{
 };
 use zefir_domain::{
     Deployment, DeploymentEvent, DeploymentSnapshot, DeploymentStatus, NodeId, NodeName, Release,
+    RolloutId,
 };
 
 use crate::monitoring::MonitoringHub;
@@ -53,6 +54,9 @@ pub enum SnapshotOutcome {
 /// - every deployment is recorded on the node that sent it (the wire does not
 ///   carry a node, [`Deployment::node_id`]); a snapshot of a deployment that
 ///   `cp.db` records on another node is rejected;
+/// - a deployment keeps the rollout the Control Plane queued it in (the wire
+///   does not carry it either, [`Deployment::rollout_id`]); one `cp.db` does
+///   not know forms a rollout of its own;
 /// - an unknown release or deployment is inserted (the node's copy wins);
 /// - a known deployment takes the snapshot's status, finish time and error,
 ///   unless it already finished (a finished deployment never changes);
@@ -129,6 +133,13 @@ impl ProgressSink {
                 deployment.id
             )));
         }
+        // The wire carries no rollout either: a known deployment keeps its
+        // own, an unknown one forms a rollout of its own (like the
+        // deployments migration 0010 found).
+        deployment.rollout_id = match &stored {
+            Some(stored) => stored.rollout_id,
+            None => Some(RolloutId::from_uuid(deployment.id.as_uuid())),
+        };
         let mut changed = self.upsert_release(&release).await?;
 
         let was_active = match &stored {

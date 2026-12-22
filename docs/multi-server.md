@@ -216,8 +216,32 @@ changed) gets a `Remove` for the service: its containers and route go away.
 This is best effort: a node that is offline at that moment keeps the
 containers until it is told again (the service still leaves its cached desired
 state on its next session). A node that starts matching runs the service after
-its next deploy. Deploying to several nodes at once (fan-out) is not available
-yet: a deploy or rollback of a service placed on several nodes answers `409`.
+its next deploy.
+
+### Rollouts
+
+A deploy, rollback or deploy webhook is a **rollout**: one deployment on every
+node the placement selects, all of the same release, running in parallel.
+
+- The deploy lock is per service **and node**: a rollout is refused (`409`,
+  naming the node) while a deployment of the service still runs on one of its
+  reachable nodes, and its deployments are recorded together or not at all.
+- A node without a session when the rollout is queued gets a deployment that
+  fails at once with `node offline` (it takes no lock); the other nodes
+  proceed. The rollout's status (`GET /api/v1/rollouts/{id}`) is `running`
+  until every deployment finished, then `succeeded`, `partial` (some nodes
+  failed) or `failed`.
+- A remote node reports each deployment's progress through its outbox, so a
+  deployment that finishes while the Control Plane is down is recorded when the
+  node reconnects.
+- A webhook's `targets` (`{"nodes": [...], "tags": [...]}`) narrows a rollout
+  to some of the placed nodes; it never widens it, so a leaked webhook secret
+  cannot place the service elsewhere.
+- Each failed deployment raises its own deploy alert, naming its node
+  ([monitoring](monitoring.md#alerts)).
+
+A service published on several nodes needs DNS round-robin or a load balancer
+in front of them; ACME HTTP-01 only succeeds on the node its domain points to.
 
 ## Manual PKI
 

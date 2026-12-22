@@ -7,12 +7,12 @@ use std::time::Duration;
 use serde::Deserialize;
 use tracing::{info, warn};
 use zefir_domain::{
-    ApiToken, ApiTokenId, DeployTrigger, Deployment, ImageRef, Scope, SecretValue, ServiceId,
-    Session, User, UserId,
+    ApiToken, ApiTokenId, DeployTrigger, ImageRef, NodeName, NodeTag, PlacementTargets, Scope,
+    SecretValue, ServiceId, Session, User, UserId, ValidationError,
 };
 use zeroize::Zeroizing;
 
-use super::{AppError, ControlPlane};
+use super::{AppError, ControlPlane, Rollout};
 use crate::tokens::{generate_token, generate_webhook_secret, hash_token};
 use crate::webhook::{self, MAX_SKEW, WebhookError};
 
@@ -21,6 +21,46 @@ use crate::webhook::{self, MAX_SKEW, WebhookError};
 pub struct WebhookPayload {
     /// The image to deploy (`registry/repo:tag` or `registry/repo@sha256:…`).
     pub image: String,
+    /// Narrows the nodes the service's placement selects (absent: all of
+    /// them).
+    #[serde(default)]
+    pub targets: Option<WebhookTargets>,
+}
+
+/// The `targets` of a deploy webhook: they keep only some of the nodes the
+/// service is placed on and never add one, so a leaked webhook secret cannot
+/// push the workload onto other nodes.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebhookTargets {
+    /// When not empty, only the nodes with one of these names.
+    #[serde(default)]
+    pub nodes: Vec<String>,
+    /// When not empty, only the nodes that carry all of these tags.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl WebhookTargets {
+    /// The validated [`PlacementTargets`].
+    ///
+    /// # Errors
+    ///
+    /// An invalid node name or tag.
+    pub fn parse(&self) -> Result<PlacementTargets, ValidationError> {
+        Ok(PlacementTargets {
+            nodes: self
+                .nodes
+                .iter()
+                .map(|name| NodeName::new(name.as_str()))
+                .collect::<Result<_, _>>()?,
+            tags: self
+                .tags
+                .iter()
+                .map(|tag| NodeTag::new(tag.as_str()))
+                .collect::<Result<_, _>>()?,
+        })
+    }
 }
 
 /// What a new API token is created with.
@@ -277,7 +317,9 @@ impl ControlPlane {
         Ok(secret)
     }
 
-    /// Verifies a signed deploy webhook and queues the deployment.
+    /// Verifies a signed deploy webhook and queues the rollout, on the nodes
+    /// the service is placed on narrowed by the payload's `targets` (signed
+    /// like the rest of the body).
     ///
     /// Unknown services, services without a webhook secret, bad or expired
     /// signatures and replays are all `Unauthorized`, so the endpoint reveals
@@ -285,8 +327,9 @@ impl ControlPlane {
     ///
     /// # Errors
     ///
-    /// `Unauthorized` as above, `Invalid` payload, `Conflict` if a deployment is
-    /// already running, `Unavailable` without an agent.
+    /// `Unauthorized` as above, `Invalid` payload, `Conflict` when the targets
+    /// select none of the placed nodes, and the errors of
+    /// [`Self::deploy`](ControlPlane::deploy).
     pub async fn webhook_deploy(
         &self,
         project: &str,
@@ -294,7 +337,7 @@ impl ControlPlane {
         timestamp: Option<&str>,
         signature: Option<&str>,
         body: &[u8],
-    ) -> Result<Deployment, AppError> {
+    ) -> Result<Rollout, AppError> {
         let result = self
             .verify_webhook(project, service, timestamp, signature, body)
             .await;
@@ -309,8 +352,14 @@ impl ControlPlane {
             zefir_domain::ValidationError::new("webhook payload", "", e.to_string())
         })?;
         let image = ImageRef::new(payload.image)?;
+        let targets = payload
+            .targets
+            .as_ref()
+            .map(WebhookTargets::parse)
+            .transpose()?
+            .unwrap_or_default();
         info!(project = %project.name, service = %service.name, image = %image, "deploy webhook accepted");
-        self.queue_image(project, service, image, DeployTrigger::Webhook)
+        self.queue_image(project, service, image, DeployTrigger::Webhook, &targets)
             .await
     }
 
