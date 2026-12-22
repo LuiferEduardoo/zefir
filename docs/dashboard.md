@@ -78,6 +78,10 @@ cargo build -p zefir-control --release   # embeds web/build into the binary
 Rebuild `zefir-control` after rebuilding the dashboard: the files are embedded at
 compile time (with `rust-embed`, in debug builds too).
 
+Release builds set `ZEFIR_REQUIRE_DASHBOARD=1`, which makes the build fail instead
+of falling back to the placeholder when `web/build/index.html` is missing (see
+[development](development.md#release-builds)).
+
 ## Development
 
 ```bash

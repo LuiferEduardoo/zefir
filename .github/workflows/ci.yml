@@ -100,3 +100,13 @@ jobs:
       - run: npm run check
       - run: npm run test
       - run: npm run build
+      # The release guard: zefir-control's build script accepts this build.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: workspace
+      - name: Check zefir-control with ZEFIR_REQUIRE_DASHBOARD=1
+        working-directory: .
+        env:
+          ZEFIR_REQUIRE_DASHBOARD: "1"
+        run: cargo check -p zefir-control --locked

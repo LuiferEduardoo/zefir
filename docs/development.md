@@ -95,6 +95,20 @@ docker network ls -q --filter label=dev.zefir.test=true | xargs -r docker networ
 docker image prune -af --filter label=dev.zefir.test=true
 ```
 
+## Release builds
+
+A release binary of `zefir-control` must embed the dashboard. Its build script
+(`crates/zefir-control/build.rs`) fails the build when
+`ZEFIR_REQUIRE_DASHBOARD=1` and `web/build/index.html` is missing; with the
+variable unset (every local and CI build) the dashboard stays optional.
+
+```bash
+(cd web && npm ci && npm run build)
+ZEFIR_REQUIRE_DASHBOARD=1 cargo build --release --locked -p zefir-control
+```
+
+The `web` CI job checks the same guard after `npm run build`.
+
 ## Commits
 
 Conventional, atomic commits (see [`CLAUDE.md`](../CLAUDE.md)): one logical change
