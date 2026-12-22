@@ -1,4 +1,5 @@
-//! SQLite implementations of the release and deployment repositories (`cp.db`).
+//! SQLite implementations of the release and deployment repositories (`cp.db`, and
+//! the mirrored tables of `agent.db` on a remote node).
 
 use async_trait::async_trait;
 use sqlx::sqlite::{SqlitePool, SqliteRow};
@@ -24,14 +25,15 @@ fn optional_image(row: &SqliteRow, column: &str) -> Result<Option<ImageRef>, Rep
 // Releases
 // ---------------------------------------------------------------------------
 
-/// [`ReleaseRepository`] backed by the Control Plane database.
+/// [`ReleaseRepository`] backed by the Control Plane or agent database.
 #[derive(Debug, Clone)]
 pub struct SqliteReleaseRepository {
     pool: SqlitePool,
 }
 
 impl SqliteReleaseRepository {
-    /// Wraps a pool opened with [`super::Schema::Control`].
+    /// Wraps a pool opened with [`super::Schema::Control`] or, on a remote node,
+    /// [`super::Schema::Agent`].
     #[must_use]
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
@@ -169,7 +171,7 @@ impl ReleaseRepository for SqliteReleaseRepository {
 // Deployments
 // ---------------------------------------------------------------------------
 
-/// [`DeploymentRepository`] backed by the Control Plane database.
+/// [`DeploymentRepository`] backed by the Control Plane or agent database.
 ///
 /// The deploy lock is the partial unique index `deployments_one_active_per_service`.
 #[derive(Debug, Clone)]
@@ -178,7 +180,8 @@ pub struct SqliteDeploymentRepository {
 }
 
 impl SqliteDeploymentRepository {
-    /// Wraps a pool opened with [`super::Schema::Control`].
+    /// Wraps a pool opened with [`super::Schema::Control`] or, on a remote node,
+    /// [`super::Schema::Agent`].
     #[must_use]
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }

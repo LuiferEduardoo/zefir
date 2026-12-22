@@ -26,7 +26,7 @@ notify = ["dep:reqwest", "dep:serde_json", "reqwest/rustls"]
 ## TCP and HTTP readiness prober (reqwest, tokio).
 probe = ["dep:reqwest", "dep:tokio"]
 ## SQLite repositories and migrations (sqlx).
-sqlite = ["dep:sqlx", "dep:serde_json"]
+sqlite = ["dep:sqlx", "dep:serde", "dep:serde_json"]
 ## Helpers for Docker-backed integration tests (test scopes, a Caddy harness and an
 ## HTTPS client). Never enable this in production builds.
 test-support = ["caddy", "docker", "probe", "reqwest/rustls", "reqwest/http2", "dep:tokio"]
@@ -47,6 +47,7 @@ futures-util = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 rustix = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["net"] }
 

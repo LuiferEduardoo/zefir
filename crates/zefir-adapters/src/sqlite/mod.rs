@@ -3,9 +3,13 @@
 //! Two independent schemas exist, one per role:
 //!
 //! - [`Schema::Control`] (`cp.db`): the Control Plane's intent and history.
-//! - [`Schema::Agent`] (`agent.db`): a node's local copy of desired state, outbox,
-//!   rollups and Priority Shedding state, so the agent keeps working without the
-//!   Control Plane.
+//! - [`Schema::Agent`] (`agent.db`): a node's local copy of desired state (secrets
+//!   sealed with the node key), outbox, applied commands, deployment history,
+//!   identity, rollups and Priority Shedding state, so the agent keeps working
+//!   without the Control Plane. Its `deployments`, `deployment_events` and
+//!   `releases` tables mirror `cp.db`'s columns without foreign keys, so
+//!   [`SqliteDeploymentRepository`] and [`SqliteReleaseRepository`] work against
+//!   either database.
 //!
 //! Every connection enables WAL journaling (file databases), foreign keys,
 //! `synchronous = NORMAL` and a busy timeout.
@@ -21,7 +25,10 @@ use thiserror::Error;
 mod alerts;
 mod auth;
 mod deploys;
+mod desired;
+mod identity;
 mod instances;
+mod outbox;
 mod repositories;
 mod rollups;
 mod rows;
@@ -32,7 +39,10 @@ mod users;
 pub use alerts::{SqliteAlertChannelRepository, SqliteAlertRepository};
 pub use auth::{SqliteApiTokenRepository, SqliteWebhookRepository};
 pub use deploys::{SqliteDeploymentRepository, SqliteReleaseRepository};
+pub use desired::SqliteDesiredStateRepository;
+pub use identity::{AgentIdentity, SqliteIdentityStore};
 pub use instances::SqliteInstanceRepository;
+pub use outbox::{SqliteAppliedCommandRepository, SqliteOutboxRepository};
 pub use repositories::{SqliteDomainRepository, SqliteProjectRepository, SqliteServiceRepository};
 pub use rollups::SqliteMetricRollupRepository;
 pub use secrets::SqliteSecretRepository;

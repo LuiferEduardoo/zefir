@@ -124,7 +124,14 @@ SQLite through `sqlx`, one database per role:
 | Database | Migrations | Tables |
 |---|---|---|
 | `cp.db` | `crates/zefir-adapters/migrations/control` | `users`, `api_tokens`, `nodes`, `node_tags`, `projects`, `services`, `service_domains`, `service_probes`, `secrets`, `releases`, `deployments`, `deployment_events`, `shed_rules`, `alert_channels`, `alerts`, `metric_rollups`, `audit_log`, `webhook_nonces`, `enroll_tokens`, `service_webhooks` |
-| `agent.db` | `crates/zefir-adapters/migrations/agent` | `desired_services`, `secrets_cache`, `shed_state` (Priority Shedding state and policy override, M4), `applied_commands`, `outbox_events`, `metric_rollups`, `service_instances` |
+| `agent.db` | `crates/zefir-adapters/migrations/agent` | `desired_services`, `secrets_cache` (sealed with the node key, with its `key_id`), `shed_state` (Priority Shedding state and policy override, M4), `applied_commands`, `outbox_events` (bounded), `metric_rollups`, `service_instances`, `releases`/`deployments`/`deployment_events` (a remote node's deployment history, M6), `identity` (node id, Control Plane URL, pinned CA fingerprint, M6) |
+
+On a remote node, `agent.db`'s `releases`, `deployments` and `deployment_events`
+have the same columns as in `cp.db` but no foreign keys, so
+`SqliteReleaseRepository` and `SqliteDeploymentRepository` work against either
+database. The outbox keeps at most 10 000 entries; when it is full the oldest
+monitor events are dropped first, deployment snapshots only when nothing else is
+left.
 
 Connections use WAL journaling, `foreign_keys = ON`, `synchronous = NORMAL` and a busy
 timeout. Timestamps are stored as integer Unix milliseconds and identifiers as UUID

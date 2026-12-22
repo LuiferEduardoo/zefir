@@ -59,6 +59,10 @@ async fn agent_schema_has_every_planned_table() {
         "outbox_events",
         "metric_rollups",
         "service_instances",
+        "releases",
+        "deployments",
+        "deployment_events",
+        "identity",
     ];
     expected.sort_unstable();
     assert_eq!(tables(&pool).await, expected);
