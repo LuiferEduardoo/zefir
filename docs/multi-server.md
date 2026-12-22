@@ -497,8 +497,9 @@ with the `docker` group, restarts it on failure and sandboxes it:
 across restarts for the Caddy Admin API socket), no capabilities, private
 `/tmp` and devices, read-only kernel tunables and control groups, and
 `AF_UNIX`/`AF_INET`/`AF_INET6`/`AF_NETLINK` sockets only. Caddy is not
-installed by the script: run it as on any node
-([networking](networking.md#admin-api-exposure)). The agent connects to the
+installed by the non-interactive script: run it as on any node
+([networking](networking.md#admin-api-exposure)), or use
+[`zefir install`](installation.md), which starts the `zefir-caddy` container. The agent connects to the
 Admin API socket as `zefir`, so give the socket mode `0666`
 (`-e 'CADDY_ADMIN=unix//run/zefir/caddy-admin.sock|0666'` with
 `-v /run/zefir/caddy:/run/zefir`, and `caddy.admin_socket =

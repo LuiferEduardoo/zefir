@@ -43,8 +43,8 @@ crates/
 ├── zefir-adapters   # Docker, Caddy, SQLite (feature-gated modules)
 ├── zefir-agent      # per-server agent: use cases + binary
 ├── zefir-control    # Control Plane: API, webhooks, dashboard + binary
-└── zefir-cli        # `zefir` command-line client
-deploy/              # install.sh (node installer) and the agent's systemd unit
+└── zefir-cli        # `zefir` command-line client, `zefir install` and the migration
+deploy/              # install.sh (node installer) and the systemd units (agent, control)
 web/                 # SvelteKit dashboard, embedded in zefir-control
 ```
 
