@@ -9,7 +9,7 @@ the testing conventions used across the Zefir workspace.
 |---|---|---|
 | Rust (stable) | Everything | Installed via [rustup](https://rustup.rs). `rust-toolchain.toml` pins the `stable` channel with `clippy` and `rustfmt`. Edition 2024. |
 | Docker | Integration tests, running services | Only needed for `cargo test -- --ignored`. |
-| Node.js + npm | Dashboard (`web/`) | Only from milestone M5 on. |
+| Node.js 22 + npm | Dashboard (`web/`) | Optional: `cargo build` works without it (the dashboard is then a placeholder page). See [dashboard](dashboard.md#building). |
 
 No database server is needed: Zefir uses SQLite (bundled through `sqlx`).
 
@@ -23,8 +23,11 @@ cargo clippy --workspace --all-targets -- -D warnings    # lints (must be clean)
 cargo fmt --all                                          # format
 ```
 
-Run all four before every commit. CI (`.github/workflows/ci.yml`) runs the same
-checks in four jobs: `fmt`, `clippy`, `test` and `integration`.
+For the dashboard, in `web/`: `npm ci`, then `npm run check`, `npm run test` and
+`npm run build` (see [dashboard](dashboard.md#development)).
+
+Run them all before every commit. CI (`.github/workflows/ci.yml`) runs the same
+checks in five jobs: `fmt`, `clippy`, `test`, `integration` and `web`.
 
 ## Workspace layout
 

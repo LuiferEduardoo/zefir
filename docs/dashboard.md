@@ -1,0 +1,126 @@
+# Dashboard
+
+The dashboard is a single-page application (SvelteKit, Svelte 5) in `web/`. Its
+static build is compiled into the `zefir-control` binary and served on the same
+listener as the [API](api.md): open `http://127.0.0.1:8443/` (or your
+[TLS](security.md#transport) address). It uses only the public HTTP API; anything it
+does can be scripted with an [API token](api.md#api-tokens).
+
+## Features
+
+| Page | What it does |
+|---|---|
+| Overview | Nodes, service health, open alerts, recent deployments and a live activity feed from [`/events`](api.md#live-events-sse). |
+| Projects | Create and delete projects, list their services, manage project secrets. |
+| Service | Start, stop, restart, deploy an image, roll back (to the previous or any release), edit the configuration (tier, port, domains, environment, secret references, probe, migration command), service secrets, rotate the webhook secret, delete. Links to its logs and metrics. |
+| Deployments | Recent deployments of every service; a deployment's page follows its progress until it finishes. |
+| Logs | Live output of a service's container: follow, last *n* lines, since, stream and text filters, truncated-line markers. |
+| Metrics | Host and service charts (CPU, memory, load, network, disk, block I/O, PIDs) for 15 minutes to 7 days; raw ranges keep updating live. |
+| Shedding | [Priority Shedding](shedding.md) status, pause/resume, release all, and the policy override (or revert to the configuration file). |
+| Alerts | Alert history (paginated, firing only) and Telegram/Discord/Slack channels: add, enable/disable, minimum severity, replace credentials, send a test, delete. |
+| Settings | Your password and sessions (revoke the others), users, API tokens and the audit log. |
+
+A light and a dark theme follow the system preference; the button at the bottom of
+the sidebar switches between system, light and dark (remembered in the browser).
+
+## Signing in
+
+1. **First run.** While no user exists the dashboard opens the setup page. Paste the
+   one-time setup token printed in the server log (`WARN … setup token: …`; a
+   restart prints a new one) and choose the first administrator's username and
+   password (12+ characters). `zefir-control user create` is the command-line
+   alternative.
+2. **Login.** A session cookie (`__Host-zefir_session`, or `zefir_session` with
+   `auth.cookie_secure = false`) is set by the server; the dashboard keeps the CSRF
+   token returned with the session in memory and sends it as `X-CSRF-Token` on every
+   change. After 5 failed attempts the server answers `429`; the login form counts
+   down the `Retry-After` delay.
+3. **Session end.** Any `401` (expired or revoked session) sends you back to the
+   login page, which then returns you to the page you were on.
+
+## Write-only values
+
+The API never returns secret values, plain environment values, notification
+credentials or token plaintexts, and neither does the dashboard:
+
+- Secrets show `********`; setting a key again replaces its value.
+- Environment variables of an existing service show names only. When you save the
+  configuration, a variable left blank keeps its current value (it is sent as
+  `null`); type a value to replace it, remove the row to delete it.
+- A new API token and a rotated webhook secret are shown **once**, with a copy
+  button.
+- Channel credentials can only be replaced, never read back.
+
+## Building
+
+The Rust build never requires Node.js: when `web/build` is missing, `zefir-control`
+still compiles and its dashboard paths answer a `503` page explaining how to build
+it (the API is unaffected).
+
+```bash
+cd web
+npm ci              # exact versions from package-lock.json
+npm run build       # writes web/build
+cd ..
+cargo build -p zefir-control --release   # embeds web/build into the binary
+```
+
+Rebuild `zefir-control` after rebuilding the dashboard: the files are embedded at
+compile time (with `rust-embed`, in debug builds too).
+
+## Development
+
+```bash
+cargo run -p zefir-control -- serve --with-agent   # API on 127.0.0.1:8443
+cd web && npm run dev                              # dashboard on http://localhost:5173
+```
+
+The Vite dev server proxies `/api` and `/healthz` to `ZEFIR_API`
+(default `http://127.0.0.1:8443`), keeping the browser's `Host` header so the
+server's `Origin` check passes, and streams Server-Sent Events unbuffered. Over
+plain HTTP on `localhost` the `__Host-` cookie works in browsers; elsewhere set
+`auth.cookie_secure = false` for development only.
+
+| Command (in `web/`) | Does |
+|---|---|
+| `npm run check` | Type-checks the Svelte and TypeScript sources (`svelte-check`). |
+| `npm run test` | Unit and component tests (Vitest; components are rendered with `svelte/server`). |
+| `npm run build` | Production build into `web/build`. |
+
+CI runs all three in the `web` job.
+
+### Layout
+
+```
+web/src/
+├── lib/
+│   ├── api/          # typed client (CSRF, 401 hook, Retry-After), endpoints, types, SSE parsing
+│   ├── charts/       # scales, ticks and SVG paths for the hand-written charts
+│   ├── components/   # atoms → molecules → organisms (presentational, props in / events out)
+│   ├── stores/       # session, live events, theme, toasts (Svelte 5 runes)
+│   └── *.ts          # pure logic: forms → API bodies, metrics, logs, formatting
+└── routes/
+    ├── (auth)/       # login, first-run setup
+    └── (app)/        # every page behind the session guard (containers: data and effects)
+```
+
+Pages are containers: they load data, subscribe to live events and call the API,
+then hand plain data and callbacks to presentational components. Form logic lives in
+plain TypeScript modules (`service-form.ts`, `shedding-form.ts`, …) with unit tests.
+The dashboard has no runtime dependencies besides Svelte and SvelteKit: charts are
+SVG drawn from `lib/charts/scale.ts`.
+
+## Serving and security headers
+
+`zefir-control` serves the build as the router's fallback, after every API route:
+
+- Files under `/_app/immutable/` (content-hashed names) are cached for a year
+  (`immutable`); `index.html` and other files are revalidated (`no-cache`, `ETag`).
+- Any other `GET` path without a file extension gets `index.html` (client-side
+  routing); a missing file or an unknown `/api/…` path is a `404`.
+- Pages carry `Content-Security-Policy: default-src 'self'; script-src 'self'
+  'sha256-…'` (the hash of the inline bootstrap script of `index.html`, computed at
+  startup), `frame-ancestors 'none'`, `X-Frame-Options: DENY`,
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`. Styles allow
+  `'unsafe-inline'` because Svelte sets `style` attributes; scripts never run
+  inline code other than the hashed bootstrap.

@@ -7,7 +7,8 @@ Zefir gives you the parts of a PaaS that actually matter on a $5–$40 VPS — *
 > **Status:** early development. A single server can run Zefir in all-in-one mode
 > today: Control Plane API, signed deploy webhook, zero-downtime blue-green deploys
 > with rollback, encrypted secrets, image pruning, monitoring with alerts and
-> Priority Shedding work. The dashboard, the CLI and multi-server are not done yet.
+> Priority Shedding and the web dashboard work. The CLI and multi-server are not done
+> yet.
 > See [Roadmap](#roadmap).
 
 ## Why Zefir?
@@ -68,7 +69,7 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | `zefir-agent` | Per-server agent: blue-green deployer, service lifecycle, crash recovery, monitoring loops (metrics, health, crash loops, heartbeats), Priority Shedding |
 | `zefir-control` | Control Plane: HTTP API, signed webhooks, tokens, deploy queue, alert routing, live events and shedding controls (`--with-agent` all-in-one mode) |
 | `zefir-cli` | `zefir` command-line client (placeholder) |
-| `web/` | SvelteKit dashboard, embedded in `zefir-control` (M5) |
+| `web/` | SvelteKit dashboard, embedded in `zefir-control` |
 
 ## Roadmap
 
@@ -79,7 +80,7 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | M2 | Deploy webhook, blue-green deploys, rollback, encrypted secrets, image pruning | Done |
 | M3 | Metrics, health checks, crash-loop detection, notifiers, heartbeats | Done |
 | M4 | Priority Shedding | Done |
-| M5 | Dashboard and CLI | Planned |
+| M5 | Dashboard and CLI | In progress |
 | M6 | Multi-server: remote agents over gRPC/mTLS, onboarding, placement | Planned |
 
 The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](docs/plans/0001-zefir-architecture-and-roadmap.md).
@@ -153,6 +154,7 @@ See [`docs/development.md`](docs/development.md) for details.
 - [Deployments](docs/deployments.md) — blue-green pipeline, rollback, migrations, pruning, GitHub Actions
 - [Monitoring & alerts](docs/monitoring.md) — metrics, health checks, crash loops, heartbeats, Telegram/Discord/Slack, alert catalog
 - [Priority Shedding](docs/shedding.md) — tiers, hysteresis, defaults, interactions with deploys and health checks, tuning
+- [Dashboard](docs/dashboard.md) — pages, sign-in, write-only values, building and serving
 - [HTTP API](docs/api.md) — endpoints, authentication, webhook, live events
 - [Configuration](docs/configuration.md) — file, environment variables, commands
 - [Security](docs/security.md) — secrets, webhook signatures, tokens, notification credentials, Admin API exposure

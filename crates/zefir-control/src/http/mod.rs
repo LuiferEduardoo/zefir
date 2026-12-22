@@ -13,10 +13,14 @@
 //!   and service logs (Server-Sent Events), and Priority Shedding ([`shedding`]:
 //!   `/api/v1/shedding/{status,policy,release-all,pause,resume}`).
 //!
+//! - Every other path serves the embedded [`dashboard`] (an SPA: unknown paths
+//!   get its `index.html`; unknown `/api/…` paths answer `404`).
+//!
 //! See `docs/api.md` for the full reference.
 
 pub mod admin;
 pub mod auth;
+pub mod dashboard;
 pub mod dto;
 mod error;
 mod logs;
@@ -52,7 +56,7 @@ use crate::webhook::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 type AppState = Arc<ControlPlane>;
 type ApiResult<T> = Result<T, ApiError>;
 
-/// Builds the API router.
+/// Builds the API router, with the embedded [`dashboard`] as its fallback.
 ///
 /// Every authenticated route requires a minimum [`Scope`]: `read` for reads and
 /// the caller's own session (`/auth/*`, `/users/me/password`), `deploy` for
@@ -151,9 +155,11 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route("/auth/login", post(auth::login))
         .merge(authenticated);
 
+    let dashboard = dashboard::Dashboard::embedded();
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .nest("/api/v1", api)
+        .fallback(move |request: Request| std::future::ready(dashboard.handle(&request)))
         .with_state(app)
 }
 

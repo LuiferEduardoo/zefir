@@ -407,6 +407,42 @@ async fn healthz_needs_no_token_and_everything_else_does() {
 }
 
 #[tokio::test]
+async fn the_dashboard_is_served_outside_the_api() {
+    let h = harness().await;
+    let (status, body, _) = h.call("GET", "/api/v1/no-such-route", None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, json!({ "error": "not found" }));
+
+    // Built or not (`web/build` is optional), dashboard pages are HTML with a CSP.
+    let request = Request::builder()
+        .uri("/projects/shop")
+        .body(Body::empty())
+        .unwrap();
+    let response = h.router.clone().oneshot(request).await.unwrap();
+    assert!(
+        matches!(
+            response.status(),
+            StatusCode::OK | StatusCode::SERVICE_UNAVAILABLE
+        ),
+        "{}",
+        response.status()
+    );
+    let headers = response.headers();
+    assert!(
+        headers[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    assert!(
+        headers[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'none'")
+    );
+}
+
+#[tokio::test]
 async fn expired_tokens_are_rejected() {
     let h = harness().await;
     let (_, token) = h
