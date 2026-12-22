@@ -10,7 +10,7 @@ the testing conventions used across the Zefir workspace.
 | Rust (stable) | Everything | Installed via [rustup](https://rustup.rs). `rust-toolchain.toml` pins the `stable` channel with `clippy` and `rustfmt`. Edition 2024. |
 | Docker | Integration tests, running services | Only needed for `cargo test -- --ignored`. |
 | Node.js 22 + npm | Dashboard (`web/`) | Optional: `cargo build` works without it (the dashboard is then a placeholder page). See [dashboard](dashboard.md#building). |
-| ShellCheck | `deploy/install.sh` | Optional locally; CI runs `shellcheck -s sh deploy/install.sh`. |
+| ShellCheck | `deploy/install.sh` | Optional locally; CI runs `shellcheck -s sh deploy/install.sh .github/scripts/install-smoke.sh`. |
 
 No database server is needed: Zefir uses SQLite (bundled through `sqlx`).
 
@@ -25,14 +25,22 @@ cargo fmt --all                                          # format
 ```
 
 For the dashboard, in `web/`: `npm ci`, then `npm run check`, `npm run test` and
-`npm run build` (see [dashboard](dashboard.md#development)). For the node
+`npm run build` (see [dashboard](dashboard.md#development)). For the
 installer: `shellcheck -s sh deploy/install.sh` (it must stay POSIX `sh`; the
 tests in `crates/zefir-control/tests/install_script.rs` run it under `dash`
 against a fake release, staged with `DESTDIR`).
 
 Run them all before every commit. CI (`.github/workflows/ci.yml`) runs the same
-checks in six jobs: `fmt`, `clippy`, `test`, `integration`, `web` and
-`shellcheck`.
+checks in seven jobs: `fmt`, `clippy`, `test`, `integration`, `web`,
+`shellcheck` and `install-smoke`. `install-smoke` runs
+`.github/scripts/install-smoke.sh` inside `debian:12` and `ubuntu:24.04`
+containers: `install.sh` against a fake release on a `file://` mirror, staged
+or as a dry run, on the distribution's own `/etc/os-release`, shell and tools,
+without Docker (the Docker installation is decided, not run). Locally:
+
+```bash
+docker run --rm -v "$PWD:/src:ro" -w /src debian:12 sh .github/scripts/install-smoke.sh
+```
 
 ## Workspace layout
 
