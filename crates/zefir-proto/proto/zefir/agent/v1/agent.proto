@@ -1,0 +1,1024 @@
+// The Agent <-> Control Plane protocol of Zefir.
+//
+// Conventions (mapped by `zefir_agent::wire`):
+// - Identifiers are canonical UUID strings (`ServiceId`, `DeploymentId`, ...).
+// - Instants are `int64` milliseconds since the Unix epoch (UTC), like the
+//   domain `Timestamp`. Durations are `uint64` milliseconds (`*_ms`).
+// - Every enum has an `*_UNSPECIFIED = 0` value that decoders must reject.
+// - The node is never named inside a message: its identity comes only from the
+//   peer certificate of the mTLS connection.
+// - Secret values travel as plaintext bytes **only** inside the mTLS stream;
+//   receivers wrap them in a zeroizing type at once and never log them.
+syntax = "proto3";
+
+package zefir.agent.v1;
+
+// The gRPC service the Control Plane exposes to remote agents.
+service AgentService {
+  // Redeems a single-use enrollment token for a node certificate. TLS without
+  // a client certificate.
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+  // Signs a fresh CSR for an enrolled node before its certificate expires.
+  // mTLS.
+  rpc RenewCertificate(RenewRequest) returns (RenewResponse);
+  // The session of a node: one long-lived bidirectional stream per node. mTLS.
+  rpc Connect(stream AgentMessage) returns (stream ControlMessage);
+}
+
+// ---------------------------------------------------------------------------
+// Enrollment and certificates
+// ---------------------------------------------------------------------------
+
+// Asks the Control Plane to enroll a new node.
+message EnrollRequest {
+  // The enrollment token (plaintext; the Control Plane stores only its hash).
+  string token = 1;
+  // The node name requested by the operator; empty lets the token decide.
+  string name = 2;
+  // Placement tags requested by the operator, added to the token's tags.
+  repeated string tags = 3;
+  // PEM certificate signing request; the private key never leaves the node.
+  string csr_pem = 4;
+  // The agent version (semver), checked like `Hello.agent_version`.
+  string agent_version = 5;
+}
+
+// A newly enrolled node's identity and certificate.
+message EnrollResponse {
+  // The node id assigned by the Control Plane.
+  string node_id = 1;
+  // The node name.
+  string node_name = 2;
+  // PEM node certificate signed by the internal CA.
+  string certificate_pem = 3;
+  // PEM certificate of the internal CA (its SHA-256 is pinned by the agent).
+  string ca_certificate_pem = 4;
+  // When the node certificate expires.
+  int64 not_after = 5;
+}
+
+// Asks for a new certificate with a fresh key pair.
+message RenewRequest {
+  // PEM certificate signing request.
+  string csr_pem = 1;
+}
+
+// The renewed certificate.
+message RenewResponse {
+  // PEM node certificate signed by the internal CA.
+  string certificate_pem = 1;
+  // When it expires.
+  int64 not_after = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Session envelopes
+// ---------------------------------------------------------------------------
+
+// What an agent sends on its `Connect` stream.
+message AgentMessage {
+  // The message.
+  oneof message {
+    // First message of every session.
+    Hello hello = 1;
+    // Liveness, every 5 seconds.
+    Heartbeat heartbeat = 2;
+    // Latest metrics (lossy: never buffered while disconnected).
+    Metrics metrics = 3;
+    // A durable outbox entry; acknowledged with `Ack`.
+    Outbox outbox = 4;
+    // The answer to a `Command` or a `Query`.
+    Reply reply = 5;
+    // Lines of an open log stream.
+    LogChunk log_chunk = 6;
+    // A log stream ended.
+    LogEnd log_end = 7;
+  }
+}
+
+// What the Control Plane sends on a `Connect` stream.
+message ControlMessage {
+  // The message.
+  oneof message {
+    // The session is accepted (answers `Hello`).
+    Welcome welcome = 1;
+    // Outbox entries up to a sequence number are persisted.
+    Ack ack = 2;
+    // The services this node should know about.
+    DesiredSnapshot desired_snapshot = 3;
+    // A mutating, idempotent command.
+    Command command = 4;
+    // A read-only query.
+    Query query = 5;
+    // Starts streaming the logs of a service.
+    OpenLogs open_logs = 6;
+    // Stops a log stream.
+    CloseLogs close_logs = 7;
+  }
+}
+
+// Opens a session.
+message Hello {
+  // The agent version (semver). Another major version is refused with
+  // `FAILED_PRECONDITION` before `Welcome`.
+  string agent_version = 1;
+  // The desired-state revision the agent holds for each service.
+  repeated DesiredRevision desired_revisions = 2;
+  // The highest outbox sequence number the agent has written (0 when empty).
+  uint64 outbox_head = 3;
+}
+
+// The revision of one service in the agent's desired state.
+message DesiredRevision {
+  // The service id.
+  string service_id = 1;
+  // Its revision (the service's `updated_at`).
+  int64 revision = 2;
+}
+
+// Accepts a session.
+message Welcome {
+  // The node id, as derived from the peer certificate.
+  string node_id = 1;
+  // The Control Plane clock, for skew diagnostics.
+  int64 server_time = 2;
+}
+
+// Liveness of an agent.
+message Heartbeat {
+  // When it was sent (agent clock).
+  int64 at = 1;
+}
+
+// Acknowledges outbox entries.
+message Ack {
+  // Every entry with `seq <= up_to_seq` is persisted and may be deleted.
+  uint64 up_to_seq = 1;
+}
+
+// An empty payload (for commands, queries and replies without arguments).
+message Empty {}
+
+// ---------------------------------------------------------------------------
+// Desired state and service definitions
+// ---------------------------------------------------------------------------
+
+// The services assigned to a node. Authoritative for the agent's desired state
+// only: containers are removed only by an explicit `Remove` command.
+message DesiredSnapshot {
+  // Services, with their revisions.
+  repeated DesiredService services = 1;
+  // `true` when `services` is the complete set (anything else is dropped from
+  // the desired state); `false` for an upsert of the listed services.
+  bool complete = 2;
+}
+
+// One service of a `DesiredSnapshot`.
+message DesiredService {
+  // Everything needed to run it.
+  ServiceDefinition definition = 1;
+  // Its revision (the service's `updated_at`).
+  int64 revision = 2;
+}
+
+// Everything an agent needs to run one service (`zefir_agent::ServiceDefinition`).
+message ServiceDefinition {
+  // The owning project.
+  Project project = 1;
+  // The service.
+  Service service = 2;
+  // Hostnames routed to the service (public services only).
+  repeated ServiceDomain domains = 3;
+  // The resolved secret for every key the service references.
+  repeated Secret secrets = 4;
+}
+
+// A project (`zefir_domain::Project`).
+message Project {
+  // Project id.
+  string id = 1;
+  // Project name.
+  string name = 2;
+  // Whether the project network is internal (no outbound internet).
+  bool internal_network = 3;
+  // Creation time.
+  int64 created_at = 4;
+}
+
+// A service (`zefir_domain::Service`).
+message Service {
+  // Service id.
+  string id = 1;
+  // Owning project id.
+  string project_id = 2;
+  // Service name.
+  string name = 3;
+  // Image reference.
+  string image = 4;
+  // Shedding tier.
+  Tier tier = 5;
+  // Exposure.
+  Exposure exposure = 6;
+  // Plain environment variables.
+  map<string, string> env = 7;
+  // Keys of the secrets injected as environment variables.
+  repeated string secret_keys = 8;
+  // Health / readiness probe.
+  optional ProbeSpec probe = 9;
+  // Migration command run before the cut-over, if any.
+  optional Argv migrate_cmd = 10;
+  // Grace period before a stopped container is killed.
+  uint64 stop_grace_ms = 11;
+  // Whether the operator wants it running.
+  DesiredState desired_state = 12;
+  // Whether Priority Shedding stopped it.
+  bool shed = 13;
+  // Creation time.
+  int64 created_at = 14;
+  // Last change (also its desired-state revision).
+  int64 updated_at = 15;
+
+  // An argument vector (distinguishes "no command" from an empty one).
+  message Argv {
+    // Program and arguments.
+    repeated string args = 1;
+  }
+}
+
+// Shedding tier of a service.
+enum Tier {
+  // Invalid.
+  TIER_UNSPECIFIED = 0;
+  // Tier 1: never shed.
+  TIER_CRITICAL = 1;
+  // Tier 2.
+  TIER_NORMAL = 2;
+  // Tier 3: shed first.
+  TIER_EXPENDABLE = 3;
+}
+
+// Whether the operator wants a service running.
+enum DesiredState {
+  // Invalid.
+  DESIRED_STATE_UNSPECIFIED = 0;
+  // Running.
+  DESIRED_STATE_RUNNING = 1;
+  // Stopped.
+  DESIRED_STATE_STOPPED = 2;
+}
+
+// Whether a service is reachable from the internet.
+message Exposure {
+  // The exposure.
+  oneof kind {
+    // Only reachable inside its project.
+    Empty internal = 1;
+    // Routed through Caddy to this container port (1-65535).
+    uint32 public_port = 2;
+  }
+}
+
+// How to decide whether a service instance is healthy (`zefir_domain::ProbeSpec`).
+message ProbeSpec {
+  // What to check.
+  oneof kind {
+    // An HTTP `GET` on this path must answer 2xx or 3xx.
+    string http_path = 1;
+    // A TCP connection must be accepted.
+    Empty tcp = 2;
+  }
+  // Container port to probe; defaults to the public port.
+  optional uint32 port = 3;
+  // Time between two probes.
+  uint64 interval_ms = 4;
+  // Per-probe timeout.
+  uint64 timeout_ms = 5;
+  // Consecutive successes needed to become healthy (>= 1).
+  uint32 healthy_threshold = 6;
+  // Consecutive failures needed to become unhealthy (>= 1).
+  uint32 unhealthy_threshold = 7;
+}
+
+// A hostname routed to a service (`zefir_domain::ServiceDomain`).
+message ServiceDomain {
+  // Domain id.
+  string id = 1;
+  // Service id.
+  string service_id = 2;
+  // Hostname.
+  string hostname = 3;
+  // Creation time.
+  int64 created_at = 4;
+}
+
+// A secret with its plaintext value. Never logged; re-sealed with the node key
+// before the agent persists it.
+message Secret {
+  // Secret id.
+  string id = 1;
+  // Who it belongs to.
+  oneof scope {
+    // Shared by every service of this project.
+    string project_id = 2;
+    // Belongs to this service only.
+    string service_id = 3;
+  }
+  // Environment variable name.
+  string key = 4;
+  // Plaintext value.
+  bytes value = 5;
+  // Creation time.
+  int64 created_at = 6;
+  // Last change.
+  int64 updated_at = 7;
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+// A mutating command. The agent records `command_id` with its outcome: a
+// replayed id returns the stored outcome without executing again. Answered by a
+// `Reply` whose `request_id` is the `command_id`.
+message Command {
+  // `UUIDv7` identifying the command.
+  string command_id = 1;
+  // When the Control Plane stops waiting for the reply (it may still arrive).
+  int64 deadline = 2;
+  // What to do.
+  oneof kind {
+    // Run a queued deployment to completion; replies `deployment`.
+    Deploy deploy = 3;
+    // Clean up a deployment interrupted by a restart; replies `deployment`.
+    Recover recover = 4;
+    // Start the live container; replies `ok`.
+    ServiceTarget start = 5;
+    // Stop the live container; replies `ok`.
+    ServiceTarget stop = 6;
+    // Restart the live container; replies `ok`.
+    ServiceTarget restart = 7;
+    // Remove every container and the route; replies `ok`.
+    ServiceTarget remove = 8;
+    // Re-publish the route; replies `ok`.
+    ServiceTarget sync_route = 9;
+    // Override the shedding policy; replies `shed_status`.
+    ShedPolicy set_shed_policy = 10;
+    // Drop the policy override; replies `shed_status`.
+    Empty reset_shed_policy = 11;
+    // Restore every shed service; replies `shed_status`.
+    Empty release_all_shed = 12;
+    // Pause or resume automatic shedding; replies `shed_status`.
+    PauseShedding pause_shedding = 13;
+  }
+}
+
+// Runs a deployment.
+message Deploy {
+  // The deployment, `QUEUED`.
+  Deployment deployment = 1;
+  // The release to roll out.
+  Release release = 2;
+  // The service.
+  ServiceDefinition definition = 3;
+}
+
+// Recovers an interrupted deployment.
+message Recover {
+  // The interrupted deployment.
+  Deployment deployment = 1;
+  // The service.
+  ServiceDefinition definition = 2;
+}
+
+// The service a lifecycle command applies to.
+message ServiceTarget {
+  // The service, as the Control Plane knows it now.
+  ServiceDefinition definition = 1;
+}
+
+// Pauses or resumes shedding.
+message PauseShedding {
+  // `true` pauses, `false` resumes.
+  bool paused = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Queries and replies
+// ---------------------------------------------------------------------------
+
+// A read-only query, answered by a `Reply` with the same `request_id`.
+message Query {
+  // Correlates the reply (a UUID).
+  string request_id = 1;
+  // What to read.
+  oneof kind {
+    // Metrics; replies `metric_series`.
+    MetricsQuery metrics = 2;
+    // Health of every monitored service; replies `health`.
+    Empty health = 3;
+    // Shedding state; replies `shed_status`.
+    Empty shedding = 4;
+  }
+}
+
+// The answer to a `Command` or a `Query`.
+message Reply {
+  // The `command_id` or `request_id` being answered.
+  string request_id = 1;
+  // The outcome.
+  oneof result {
+    // Success without a payload.
+    Empty ok = 2;
+    // A deployment in its final state.
+    Deployment deployment = 3;
+    // The shedder state.
+    ShedStatus shed_status = 4;
+    // Service health.
+    HealthReport health = 5;
+    // Metrics.
+    MetricSeries metric_series = 6;
+    // A failure.
+    Error error = 7;
+  }
+}
+
+// A failed command or query (`zefir_agent::AgentError`).
+message Error {
+  // The category.
+  ErrorKind kind = 1;
+  // Human-readable message (never contains a secret value).
+  string message = 2;
+  // Details of an `ERROR_KIND_INVALID` failure.
+  optional ValidationDetail invalid = 3;
+}
+
+// Categories of `Error`, which drive the Control Plane's HTTP status.
+enum ErrorKind {
+  // Invalid.
+  ERROR_KIND_UNSPECIFIED = 0;
+  // The definition or request is invalid (`AgentError::Invalid`).
+  ERROR_KIND_INVALID = 1;
+  // The service was never deployed on the node; `message` is its name.
+  ERROR_KIND_NOT_DEPLOYED = 2;
+  // The agent cannot serve this now (monitoring off, node busy...).
+  ERROR_KIND_UNAVAILABLE = 3;
+  // Any other failure (runtime, proxy, repository, secret, step...).
+  ERROR_KIND_INTERNAL = 4;
+}
+
+// A domain validation failure (`zefir_domain::ValidationError`).
+message ValidationDetail {
+  // What was validated (for example `service name`).
+  string kind = 1;
+  // The offending input (never a secret value).
+  string value = 2;
+  // The violated rule.
+  string reason = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Deployments
+// ---------------------------------------------------------------------------
+
+// One attempt to roll a release out (`zefir_domain::Deployment`).
+message Deployment {
+  // Deployment id.
+  string id = 1;
+  // Service id.
+  string service_id = 2;
+  // Release id.
+  string release_id = 3;
+  // Current state.
+  DeploymentStatus status = 4;
+  // What started it.
+  DeployTrigger trigger = 5;
+  // When it was queued.
+  int64 started_at = 6;
+  // When it reached a terminal state.
+  optional int64 finished_at = 7;
+  // Failure reason.
+  optional string error = 8;
+}
+
+// The state of a deployment.
+enum DeploymentStatus {
+  // Invalid.
+  DEPLOYMENT_STATUS_UNSPECIFIED = 0;
+  // Waiting to run.
+  DEPLOYMENT_STATUS_QUEUED = 1;
+  // Pulling the image.
+  DEPLOYMENT_STATUS_PULLING = 2;
+  // Running the migration.
+  DEPLOYMENT_STATUS_MIGRATING = 3;
+  // Starting the candidate container.
+  DEPLOYMENT_STATUS_STARTING_CANDIDATE = 4;
+  // Probing the candidate.
+  DEPLOYMENT_STATUS_PROBING = 5;
+  // Switching traffic.
+  DEPLOYMENT_STATUS_CUTTING_OVER = 6;
+  // Draining the previous container.
+  DEPLOYMENT_STATUS_DRAINING = 7;
+  // Done.
+  DEPLOYMENT_STATUS_SUCCEEDED = 8;
+  // Restoring the previous container.
+  DEPLOYMENT_STATUS_ROLLING_BACK = 9;
+  // Failed.
+  DEPLOYMENT_STATUS_FAILED = 10;
+}
+
+// What started a deployment.
+enum DeployTrigger {
+  // Invalid.
+  DEPLOY_TRIGGER_UNSPECIFIED = 0;
+  // An operator.
+  DEPLOY_TRIGGER_MANUAL = 1;
+  // A registry webhook.
+  DEPLOY_TRIGGER_WEBHOOK = 2;
+  // A rollback.
+  DEPLOY_TRIGGER_ROLLBACK = 3;
+}
+
+// A deployable image of a service (`zefir_domain::Release`).
+message Release {
+  // Release id.
+  string id = 1;
+  // Service id.
+  string service_id = 2;
+  // Image reference as requested.
+  string image = 3;
+  // The image pinned by digest, once resolved.
+  optional string digest = 4;
+  // Creation time.
+  int64 created_at = 5;
+  // When it was last deployed successfully.
+  optional int64 deployed_at = 6;
+}
+
+// A step of a deployment (`zefir_domain::DeploymentEvent`).
+message DeploymentEvent {
+  // Deployment id.
+  string deployment_id = 1;
+  // The state entered.
+  DeploymentStatus status = 2;
+  // What happened.
+  string message = 3;
+  // When.
+  int64 at = 4;
+}
+
+// The full state of a deployment on a node, written to the outbox on every
+// change. Upserted by the Control Plane, so duplicates and reordering are
+// harmless.
+message DeploymentSnapshot {
+  // The deployment.
+  Deployment deployment = 1;
+  // Every event so far, oldest first.
+  repeated DeploymentEvent events = 2;
+  // Its release (digest and `deployed_at` change during the deployment).
+  Release release = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Outbox and monitoring
+// ---------------------------------------------------------------------------
+
+// A durable entry of the agent's outbox.
+message Outbox {
+  // Strictly increasing per node.
+  uint64 seq = 1;
+  // The entry.
+  oneof entry {
+    // A monitoring event.
+    MonitorEvent event = 2;
+    // A deployment changed.
+    DeploymentSnapshot deployment = 3;
+  }
+}
+
+// Identifies a service in events (`zefir_domain::monitor::ServiceRef`).
+message ServiceRef {
+  // Service id.
+  string id = 1;
+  // Project name.
+  string project = 2;
+  // Service name.
+  string name = 3;
+}
+
+// Health of a service.
+enum HealthState {
+  // Invalid.
+  HEALTH_STATE_UNSPECIFIED = 0;
+  // Not probed yet.
+  HEALTH_STATE_UNKNOWN = 1;
+  // Healthy.
+  HEALTH_STATE_HEALTHY = 2;
+  // Unhealthy.
+  HEALTH_STATE_UNHEALTHY = 3;
+}
+
+// A health state change (`zefir_domain::monitor::HealthTransition`).
+message HealthTransition {
+  // Previous state.
+  HealthState from = 1;
+  // New state.
+  HealthState to = 2;
+  // When.
+  int64 at = 3;
+  // Why (the last probe error).
+  optional string reason = 4;
+}
+
+// Something an agent observed (`zefir_domain::monitor::MonitorEvent`).
+message MonitorEvent {
+  // The event.
+  oneof kind {
+    // A service's health changed.
+    HealthChanged health_changed = 1;
+    // A container entered a crash loop.
+    CrashLoopStarted crash_loop_started = 2;
+    // A crash loop ended.
+    CrashLoopRecovered crash_loop_recovered = 3;
+    // Disk usage crossed its threshold.
+    DiskUsage disk_usage = 4;
+    // The monitor restarted an unhealthy service.
+    AutoRestarted auto_restarted = 5;
+    // Priority Shedding stopped or restored services.
+    Shedding shedding = 6;
+  }
+
+  // A service's health changed.
+  message HealthChanged {
+    // The service.
+    ServiceRef service = 1;
+    // The change.
+    HealthTransition transition = 2;
+  }
+
+  // A container entered a crash loop.
+  message CrashLoopStarted {
+    // The service.
+    ServiceRef service = 1;
+    // Crashes counted in the window.
+    uint32 crashes = 2;
+    // The detection window.
+    uint64 window_ms = 3;
+    // When it was detected.
+    int64 at = 4;
+  }
+
+  // A crash loop ended.
+  message CrashLoopRecovered {
+    // The service.
+    ServiceRef service = 1;
+    // When.
+    int64 at = 2;
+  }
+
+  // Disk usage of a mount point crossed its threshold (up or down).
+  message DiskUsage {
+    // Mount point.
+    string mount = 1;
+    // Used space, percent.
+    double used_percent = 2;
+    // Alert threshold, percent.
+    double threshold = 3;
+    // `true` when exceeded, `false` when recovered.
+    bool raised = 4;
+    // When.
+    int64 at = 5;
+  }
+
+  // The monitor restarted an unhealthy service.
+  message AutoRestarted {
+    // The service.
+    ServiceRef service = 1;
+    // Attempt number since it was last healthy.
+    uint32 attempt = 2;
+    // The restart error, if it failed.
+    optional string error = 3;
+    // When.
+    int64 at = 4;
+  }
+
+  // Priority Shedding paused or restored services.
+  message Shedding {
+    // `true` when shedding started or escalated, `false` when it ended.
+    bool active = 1;
+    // The services paused (active) or restored.
+    repeated ServiceRef services = 2;
+    // When.
+    int64 at = 3;
+  }
+}
+
+// The latest metrics of the node (`zefir_agent::monitor::MetricsSnapshot`,
+// without the node name).
+message Metrics {
+  // When it was taken.
+  int64 at = 1;
+  // Host metrics, if they could be read.
+  optional Sample host = 2;
+  // Metrics of each running service.
+  repeated ServiceSample services = 3;
+}
+
+// The values of every metric of one subject at one instant.
+message Sample {
+  // When they were read.
+  int64 at = 1;
+  // Values by metric name.
+  map<string, double> values = 2;
+}
+
+// A sample of one service.
+message ServiceSample {
+  // The service.
+  ServiceRef service = 1;
+  // Its sample.
+  Sample sample = 2;
+}
+
+// What metrics are about.
+message MetricSubject {
+  // The subject.
+  oneof kind {
+    // The node itself.
+    Empty host = 1;
+    // A service, by id.
+    string service_id = 2;
+  }
+}
+
+// Metric resolution.
+enum Resolution {
+  // Invalid.
+  RESOLUTION_UNSPECIFIED = 0;
+  // Raw samples.
+  RESOLUTION_RAW = 1;
+  // One-minute rollups.
+  RESOLUTION_MINUTE = 2;
+}
+
+// A metrics query (`zefir_domain::monitor::MetricsQuery`).
+message MetricsQuery {
+  // What.
+  MetricSubject subject = 1;
+  // From (inclusive).
+  int64 from = 2;
+  // To (inclusive).
+  int64 to = 3;
+  // Resolution; unset lets the agent pick one for the range.
+  optional Resolution resolution = 4;
+}
+
+// min/max/avg of a metric over a bucket.
+message Aggregate {
+  // Minimum.
+  double min = 1;
+  // Maximum.
+  double max = 2;
+  // Average.
+  double avg = 3;
+  // Samples aggregated.
+  uint32 samples = 4;
+}
+
+// One point of a series.
+message SeriesPoint {
+  // Bucket start (or sample time for raw data).
+  int64 at = 1;
+  // Values by metric name.
+  map<string, Aggregate> values = 2;
+}
+
+// The answer to a `MetricsQuery` (`zefir_domain::monitor::MetricSeries`).
+message MetricSeries {
+  // What.
+  MetricSubject subject = 1;
+  // The resolution used.
+  Resolution resolution = 2;
+  // Points, oldest first.
+  repeated SeriesPoint points = 3;
+}
+
+// The health of every monitored service.
+message HealthReport {
+  // One entry per service.
+  repeated ServiceHealth services = 1;
+}
+
+// The health of one service (`zefir_agent::monitor::ServiceHealth`).
+message ServiceHealth {
+  // The service.
+  ServiceRef service = 1;
+  // Current state.
+  HealthState state = 2;
+  // When the state began.
+  int64 since = 3;
+  // Last probe.
+  optional int64 last_checked = 4;
+  // Last probe failure.
+  optional string last_error = 5;
+  // Consecutive failed probes.
+  uint32 consecutive_failures = 6;
+  // Automatic restarts since it was last healthy.
+  uint32 restarts = 7;
+  // `true` while the container is in a crash loop.
+  bool crash_looping = 8;
+}
+
+// ---------------------------------------------------------------------------
+// Priority Shedding
+// ---------------------------------------------------------------------------
+
+// The shedder state (`zefir_agent::shedding::ShedStatus`).
+message ShedStatus {
+  // The policy in use.
+  ShedPolicy policy = 1;
+  // Where it comes from.
+  PolicySource source = 2;
+  // The controller state.
+  ShedSnapshot state = 3;
+}
+
+// Where the shedding policy in use comes from.
+enum PolicySource {
+  // Invalid.
+  POLICY_SOURCE_UNSPECIFIED = 0;
+  // The node's configuration.
+  POLICY_SOURCE_CONFIG = 1;
+  // An API override persisted on the node.
+  POLICY_SOURCE_API = 2;
+}
+
+// When a node stops and restores services (`zefir_domain::shedding::ShedPolicy`).
+message ShedPolicy {
+  // Whether the controller acts at all.
+  bool enabled = 1;
+  // When to stop tier 3 services.
+  ShedTrigger expendable = 2;
+  // When to stop tier 2 services.
+  ShedTrigger normal = 3;
+  // When to restore shed services.
+  RecoveryRule recovery = 4;
+  // Minimum time between two state changes.
+  uint64 cooldown_ms = 5;
+  // Minimum time between two actions.
+  uint64 stagger_ms = 6;
+}
+
+// Pressure that, sustained, stops a tier (memory or CPU above its level).
+message ShedTrigger {
+  // Memory level, percent.
+  double memory_percent = 1;
+  // CPU level, percent.
+  double cpu_percent = 2;
+  // How long the pressure must last.
+  uint64 sustain_ms = 3;
+}
+
+// Calm that, sustained, restores services (memory and CPU below their levels).
+message RecoveryRule {
+  // Memory level, percent.
+  double memory_percent = 1;
+  // CPU level, percent.
+  double cpu_percent = 2;
+  // How long the calm must last.
+  uint64 sustain_ms = 3;
+}
+
+// Phase of the shedding controller.
+enum ShedPhase {
+  // Invalid.
+  SHED_PHASE_UNSPECIFIED = 0;
+  // Nothing shed.
+  SHED_PHASE_NORMAL = 1;
+  // Tier 3 shed.
+  SHED_PHASE_SHEDDING_T3 = 2;
+  // Tiers 3 and 2 shed.
+  SHED_PHASE_SHEDDING_T2 = 3;
+  // Restoring services.
+  SHED_PHASE_RECOVERING = 4;
+}
+
+// What a shedding action did.
+enum ShedActionKind {
+  // Invalid.
+  SHED_ACTION_KIND_UNSPECIFIED = 0;
+  // Services were stopped.
+  SHED_ACTION_KIND_STOP = 1;
+  // A service was restored by the controller.
+  SHED_ACTION_KIND_RESTORE = 2;
+  // Services were restored by an operator.
+  SHED_ACTION_KIND_RELEASE = 3;
+}
+
+// A shedding action (`zefir_domain::shedding::ShedAction`).
+message ShedAction {
+  // What.
+  ShedActionKind kind = 1;
+  // To which services.
+  repeated ServiceRef services = 2;
+  // When.
+  int64 at = 3;
+}
+
+// A service stopped by shedding.
+message ShedEntry {
+  // The service.
+  ServiceRef service = 1;
+  // Its tier when it was shed.
+  Tier tier = 2;
+  // When it was shed.
+  int64 since = 3;
+}
+
+// The controller state (`zefir_domain::shedding::ShedSnapshot`).
+message ShedSnapshot {
+  // Current phase.
+  ShedPhase phase = 1;
+  // When the phase began.
+  int64 since = 2;
+  // When the phase last changed.
+  optional int64 last_transition = 3;
+  // The last action.
+  optional ShedAction last_action = 4;
+  // Shed services, in the order they were stopped.
+  repeated ShedEntry shed = 5;
+  // Services restored since the cycle began.
+  repeated ServiceRef restored = 6;
+  // Ids of services an operator started while shed.
+  repeated string pinned = 7;
+  // Automatic actions are paused.
+  bool paused = 8;
+}
+
+// ---------------------------------------------------------------------------
+// Logs
+// ---------------------------------------------------------------------------
+
+// Starts streaming the output of a service's live container.
+message OpenLogs {
+  // Chosen by the Control Plane, unique per session.
+  uint64 stream_id = 1;
+  // The service, resolved from the agent's desired state.
+  string service_id = 2;
+  // What to read.
+  LogOptions options = 3;
+}
+
+// What logs to read (`zefir_domain::ports::LogOptions`).
+message LogOptions {
+  // Keep streaming new output.
+  bool follow = 1;
+  // Only the last `n` lines of existing output.
+  optional uint32 tail = 2;
+  // Only output produced after this time.
+  optional int64 since = 3;
+}
+
+// Stops a log stream (the agent answers with `LogEnd`).
+message CloseLogs {
+  // The stream.
+  uint64 stream_id = 1;
+}
+
+// Lines of a log stream (at most 64 KiB per chunk).
+message LogChunk {
+  // The stream.
+  uint64 stream_id = 1;
+  // Lines, in order.
+  repeated LogLine lines = 2;
+  // Lines dropped right before this chunk because the stream's buffer
+  // overflowed (the Control Plane shows a "lagged" marker).
+  uint64 dropped = 3;
+}
+
+// Origin stream of a log line.
+enum LogStream {
+  // Invalid.
+  LOG_STREAM_UNSPECIFIED = 0;
+  // Standard output.
+  LOG_STREAM_STDOUT = 1;
+  // Standard error.
+  LOG_STREAM_STDERR = 2;
+}
+
+// One chunk of container output (`zefir_domain::ports::LogLine`).
+message LogLine {
+  // Origin stream.
+  LogStream stream = 1;
+  // Content, lossily decoded as UTF-8.
+  string message = 2;
+  // When the runtime recorded it.
+  optional int64 at = 3;
+}
+
+// A log stream ended.
+message LogEnd {
+  // The stream.
+  uint64 stream_id = 1;
+  // Why it failed, if it did.
+  optional Error error = 2;
+}
