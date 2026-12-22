@@ -349,7 +349,13 @@ async fn blue_green_deploys_have_zero_downtime_and_broken_releases_never_go_live
                 .unwrap();
             let rollback = s.deploy(&api, previous.pinned_image()).await;
             assert_eq!(rollback.status, DeploymentStatus::Succeeded);
-            assert_eq!(s.manager.instance(&api).await.unwrap().unwrap().image, v1);
+            // The rollback runs the pinned image: the bare tag with the classic image
+            // store, a `<repo>@sha256:` reference with the containerd image store,
+            // which lists a digest even for local-only tags.
+            assert_eq!(
+                &s.manager.instance(&api).await.unwrap().unwrap().image,
+                previous.pinned_image()
+            );
 
             s.manager.remove_service(&api).await.unwrap();
             assert_eq!(s.gateway.list_route_ids().await.unwrap(), vec![]);
