@@ -337,12 +337,26 @@ impl MonitoringHub {
         deployment: &zefir_domain::Deployment,
         rolled_back: bool,
     ) {
+        let node = self.options.local_node.clone();
+        self.deploy_failed_on(node.as_ref(), service, deployment, rolled_back)
+            .await;
+    }
+
+    /// Reports a failed deployment that ran on `node` (a remote node, or
+    /// `None` when unknown).
+    pub async fn deploy_failed_on(
+        &self,
+        node: Option<&NodeName>,
+        service: &ServiceRef,
+        deployment: &zefir_domain::Deployment,
+        rolled_back: bool,
+    ) {
         let error = deployment.error.as_deref().unwrap_or("unknown error");
         let at = deployment
             .finished_at
             .unwrap_or_else(|| self.ports.clock.now());
         self.dispatch(Alert::deploy_failed(
-            self.options.local_node.as_ref(),
+            node,
             service,
             deployment.id,
             error,

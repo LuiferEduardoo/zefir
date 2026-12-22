@@ -12,6 +12,9 @@
 //! - [`monitoring::MonitoringHub`]: alert routing (dedupe, cooldown, rate limits,
 //!   Telegram/Discord/Slack), node liveness and the live event bus; it is the
 //!   in-process [`zefir_agent::monitor::ControlLink`].
+//! - [`fleet`]: the gRPC side of remote agents: the `AgentService` server,
+//!   [`fleet::RemoteAgent`] (a [`agent::NodeAgent`] over a node's session), the
+//!   deployment progress sink and node liveness.
 //! - [`config`]: configuration from a TOML file and `ZEFIR_*` environment
 //!   variables.
 //! - [`server`]: the listener, plain HTTP or HTTPS (rustls).
@@ -19,6 +22,7 @@
 pub mod agent;
 pub mod app;
 pub mod config;
+pub mod fleet;
 pub mod http;
 pub mod monitoring;
 pub mod server;

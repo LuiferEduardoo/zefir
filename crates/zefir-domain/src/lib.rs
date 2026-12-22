@@ -56,7 +56,7 @@ pub use id::{
 pub use image::ImageRef;
 pub use instance::ServiceInstance;
 pub use name::{MAX_SLUG_LEN, NodeName, NodeTag, ProjectName, ServiceName};
-pub use node::{Node, NodeStatus};
+pub use node::{Node, NodeRecord, NodeStatus};
 pub use outbox::{
     DeploymentSnapshot, OutboxBound, OutboxEntry, OutboxKind, OutboxPayload, OutboxSeq,
 };

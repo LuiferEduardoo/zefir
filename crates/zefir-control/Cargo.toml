@@ -33,6 +33,9 @@ serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
+# The `AgentService` of remote agents (`fleet`); the listener is plugged in by
+# the binary, so no transport feature is needed here.
+tonic.workspace = true
 tokio = { workspace = true, features = ["signal", "net", "sync"] }
 toml.workspace = true
 tokio-util.workspace = true
@@ -42,6 +45,11 @@ zeroize.workspace = true
 
 [dev-dependencies]
 zefir-adapters = { workspace = true, features = ["test-support"] }
+zefir-agent = { workspace = true, features = ["test-support"] }
+# Remote agents over `tokio::io::duplex` in the fleet tests.
+tonic = { workspace = true, features = ["server", "channel", "router"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+tokio = { workspace = true, features = ["io-util"] }
 http-body-util.workspace = true
 sqlx.workspace = true
 tower.workspace = true

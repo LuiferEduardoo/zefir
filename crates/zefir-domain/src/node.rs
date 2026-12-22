@@ -19,6 +19,17 @@ pub struct Node {
     pub created_at: Timestamp,
 }
 
+/// A [`Node`] as the Control Plane stores it: with its liveness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeRecord {
+    /// The node.
+    pub node: Node,
+    /// Its lifecycle and liveness.
+    pub status: NodeStatus,
+    /// When its agent was last heard from (Control Plane clock), if ever.
+    pub last_seen_at: Option<Timestamp>,
+}
+
 /// The lifecycle and liveness of a node, as the Control Plane sees it.
 ///
 /// `Pending → Online ⇄ Offline`, and any state `→ Revoked`, which is terminal: a

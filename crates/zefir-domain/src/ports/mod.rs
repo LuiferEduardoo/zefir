@@ -38,8 +38,8 @@ pub use proxy::{
 pub use repository::{
     AlertChannelRepository, AlertQuery, AlertRepository, ApiTokenRepository, AuditRepository,
     DeploymentRepository, DomainRepository, InstanceRepository, MetricRollupRepository,
-    ProjectRepository, ReleaseRepository, RepositoryError, SecretRepository, ServiceRepository,
-    SessionRepository, ShedStateRepository, UserRepository, WebhookRepository,
+    NodeRepository, ProjectRepository, ReleaseRepository, RepositoryError, SecretRepository,
+    ServiceRepository, SessionRepository, ShedStateRepository, UserRepository, WebhookRepository,
 };
 pub use runtime::{
     BindMount, ContainerEvent, ContainerEventKind, ContainerId, ContainerInfo, ContainerRuntime,
@@ -60,9 +60,9 @@ pub use {
     repository::{
         MockAlertChannelRepository, MockAlertRepository, MockApiTokenRepository,
         MockAuditRepository, MockDeploymentRepository, MockDomainRepository,
-        MockInstanceRepository, MockMetricRollupRepository, MockProjectRepository,
-        MockReleaseRepository, MockSecretRepository, MockServiceRepository, MockSessionRepository,
-        MockShedStateRepository, MockUserRepository, MockWebhookRepository,
+        MockInstanceRepository, MockMetricRollupRepository, MockNodeRepository,
+        MockProjectRepository, MockReleaseRepository, MockSecretRepository, MockServiceRepository,
+        MockSessionRepository, MockShedStateRepository, MockUserRepository, MockWebhookRepository,
     },
     runtime::MockContainerRuntime,
     secrets::{MockPasswordHasher, MockSecretCipher},

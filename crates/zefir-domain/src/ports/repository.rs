@@ -8,9 +8,10 @@ use crate::monitor::{MetricSubject, Rollup};
 use crate::shedding::{ShedPolicy, ShedSnapshot};
 use crate::{
     AlertChannel, AlertChannelId, AlertRecord, ApiToken, ApiTokenId, AuditEntry, Deployment,
-    DeploymentEvent, DeploymentId, DomainId, EnvKey, Hostname, ImageRef, Project, ProjectId,
-    ProjectName, Release, ReleaseId, SealedSecret, Secret, SecretScope, Service, ServiceDomain,
-    ServiceId, ServiceInstance, ServiceName, Session, SessionId, Timestamp, User, UserId, Username,
+    DeploymentEvent, DeploymentId, DomainId, EnvKey, Hostname, ImageRef, Node, NodeId, NodeRecord,
+    NodeStatus, Project, ProjectId, ProjectName, Release, ReleaseId, SealedSecret, Secret,
+    SecretScope, Service, ServiceDomain, ServiceId, ServiceInstance, ServiceName, Session,
+    SessionId, Timestamp, User, UserId, Username,
 };
 
 /// A persistence failure.
@@ -360,6 +361,29 @@ pub trait MetricRollupRepository: Send + Sync {
     ) -> Result<Vec<Rollup>, RepositoryError>;
     /// Deletes rollups of buckets starting before `before`; returns how many.
     async fn delete_before(&self, before: Timestamp) -> Result<u64, RepositoryError>;
+}
+
+/// Stores the [`Node`]s of the fleet and their liveness (Control Plane side,
+/// `nodes` and `node_tags`).
+///
+/// Liveness updates are atomic and follow the domain transitions:
+/// [`Self::record_seen`] applies [`NodeStatus::connected`] and
+/// [`Self::record_disconnected`] applies [`NodeStatus::disconnected`], so a
+/// node revoked meanwhile stays revoked.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait NodeRepository: Send + Sync {
+    /// Records a new node, [`NodeStatus::Pending`] and never seen, with its tags.
+    async fn insert(&self, node: &Node) -> Result<(), RepositoryError>;
+    /// Loads a node.
+    async fn get(&self, id: NodeId) -> Result<Option<NodeRecord>, RepositoryError>;
+    /// Records that the node's agent holds a session and was heard from at `at`
+    /// (a revoked node keeps its status and last-seen time). Returns the new
+    /// status; [`RepositoryError::NotFound`] for an unknown node.
+    async fn record_seen(&self, id: NodeId, at: Timestamp) -> Result<NodeStatus, RepositoryError>;
+    /// Records that the node's session closed. Returns the new status;
+    /// [`RepositoryError::NotFound`] for an unknown node.
+    async fn record_disconnected(&self, id: NodeId) -> Result<NodeStatus, RepositoryError>;
 }
 
 /// Stores the Priority Shedding state and policy override of this node (agent
