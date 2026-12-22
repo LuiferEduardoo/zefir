@@ -8,6 +8,9 @@
 //! - [`HostNginx`] and [`ContainerNginx`] implement
 //!   [`zefir_domain::ports::NginxConfigSource`] with `nginx -T` on the host or
 //!   `docker exec <container> nginx -T`.
+//! - [`ProcHost`] implements [`zefir_domain::ports::HostInspector`] over
+//!   `/proc`: the host's own addresses and its listening TCP sockets with
+//!   their owning processes.
 //! - [`nginx::parse`] turns that output into a
 //!   [`zefir_domain::migration::NginxConfig`]; [`load`] does both.
 //!
@@ -15,9 +18,11 @@
 //! relabeled, and no nginx file is written.
 
 mod docker;
+mod host;
 pub mod nginx;
 mod source;
 
 pub use docker::DockerDiscovery;
+pub use host::{ProcHost, TcpSocket, parse_fib_trie, parse_if_inet6, parse_tcp_listeners};
 pub use nginx::{NginxParseError, parse};
 pub use source::{ContainerNginx, HostNginx, load};
