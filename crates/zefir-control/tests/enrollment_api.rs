@@ -40,6 +40,11 @@ struct Harness {
 }
 
 async fn harness(enrollment: bool) -> Harness {
+    harness_with(enrollment, None).await
+}
+
+/// A harness whose dashboard is served at `public_url`.
+async fn harness_with(enrollment: bool, public_url: Option<&str>) -> Harness {
     let pool = sqlite::open_in_memory(Schema::Control).await.unwrap();
     let nodes = Arc::new(SqliteNodeRepository::new(pool.clone()));
     let repos = Repositories {
@@ -72,6 +77,7 @@ async fn harness(enrollment: bool) -> Harness {
             tokens: enroll_tokens.clone(),
             issuer: ca.clone(),
             grpc_url: Some("https://cp.example:8444".to_owned()),
+            public_url: public_url.map(str::to_owned),
             policy: zefir_domain::EnrollPolicy::default(),
         });
     }
@@ -158,6 +164,23 @@ impl Harness {
             .unwrap();
         node
     }
+}
+
+#[tokio::test]
+async fn the_install_command_runs_install_sh_from_the_public_url() {
+    let h = harness_with(true, Some("https://zefir.example.com")).await;
+    let (status, created) = h.call("POST", "/nodes/enroll-tokens", None).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let token = created["token"].as_str().unwrap();
+    let ca = h.ca.as_ref().unwrap().fingerprint();
+    // The token travels in the environment, not on a command line.
+    assert_eq!(
+        created["install_command"],
+        format!(
+            "curl -fsSL https://zefir.example.com/install.sh | ZEFIR_ENROLL_TOKEN={token} \
+             sh -s -- --cp https://cp.example:8444 --ca-sha256 {ca}"
+        )
+    );
 }
 
 #[tokio::test]

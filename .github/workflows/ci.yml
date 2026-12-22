@@ -74,6 +74,15 @@ jobs:
           docker network ls -q --filter label=dev.zefir.test=true | xargs -r docker network rm
           docker image prune -af --filter label=dev.zefir.test=true
 
+  shellcheck:
+    name: shellcheck (deploy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck --version
+      # install.sh must stay POSIX sh (the tests run it under dash).
+      - run: shellcheck -s sh deploy/install.sh
+
   web:
     name: dashboard (check, test, build)
     runs-on: ubuntu-latest

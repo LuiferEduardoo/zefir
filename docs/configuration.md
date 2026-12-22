@@ -155,7 +155,7 @@ are not configuration: see [first run](api.md#auth-endpoints).
 | `auth.session_idle_secs` | `ZEFIR_AUTH_SESSION_IDLE_SECS` | `28800` (8 h) | A session expires after this long without a request. |
 | `auth.session_ttl_secs` | `ZEFIR_AUTH_SESSION_TTL_SECS` | `604800` (7 days) | A session expires this long after login, whatever its activity. |
 | `auth.cookie_secure` | `ZEFIR_AUTH_COOKIE_SECURE` | `true` | Send the cookie only over HTTPS (`Secure`, named `__Host-zefir_session`). Browsers accept it on `http://localhost` too; set `false` (cookie `zefir_session`) only for plain HTTP over a trusted network. |
-| `auth.public_url` | `ZEFIR_AUTH_PUBLIC_URL` | — | The dashboard's URL (`https://host[:port]`, no path). Cookie-authenticated requests sending an `Origin` must come from it; without it, the `Origin` must match the `Host` header. |
+| `auth.public_url` | `ZEFIR_AUTH_PUBLIC_URL` | — | The dashboard's URL (`https://host[:port]`, no path). Cookie-authenticated requests sending an `Origin` must come from it; without it, the `Origin` must match the `Host` header. An `https://` URL is also where the enrollment install command downloads [`install.sh`](multi-server.md#install-script). |
 
 ### TLS
 
@@ -214,7 +214,7 @@ zefir-control serve --with-agent                      # all-in-one mode
 
 `node token create` needs `[grpc]`: it creates the internal CA if needed and
 prints a one-time enrollment token with its expiry, the CA's SHA-256
-fingerprint, the gRPC URL and the `zefir-agent enroll` command, and audits
+fingerprint, the gRPC URL and the install command, and audits
 `enroll_token.create` (never the token). `node revoke` marks a remote node
 revoked and audits `node.revoke`; a running `serve` closes its session at the
 node's next heartbeat (the API closes it at once). See
@@ -253,7 +253,9 @@ visible to other local users). It writes the CA, the node certificate and its
 key (mode `0600`) to the `control_plane.*_file` paths and the node's identity
 to `agent.db`, and refuses to replace an existing identity or certificate
 without `--force`. See [multi-server](multi-server.md#3-enroll-the-node) for
-the setup.
+the setup; the [install script](multi-server.md#install-script) runs `enroll`
+and writes a minimal `/etc/zefir/agent.toml` (`data_dir`, `node_name`,
+`control_plane.url`) when there is none.
 
 ```toml
 data_dir = "/var/lib/zefir"

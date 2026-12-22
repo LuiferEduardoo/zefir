@@ -274,6 +274,34 @@ holding one can post as Zefir.
 - The external heartbeat URL (`heartbeat.url`) usually embeds a token: it is never
   logged, and an invalid URL is rejected without echoing it.
 
+## Node installer
+
+`deploy/install.sh` ([multi-server](multi-server.md#install-script)) runs as
+root on a new node, so:
+
+- It is served by the Control Plane at `GET /install.sh` without
+  authentication and contains no secret. The install command fetches it from
+  `auth.public_url` only when that is an `https://` URL; its trust is that
+  URL's TLS certificate (the web PKI), not the pinned fleet CA. Read it first
+  (`curl -fsSL …/install.sh | less`) if in doubt.
+- It downloads only over `https://` (`curl --proto =https`, redirects
+  included; `http://` mirrors are refused) and verifies the binary's SHA-256
+  against the release's `SHA256SUMS` before installing anything: a missing or
+  mismatching checksum aborts with nothing changed. Files are replaced
+  atomically.
+- The enrollment token reaches the script and `zefir-agent enroll` through
+  `ZEFIR_ENROLL_TOKEN`, never as an argument (arguments are visible to every
+  local user); it stays in the operator's shell history, but it is single-use
+  and expires (15 minutes by default). The script never prints it.
+- The agent runs as the unprivileged `zefir` user under a sandboxed systemd
+  unit (`NoNewPrivileges`, `ProtectSystem=strict` with only `/var/lib/zefir`
+  and `/run/zefir` writable, no capabilities, private `/tmp` and devices,
+  restricted address families). It is in the `docker` group to reach the
+  Docker socket, which is **root-equivalent** on the host: the sandbox limits
+  mistakes in the agent itself, not what the Docker API allows. The
+  configuration is `0640 root:zefir`, the TLS directory `0700` and its files
+  `0600`, owned by `zefir`.
+
 ## Caddy Admin API
 
 The Admin API can rewrite all routing (and therefore intercept all traffic), so it
@@ -310,3 +338,6 @@ must only be reachable by the agent:
 - Nodes registered with the manual PKI are not renewed automatically.
 - Revocation keeps the node's row: its name cannot be reused by a new node.
 - The internal CA certificate (10 years) has no rotation procedure yet.
+- Release binaries are not signed: `install.sh` checks them against
+  `SHA256SUMS` from the same release, which catches corruption and a mirror
+  serving other files but not a compromised release.

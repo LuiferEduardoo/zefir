@@ -44,6 +44,9 @@ pub struct EnrollmentPorts {
     /// The URL agents dial (`https://host:port`), shown in the install
     /// command; `None` if unknown.
     pub grpc_url: Option<String>,
+    /// The dashboard's public `https://` origin (`auth.public_url`), where a
+    /// new node downloads `install.sh`; `None` if unknown or not HTTPS.
+    pub public_url: Option<String>,
     /// The default token lifetime.
     pub policy: EnrollPolicy,
 }
@@ -52,6 +55,7 @@ impl std::fmt::Debug for EnrollmentPorts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EnrollmentPorts")
             .field("grpc_url", &self.grpc_url)
+            .field("public_url", &self.public_url)
             .field("policy", &self.policy)
             .finish_non_exhaustive()
     }
@@ -81,6 +85,8 @@ pub struct CreatedEnrollToken {
     pub ca_fingerprint: String,
     /// The URL agents dial, if known.
     pub grpc_url: Option<String>,
+    /// Where `install.sh` is served (the dashboard's public origin), if known.
+    pub public_url: Option<String>,
 }
 
 impl std::fmt::Debug for CreatedEnrollToken {
@@ -89,6 +95,7 @@ impl std::fmt::Debug for CreatedEnrollToken {
             .field("token", &self.token)
             .field("ca_fingerprint", &self.ca_fingerprint)
             .field("grpc_url", &self.grpc_url)
+            .field("public_url", &self.public_url)
             .finish_non_exhaustive()
     }
 }
@@ -96,14 +103,25 @@ impl std::fmt::Debug for CreatedEnrollToken {
 impl CreatedEnrollToken {
     /// The command that enrolls a node with this token, if the gRPC URL is
     /// known. It contains the token: show it once, never log it.
+    ///
+    /// With a public `https://` URL it downloads `install.sh` from the
+    /// Control Plane and runs it as root (it installs the agent, enrolls the
+    /// node and starts the service), the token passed through the
+    /// environment so it never appears in a command line; otherwise it is
+    /// the bare `zefir-agent enroll` for a node where the agent is installed.
     #[must_use]
     pub fn install_command(&self) -> Option<String> {
         let url = self.grpc_url.as_ref()?;
-        Some(format!(
-            "zefir-agent enroll --cp {url} --token {} --ca-sha256 {}",
-            self.plaintext.as_str(),
-            self.ca_fingerprint
-        ))
+        let token = self.plaintext.as_str();
+        let ca = &self.ca_fingerprint;
+        Some(match &self.public_url {
+            Some(public) => format!(
+                "curl -fsSL {}/install.sh | ZEFIR_ENROLL_TOKEN={token} sh -s -- --cp {url} \
+                 --ca-sha256 {ca}",
+                public.trim_end_matches('/')
+            ),
+            None => format!("zefir-agent enroll --cp {url} --token {token} --ca-sha256 {ca}"),
+        })
     }
 }
 
@@ -227,6 +245,7 @@ impl ControlPlane {
             plaintext,
             ca_fingerprint: ports.issuer.ca_fingerprint(),
             grpc_url: ports.grpc_url.clone(),
+            public_url: ports.public_url.clone(),
         })
     }
 

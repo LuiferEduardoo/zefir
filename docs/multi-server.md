@@ -89,8 +89,16 @@ token: zfe_…
 expires_at: 1767225600000
 ca_sha256: 3b1f…
 grpc_url: https://cp.example.com:8444
-install: zefir-agent enroll --cp https://cp.example.com:8444 --token zfe_… --ca-sha256 3b1f…
+install: curl -fsSL https://zefir.example.com/install.sh | ZEFIR_ENROLL_TOKEN=zfe_… sh -s -- --cp https://cp.example.com:8444 --ca-sha256 3b1f…
 ```
+
+The install command runs the [install script](#install-script) served by the
+Control Plane at `GET /install.sh`, from `auth.public_url` (an `https://` URL,
+see [configuration](configuration.md#dashboard-sign-in)). Without an
+`https://` `auth.public_url` it is the bare `zefir-agent enroll --cp … --token
+… --ca-sha256 …`, for a node where the agent is already installed; without
+`grpc.server_names` there is no command (`null`), and the CLI and the
+dashboard show one with a placeholder `--cp` address.
 
 The token is shown **once**: only its SHA-256 is stored. It expires after 15
 minutes by default (`ttl_secs` / `--ttl-mins`, 1 minute to 24 hours) and
@@ -102,8 +110,10 @@ expired ones are purged hourly.
 
 ### 3. Enroll the node
 
-On the new server, run the `install` command (as the user that will run the
-agent, with the agent's configuration if it has one):
+On the new server, as root, run the `install` command: the
+[install script](#install-script) installs the agent, runs `zefir-agent
+enroll` and starts the `zefir-agent` service. To enroll by hand instead (the
+agent already installed, with its configuration if it has one):
 
 ```bash
 export ZEFIR_ENROLL_TOKEN=zfe_…   # arguments are visible to other local users
@@ -401,6 +411,86 @@ systemctl restart zefir-control
 expiry, prints its id and writes `node.add` to the audit log. Remote nodes join
 the fleet when `serve` starts, so restart it after adding one from the command
 line. A node name is unique, and so is a certificate.
+
+## Install script
+
+`deploy/install.sh` (served at `GET /install.sh`, unauthenticated: it holds no
+secret) installs the agent on a Linux server with systemd and Docker. It is
+POSIX `sh` and runs as root:
+
+```bash
+curl -fsSL https://zefir.example.com/install.sh \
+  | ZEFIR_ENROLL_TOKEN=zfe_… sh -s -- --cp https://cp.example.com:8444 --ca-sha256 3b1f… \
+    [--name edge-1] [--tags prod,eu] [--force] [--version 0.1.0] [--dry-run]
+```
+
+It:
+
+1. checks its arguments, that it runs as root, systemd, and the `docker`
+   group (install Docker first); with `--cp` and a node that is not yet
+   enrolled, the token (`ZEFIR_ENROLL_TOKEN`, or `--token`) and
+   `--ca-sha256` must be set;
+2. detects the target (`x86_64` or `aarch64`, `gnu` or `musl`), downloads the
+   release binary and the release's `SHA256SUMS`, and verifies the binary's
+   SHA-256. A missing or mismatching checksum aborts before anything is
+   changed;
+3. creates the `zefir` system user (no login shell, home `/var/lib/zefir`),
+   `/etc/zefir` and `/var/lib/zefir` (`0750`, owned by `zefir`);
+4. installs `/usr/local/bin/zefir-agent` and
+   `/etc/systemd/system/zefir-agent.service` (`deploy/systemd/zefir-agent.service`),
+   each replaced atomically and only when it changed;
+5. with `--cp`, runs `zefir-agent enroll` (the token passed through the
+   environment, never on a command line) and hands `/var/lib/zefir` to
+   `zefir`; a node that is already enrolled (`/var/lib/zefir/tls/node.pem`)
+   is skipped unless `--force`;
+6. writes `/etc/zefir/agent.toml` (`0640`, `root:zefir`: `data_dir`, the
+   enrolled `node_name` and `control_plane.url`) only when it does not exist;
+7. runs `systemctl daemon-reload` and `systemctl enable zefir-agent`, then
+   restarts the service when the binary or the unit changed or the node was
+   just enrolled, and starts it otherwise.
+
+Re-running it is safe: it upgrades the binary and the unit, keeps
+`agent.toml` and the node's identity. Without `--cp` it installs the binary and
+the unit and stops there (nothing is enrolled or started). `--dry-run`
+downloads and verifies the release, then prints what it would change.
+
+| Variable | Meaning |
+|---|---|
+| `ZEFIR_ENROLL_TOKEN` | The enrollment token. |
+| `ZEFIR_VERSION` | The release to install (`--version`); default: the Control Plane's own version. |
+| `ZEFIR_RELEASE_URL` | Base URL of the releases (`https://`, or `file://` for a local copy), for a mirror. Default: `https://github.com/LuiferEduardoo/zefir/releases/download`. Plain `http://` is refused. |
+| `ZEFIR_TARGET` | The release target instead of the detected one (for example `aarch64-unknown-linux-musl`). |
+| `DESTDIR` | Stages every file under this directory and prints the system commands (user, ownership, enrollment, `systemctl`) instead of running them (tests, packaging). |
+
+A release `<version>` publishes, under `<base>/v<version>/`:
+
+```text
+zefir-agent-<version>-x86_64-unknown-linux-gnu
+zefir-agent-<version>-x86_64-unknown-linux-musl
+zefir-agent-<version>-aarch64-unknown-linux-gnu
+zefir-agent-<version>-aarch64-unknown-linux-musl
+SHA256SUMS            # `sha256sum` output for every file above
+```
+
+The checksums come from the same place as the binaries: they detect a corrupt
+or truncated download and a mirror serving other files, not a compromised
+release (see [security](security.md#node-installer)).
+
+The unit runs `zefir-agent run --config /etc/zefir/agent.toml` as `zefir`
+with the `docker` group, restarts it on failure and sandboxes it:
+`NoNewPrivileges`, `ProtectSystem=strict` with only `/var/lib/zefir` and
+`/run/zefir` writable (`StateDirectory`/`RuntimeDirectory`, the latter kept
+across restarts for the Caddy Admin API socket), no capabilities, private
+`/tmp` and devices, read-only kernel tunables and control groups, and
+`AF_UNIX`/`AF_INET`/`AF_INET6`/`AF_NETLINK` sockets only. Caddy is not
+installed by the script: run it as on any node
+([networking](networking.md#admin-api-exposure)). The agent connects to the
+Admin API socket as `zefir`, so give the socket mode `0666`
+(`-e 'CADDY_ADMIN=unix//run/zefir/caddy-admin.sock|0666'` with
+`-v /run/zefir/caddy:/run/zefir`, and `caddy.admin_socket =
+"/run/zefir/caddy/caddy-admin.sock"` in `agent.toml`): systemd keeps
+`/run/zefir` at mode `0750`, owned by `zefir`, so only root and `zefir` can
+reach it.
 
 ## Run the agent
 

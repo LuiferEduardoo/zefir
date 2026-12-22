@@ -52,7 +52,9 @@ credentials or token plaintexts, and neither does the dashboard:
 - A new API token and a rotated webhook secret are shown **once**, with a copy
   button.
 - A node enrollment token is shown **once**, inside the install command
-  (`zefir-agent enroll --cp … --token … --ca-sha256 …`), with a copy button. It is
+  (`curl -fsSL …/install.sh | ZEFIR_ENROLL_TOKEN=… sh -s -- --cp … --ca-sha256 …`,
+  or `zefir-agent enroll --cp … --token … --ca-sha256 …` when the server has no
+  `https://` `auth.public_url`), with a copy button. It is
   kept only in the open dialog: closing it (or leaving the page) forgets it; it
   is never written to browser storage. When the server has no
   `grpc.server_names` the command carries a placeholder `--cp` address to

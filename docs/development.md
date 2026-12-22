@@ -10,6 +10,7 @@ the testing conventions used across the Zefir workspace.
 | Rust (stable) | Everything | Installed via [rustup](https://rustup.rs). `rust-toolchain.toml` pins the `stable` channel with `clippy` and `rustfmt`. Edition 2024. |
 | Docker | Integration tests, running services | Only needed for `cargo test -- --ignored`. |
 | Node.js 22 + npm | Dashboard (`web/`) | Optional: `cargo build` works without it (the dashboard is then a placeholder page). See [dashboard](dashboard.md#building). |
+| ShellCheck | `deploy/install.sh` | Optional locally; CI runs `shellcheck -s sh deploy/install.sh`. |
 
 No database server is needed: Zefir uses SQLite (bundled through `sqlx`).
 
@@ -24,10 +25,14 @@ cargo fmt --all                                          # format
 ```
 
 For the dashboard, in `web/`: `npm ci`, then `npm run check`, `npm run test` and
-`npm run build` (see [dashboard](dashboard.md#development)).
+`npm run build` (see [dashboard](dashboard.md#development)). For the node
+installer: `shellcheck -s sh deploy/install.sh` (it must stay POSIX `sh`; the
+tests in `crates/zefir-control/tests/install_script.rs` run it under `dash`
+against a fake release, staged with `DESTDIR`).
 
 Run them all before every commit. CI (`.github/workflows/ci.yml`) runs the same
-checks in five jobs: `fmt`, `clippy`, `test`, `integration` and `web`.
+checks in six jobs: `fmt`, `clippy`, `test`, `integration`, `web` and
+`shellcheck`.
 
 ## Workspace layout
 

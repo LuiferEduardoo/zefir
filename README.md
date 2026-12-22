@@ -19,7 +19,8 @@ Zefir gives you the parts of a PaaS that actually matter on a $5–$40 VPS — *
 > rollout on every node; the dashboard has a Fleet page (per-node usage,
 > versions, certificate expiry, enrollment with a copyable install command),
 > a placement field, deploy targets, the node of every deployment and a node
-> filter for logs.
+> filter for logs; `install.sh`, served by the Control Plane, installs,
+> enrolls and starts a node's agent as a hardened systemd service.
 > See [Roadmap](#roadmap).
 
 ## Why Zefir?
@@ -98,8 +99,10 @@ The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](doc
 
 ## Quick start
 
-> There are no release binaries or installer yet; build from source. The steps below
-> run Zefir in all-in-one mode on one server.
+> No release binaries are published yet; build from source. The steps below
+> run Zefir in all-in-one mode on one server. Remote nodes are installed with
+> `install.sh` from a release ([multi-server](docs/multi-server.md#install-script)),
+> or by hand with a locally built `zefir-agent`.
 
 1. Run Caddy with its Admin API on a Unix socket (see
    [networking](docs/networking.md#admin-api-exposure)).
@@ -181,7 +184,7 @@ See [`docs/development.md`](docs/development.md) for details.
 - [Configuration](docs/configuration.md) — file, environment variables, commands
 - [Security](docs/security.md) — secrets, webhook signatures, tokens, notification credentials, Admin API exposure
 - [Networking, domains & TLS](docs/networking.md) — isolation model and Caddy integration
-- [Multi-server](docs/multi-server.md) — remote agents over mutual TLS, enrollment and certificate renewal, manual PKI walkthrough, `zefir-agent run`
+- [Multi-server](docs/multi-server.md) — remote agents over mutual TLS, enrollment and certificate renewal, the `install.sh` node installer and its systemd unit, manual PKI walkthrough, `zefir-agent run`
 - [Development](docs/development.md) — setup, commands, test conventions
 - [Plans & roadmap](docs/plans/)
 

@@ -2,6 +2,8 @@
 //! [`crate::app`].
 //!
 //! - `GET /healthz`: liveness, unauthenticated.
+//! - `GET /install.sh`: the node installer ([`INSTALL_SCRIPT`]),
+//!   unauthenticated.
 //! - `POST /api/v1/hooks/deploy/{project}/{service}`: signed deploy webhook
 //!   (HMAC-SHA256, see [`crate::webhook`]).
 //! - `GET /api/v1/auth/status`, `POST /api/v1/auth/{setup,login}`: dashboard
@@ -61,6 +63,26 @@ use crate::app::{
 use crate::webhook::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
 type AppState = Arc<ControlPlane>;
+
+/// The node installer, `deploy/install.sh`, compiled into the binary and
+/// served at `GET /install.sh` so a new node can run
+/// `curl -fsSL https://<control-plane>/install.sh | sh -s -- …` (the
+/// `install_command` of an enrollment token). It holds no secret.
+pub const INSTALL_SCRIPT: &str = include_str!("../../../../deploy/install.sh");
+
+/// `GET /install.sh`: plain text, so it can be read in a browser before it is
+/// piped into a shell; revalidated so an upgraded server serves its own copy.
+async fn install_script() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        INSTALL_SCRIPT,
+    )
+        .into_response()
+}
 type ApiResult<T> = Result<T, ApiError>;
 
 /// Builds the API router, with the embedded [`dashboard`] as its fallback.
@@ -146,6 +168,7 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
     let dashboard = dashboard::Dashboard::embedded();
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/install.sh", get(install_script))
         .nest("/api/v1", api)
         .fallback(move |request: Request| std::future::ready(dashboard.handle(&request)))
         .with_state(app)

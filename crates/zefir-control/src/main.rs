@@ -290,8 +290,8 @@ async fn create_enroll_token(
     let key = master_key(&config)?;
     let pool = open_control_db(&config).await?;
     let ca = load_ca(&pool, key.clone()).await?;
-    let app =
-        control_plane(&config, &pool, key)?.with_enrollment(enrollment_ports(&pool, ca, &settings));
+    let app = control_plane(&config, &pool, key)?
+        .with_enrollment(enrollment_ports(&config, &pool, ca, &settings)?);
     let created = app
         .create_enroll_token(NewEnrollToken {
             node_name: name.map(|name| name.as_str().to_owned()),
@@ -469,18 +469,25 @@ async fn load_ca(pool: &SqlitePool, key: MasterKey) -> Result<Arc<CertificateAut
     Ok(Arc::new(ca))
 }
 
-/// Node enrollment over `cp.db`, signed by `ca`.
+/// Node enrollment over `cp.db`, signed by `ca`. The install command
+/// downloads `install.sh` from `auth.public_url` when it is an `https://` URL.
 fn enrollment_ports(
+    config: &Config,
     pool: &SqlitePool,
     ca: Arc<CertificateAuthority>,
     settings: &GrpcSettings,
-) -> EnrollmentPorts {
-    EnrollmentPorts {
+) -> Result<EnrollmentPorts> {
+    let public_url = config
+        .auth_options()?
+        .public_origin
+        .filter(|origin| origin.starts_with("https://"));
+    Ok(EnrollmentPorts {
         tokens: Arc::new(SqliteEnrollTokenRepository::new(pool.clone())),
         issuer: ca,
         grpc_url: settings.url(),
+        public_url,
         policy: EnrollPolicy::default(),
-    }
+    })
 }
 
 fn control_plane(config: &Config, pool: &SqlitePool, key: MasterKey) -> Result<ControlPlane> {
@@ -788,10 +795,11 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         .with_shutdown(shutdown.clone());
     if let Some(remote) = &remote {
         app = app.with_enrollment(enrollment_ports(
+            config,
             &pool,
             Arc::clone(&remote.ca),
             &remote.settings,
-        ));
+        )?);
     }
     let app = Arc::new(app);
     app.start_fleet(local).await?;

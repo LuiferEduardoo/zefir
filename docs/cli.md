@@ -127,7 +127,7 @@ zefir rollback shop/api --target tag=eu
 ```
 
 `zefir nodes token create --name edge-2 --tag eu` prints a one-time token and
-the `zefir-agent enroll …` command to run on the new node (see
+the install command to run on the new node (see
 [enrollment](multi-server.md#enrollment)); `zefir nodes list` then shows it
 `online` once its agent connects.
 

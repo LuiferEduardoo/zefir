@@ -415,6 +415,24 @@ async fn healthz_needs_no_token_and_everything_else_does() {
 }
 
 #[tokio::test]
+async fn the_node_installer_is_served_without_a_token() {
+    let h = harness().await;
+    let request = Request::builder()
+        .uri("/install.sh")
+        .body(Body::empty())
+        .unwrap();
+    let response = h.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers();
+    assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+    assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(bytes, zefir_control::http::INSTALL_SCRIPT.as_bytes());
+    assert!(bytes.starts_with(b"#!/bin/sh\n"));
+}
+
+#[tokio::test]
 async fn the_dashboard_is_served_outside_the_api() {
     let h = harness().await;
     let (status, body, _) = h.call("GET", "/api/v1/no-such-route", None, None).await;

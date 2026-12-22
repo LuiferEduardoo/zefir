@@ -147,6 +147,7 @@ impl EnrollCp {
                 tokens: Arc::new(SqliteEnrollTokenRepository::new(db.pool.clone())),
                 issuer: ca.clone(),
                 grpc_url: Some(url.clone()),
+                public_url: None,
                 policy: EnrollPolicy::default(),
             }),
         );

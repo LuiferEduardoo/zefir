@@ -27,9 +27,9 @@ bearer tokens travel in headers.
 
 ## Authentication
 
-Every endpoint except `GET /healthz`, `GET /api/v1/auth/status`,
-`POST /api/v1/auth/{login,setup}` and the deploy webhook requires a principal,
-either:
+Every endpoint except `GET /healthz`, [`GET /install.sh`](#node-installer),
+`GET /api/v1/auth/status`, `POST /api/v1/auth/{login,setup}` and the deploy
+webhook requires a principal, either:
 
 - a **session** (the dashboard): the `__Host-zefir_session` cookie (or
   `zefir_session` when `auth.cookie_secure = false`) set by `login`/`setup`;
@@ -577,10 +577,24 @@ adds:
   "token": "zfe_…",                                  // shown only here
   "ca_sha256": "3b1f…",                              // the internal CA, pinned by the agent
   "grpc_url": "https://cp.example.com:8444",         // null without grpc.server_names
-  "install_command": "zefir-agent enroll --cp https://cp.example.com:8444 --token zfe_… --ca-sha256 3b1f…",
+  "install_command": "curl -fsSL https://zefir.example.com/install.sh | ZEFIR_ENROLL_TOKEN=zfe_… sh -s -- --cp https://cp.example.com:8444 --ca-sha256 3b1f…",
   "note": "the token is shown only once; it enrolls one node before it expires"
 }
 ```
+
+`install_command` runs the [node installer](#node-installer) from
+`auth.public_url`, the token passed in the environment rather than on a command
+line. When `auth.public_url` is not an `https://` URL it is
+`zefir-agent enroll --cp … --token zfe_… --ca-sha256 …` (for a node where the
+agent is installed), and it is `null` without `grpc.server_names`.
+
+### Node installer
+
+`GET /install.sh` (no authentication) serves `deploy/install.sh`, compiled into
+`zefir-control`, as `text/plain; charset=utf-8` (`Cache-Control: no-cache`,
+`X-Content-Type-Options: nosniff`). It holds no secret; it installs the agent,
+enrolls the node and starts its service (see
+[multi-server](multi-server.md#install-script)).
 
 Only the SHA-256 of a token is stored. `DELETE /nodes/{node}` revokes a remote
 node: it leaves the fleet, its session is closed and its certificates are
