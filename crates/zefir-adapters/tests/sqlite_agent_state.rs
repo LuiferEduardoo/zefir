@@ -540,6 +540,42 @@ async fn an_overfull_outbox_shrinks_to_a_smaller_bound() {
     assert_eq!(left, [5, 6, seq.get()]);
 }
 
+/// Concurrent appends from several connections of a WAL database (the agent's
+/// monitor, deployer and session write at once) all succeed: a deferred
+/// transaction that reads before it writes would fail with
+/// `SQLITE_BUSY_SNAPSHOT` instead of waiting for the lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_appends_on_a_file_database_all_succeed() {
+    const WRITERS: i64 = 8;
+    const APPENDS: i64 = 25;
+    let dir = tempfile::tempdir().unwrap();
+    let pool = sqlite::open(&dir.path().join("agent.db"), Schema::Agent, 4)
+        .await
+        .unwrap();
+    // Small enough that every writer also evicts.
+    let repo = SqliteOutboxRepository::new(pool, OutboxBound::new(64).unwrap());
+    let mut writers = tokio::task::JoinSet::new();
+    for writer in 0..WRITERS {
+        let repo = repo.clone();
+        writers.spawn(async move {
+            let mut seqs = Vec::new();
+            for i in 0..APPENDS {
+                let at = writer * APPENDS + i;
+                seqs.push(repo.append(&monitor(at), Timestamp::EPOCH).await?);
+            }
+            Ok::<_, RepositoryError>(seqs)
+        });
+    }
+    let mut seqs = Vec::new();
+    while let Some(result) = writers.join_next().await {
+        seqs.extend(result.unwrap().expect("every append succeeds"));
+    }
+    seqs.sort_unstable();
+    seqs.dedup();
+    assert_eq!(seqs.len(), usize::try_from(WRITERS * APPENDS).unwrap());
+    assert_eq!(repo.count().await.unwrap(), 64);
+}
+
 #[tokio::test]
 async fn a_corrupt_outbox_payload_is_reported() {
     let pool = agent_db().await;

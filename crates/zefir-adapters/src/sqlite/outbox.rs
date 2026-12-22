@@ -412,7 +412,9 @@ fn count_param(value: usize) -> i64 {
 /// [`OutboxBound`].
 ///
 /// Sequence numbers are the `AUTOINCREMENT` row ids of `outbox_events`, so they are
-/// never reused, even after every entry was acknowledged.
+/// never reused, even after every entry was acknowledged. Appends run in an
+/// immediate transaction, so concurrent writers on several connections queue
+/// on the write lock instead of failing.
 #[derive(Debug, Clone)]
 pub struct SqliteOutboxRepository {
     pool: SqlitePool,
@@ -442,7 +444,15 @@ impl OutboxRepository for SqliteOutboxRepository {
     ) -> Result<OutboxSeq, RepositoryError> {
         let kind = payload.kind();
         let json = encode(payload)?;
-        let mut tx = self.pool.begin().await.map_err(map_err)?;
+        // `BEGIN IMMEDIATE` takes the write lock up front (waiting up to the
+        // busy timeout). A deferred transaction would read the count first and
+        // then fail with `SQLITE_BUSY_SNAPSHOT`, without waiting, when another
+        // connection wrote in between.
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(map_err)?;
 
         let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM outbox_events")
             .fetch_one(&mut *tx)
