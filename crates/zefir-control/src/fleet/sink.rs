@@ -57,7 +57,8 @@ pub enum SnapshotOutcome {
 /// - a known deployment takes the snapshot's status, finish time and error,
 ///   unless it already finished (a finished deployment never changes);
 /// - events the Control Plane does not have yet are appended (an event is
-///   identified by its status, message and time);
+///   identified by its status, message and time; the store keeps them unique,
+///   so concurrent upserts of one snapshot record each event once);
 /// - a release that went live gets its `deployed_at` and digest.
 ///
 /// When a snapshot finishes a deployment as failed, the sink raises its deploy
@@ -198,9 +199,11 @@ impl ProgressSink {
             if event.deployment_id != deployment.id {
                 continue;
             }
+            // The read above only skips the events already known; the insert
+            // itself is idempotent, so another session of the same node
+            // upserting this snapshot at the same time cannot duplicate one.
             if known.insert((event.status, event.message.clone(), event.at.as_millis())) {
-                self.ports.deployments.append_event(&event).await?;
-                appended = true;
+                appended |= self.ports.deployments.append_event(&event).await?;
             }
         }
         Ok(appended)

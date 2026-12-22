@@ -2,6 +2,9 @@
 #![cfg(feature = "sqlite")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::str::FromStr;
+
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use zefir_adapters::sqlite::{
     self, Schema, SqliteDeploymentRepository, SqliteInstanceRepository, SqliteProjectRepository,
     SqliteReleaseRepository, SqliteServiceRepository,
@@ -233,6 +236,99 @@ async fn events_are_kept_in_order() {
         statuses
     );
     assert_eq!(events[2].message, "step 2");
+}
+
+#[tokio::test]
+async fn an_event_is_recorded_once_in_the_control_plane() {
+    let f = fixture().await;
+    let rel = release(f.services[0], "acme/api:1", 1);
+    f.releases.insert(&rel).await.unwrap();
+    let deploy = deployment(&rel, 1);
+    f.deployments.insert(&deploy).await.unwrap();
+    let event = DeploymentEvent {
+        deployment_id: deploy.id,
+        status: DeploymentStatus::Probing,
+        message: "probing".into(),
+        at: Timestamp::from_millis(10),
+    };
+
+    assert!(f.deployments.append_event(&event).await.unwrap());
+    assert!(!f.deployments.append_event(&event).await.unwrap());
+    // Concurrent writers of the same event record it once.
+    let (a, b) = tokio::join!(
+        f.deployments.append_event(&event),
+        f.deployments.append_event(&event)
+    );
+    assert!(!a.unwrap() && !b.unwrap());
+    // Any difference makes another event.
+    let later = DeploymentEvent {
+        at: Timestamp::from_millis(11),
+        ..event.clone()
+    };
+    assert!(f.deployments.append_event(&later).await.unwrap());
+    assert_eq!(
+        f.deployments.events(deploy.id).await.unwrap(),
+        [event, later]
+    );
+}
+
+#[tokio::test]
+async fn the_migration_drops_duplicate_events() {
+    let pool = control_at(8).await;
+    sqlx::query(
+        "INSERT INTO projects (id, name, created_at) VALUES ('p', 'shop', 0); \
+         INSERT INTO services (id, project_id, name, image, tier, stop_grace_ms, \
+         desired_state, created_at, updated_at) \
+         VALUES ('s', 'p', 'api', 'acme/api:1', 'normal', 0, 'running', 0, 0); \
+         INSERT INTO releases (id, service_id, image, created_at) VALUES ('r', 's', 'acme/api:1', 0); \
+         INSERT INTO deployments (id, service_id, release_id, status, started_at) \
+         VALUES ('d', 's', 'r', 'probing', 0); \
+         INSERT INTO deployment_events (deployment_id, status, message, at) VALUES \
+         ('d', 'queued', 'queued', 1), ('d', 'probing', 'probing', 2), \
+         ('d', 'probing', 'probing', 2), ('d', 'probing', 'again', 2);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::migrate!("./migrations/control")
+        .run(&pool)
+        .await
+        .unwrap();
+
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, message FROM deployment_events ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (1, "queued".to_owned()),
+            (2, "probing".to_owned()),
+            (4, "again".to_owned())
+        ]
+    );
+}
+
+/// Applies the control migrations up to `version` on a fresh in-memory database.
+async fn control_at(version: i64) -> sqlx::SqlitePool {
+    let options = SqliteConnectOptions::from_str("sqlite::memory:")
+        .unwrap()
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .connect_with(options)
+        .await
+        .unwrap();
+    sqlx::migrate!("./migrations/control")
+        .run_to(version, &pool)
+        .await
+        .unwrap();
+    pool
 }
 
 #[tokio::test]

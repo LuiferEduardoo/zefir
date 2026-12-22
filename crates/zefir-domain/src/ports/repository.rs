@@ -173,8 +173,11 @@ pub trait DeploymentRepository: Send + Sync {
     async fn list_recent(&self, limit: usize) -> Result<Vec<Deployment>, RepositoryError>;
     /// Every deployment that is not finished, oldest first.
     async fn list_active(&self) -> Result<Vec<Deployment>, RepositoryError>;
-    /// Appends a progress event.
-    async fn append_event(&self, event: &DeploymentEvent) -> Result<(), RepositoryError>;
+    /// Appends a progress event and returns `true`, or returns `false` when the
+    /// store keeps events unique and already holds the same one (deployment,
+    /// status, message and time). The Control Plane's store does, so an event
+    /// reported by two writers at once is still recorded once.
+    async fn append_event(&self, event: &DeploymentEvent) -> Result<bool, RepositoryError>;
     /// The events of a deployment, in order.
     async fn events(&self, id: DeploymentId) -> Result<Vec<DeploymentEvent>, RepositoryError>;
 }

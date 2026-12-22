@@ -309,10 +309,13 @@ impl DeploymentRepository for SqliteDeploymentRepository {
         .collect()
     }
 
-    async fn append_event(&self, event: &DeploymentEvent) -> Result<(), RepositoryError> {
-        sqlx::query(
+    /// The unique index `deployment_events_once` of `cp.db` makes the insert
+    /// idempotent there; `agent.db` (one writer per deployment) has no such
+    /// index and always records the event.
+    async fn append_event(&self, event: &DeploymentEvent) -> Result<bool, RepositoryError> {
+        let result = sqlx::query(
             "INSERT INTO deployment_events (deployment_id, status, message, at) \
-             VALUES (?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(event.deployment_id.to_string())
         .bind(event.status.as_str())
@@ -321,7 +324,7 @@ impl DeploymentRepository for SqliteDeploymentRepository {
         .execute(&self.pool)
         .await
         .map_err(map_err)?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
     }
 
     async fn events(&self, id: DeploymentId) -> Result<Vec<DeploymentEvent>, RepositoryError> {

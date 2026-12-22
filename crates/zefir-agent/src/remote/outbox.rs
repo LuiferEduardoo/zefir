@@ -114,9 +114,10 @@ impl DeploymentRepository for OutboxDeploymentRepository {
         self.inner.list_active().await
     }
 
-    async fn append_event(&self, event: &DeploymentEvent) -> Result<(), RepositoryError> {
-        self.inner.append_event(event).await?;
-        self.snapshot(event.deployment_id).await
+    async fn append_event(&self, event: &DeploymentEvent) -> Result<bool, RepositoryError> {
+        let recorded = self.inner.append_event(event).await?;
+        self.snapshot(event.deployment_id).await?;
+        Ok(recorded)
     }
 
     async fn events(&self, id: DeploymentId) -> Result<Vec<DeploymentEvent>, RepositoryError> {
