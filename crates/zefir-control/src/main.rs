@@ -54,6 +54,7 @@ use zefir_control::grpc::{
 };
 use zefir_control::monitoring::{HubPorts, MonitoringHub};
 use zefir_control::server::TlsConfig;
+use zefir_control::setup_token::SetupTokenFile;
 use zefir_domain::ports::Clock as _;
 use zefir_domain::{
     Actor, EnrollPolicy, NodeCertificate, NodeName, NodeTag, Scope, SecretValue, ValidationError,
@@ -257,7 +258,9 @@ async fn main() -> Result<()> {
             let password = read_password(password_stdin)?;
             let config = Config::load(cli.config.as_deref())?;
             let pool = open_control_db(&config).await?;
-            let app = control_plane(&config, &pool, master_key(&config)?)?;
+            // Creating a user removes the setup token file of a running server.
+            let app = control_plane(&config, &pool, master_key(&config)?)?
+                .with_setup_token_sink(Arc::new(SetupTokenFile::in_data_dir(&config.data_dir)));
             let user = app
                 .create_user(&username, SecretValue::new(password.as_bytes()))
                 .await?;
@@ -793,9 +796,12 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     external_heartbeat(config, &mut tasks, &shutdown)?;
     let key_for_fleet = key.clone();
     let hub_for_fleet = Arc::clone(&hub);
+    let setup_token = SetupTokenFile::in_data_dir(&config.data_dir);
+    let setup_token_path = setup_token.path().to_owned();
     let mut app = control_plane(config, &pool, key)?
         .with_monitoring(hub)
-        .with_shutdown(shutdown.clone());
+        .with_shutdown(shutdown.clone())
+        .with_setup_token_sink(Arc::new(setup_token));
     if let Some(remote) = &remote {
         app = app.with_enrollment(enrollment_ports(
             config,
@@ -814,12 +820,14 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     if recovered > 0 {
         info!(count = recovered, "recovered interrupted deployments");
     }
-    if let Some(token) = app.issue_setup_token().await? {
+    if app.issue_setup_token().await?.is_some() {
         // The operator needs it to create the first user from the dashboard;
-        // it is single-use and dies with the process or the first user.
+        // it is single-use and dies with the process or the first user. Its
+        // value is never logged: the journal is readable by more users.
         warn!(
-            "no user exists yet: open the dashboard and use this one-time setup token: {}",
-            token.as_str()
+            path = %setup_token_path.display(),
+            "no user exists yet: open the dashboard and use the one-time setup token from {} (readable by root and the service user)",
+            setup_token_path.display()
         );
         warn!("or create a user with `zefir-control user create --username <name>`");
     }

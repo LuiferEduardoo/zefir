@@ -235,9 +235,16 @@ is an administrator.
   Hashing runs off the async executor, at most 4 at once, so a burst of logins
   cannot exhaust memory. A login naming an unknown user still verifies a dummy
   hash, so response times do not reveal which usernames exist.
-- **First user**: while no user exists, `serve` logs a random one-time setup
-  token; `POST /auth/setup` needs it (constant-time comparison) and only works
-  once. `zefir-control user create` is the command-line alternative.
+- **First user**: while no user exists, `serve` generates a random one-time
+  setup token (256 bits) and writes it to `<data_dir>/setup-token`: atomically
+  (temporary file, then rename), mode `0600`, owned by the service user, so
+  only root and `zefir` can read it. It is **never logged** (the journal is
+  readable by `adm` and `systemd-journal` members; the log line only names the
+  file). Every start replaces it with a new token; creating a user (setup,
+  `zefir-control user create`, or a start with a user present) removes the
+  file. `POST /auth/setup` needs the token (constant-time comparison) and only
+  works once; it is public, but useless without the token. `zefir-control user
+  create` is the command-line alternative.
 - **Session cookie**: 256 random bits; only its SHA-256 is stored (`sessions`), with
   a separate public id for listings. `HttpOnly` (unreadable by scripts),
   `SameSite=Strict` (not sent on cross-site requests), `Path=/` and, by default,

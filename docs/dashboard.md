@@ -63,8 +63,10 @@ The loopback listener (`127.0.0.1:8443`) stays for the CLI and SSH tunnels.
 ## Signing in
 
 1. **First run.** While no user exists the dashboard opens the setup page. Paste the
-   one-time setup token printed in the server log (`WARN … setup token: …`; a
-   restart prints a new one) and choose the first administrator's username and
+   one-time setup token from `<data_dir>/setup-token` (`sudo cat
+   /var/lib/zefir/setup-token`: mode `0600`, readable by root and the `zefir`
+   user; the server log only says where it is; a restart writes a new one; the
+   file is removed once a user exists) and choose the first administrator's username and
    password (12+ characters). `zefir-control user create` is the command-line
    alternative.
 2. **Login.** A session cookie (`__Host-zefir_session`, or `zefir_session` with

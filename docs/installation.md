@@ -240,10 +240,10 @@ journalctl -u zefir-control -f
    ```
 
    or in the dashboard's setup page with the one-time setup token the server
-   logs while no user exists:
+   writes while no user exists (removed once a user exists):
 
    ```bash
-   journalctl -u zefir-control | grep 'setup token'
+   sudo cat /var/lib/zefir/setup-token
    ```
 
 2. **Open the dashboard** through an SSH tunnel (the API listens on

@@ -101,13 +101,17 @@ A session listing item: `{"id", "created_at", "last_seen_at", "expires_at",
 cookie value.
 
 Endpoints marked *session* answer `403` to API tokens. The `ip` of a session and
-the address used for login throttling are the TCP peer's: behind a reverse proxy
-they are the proxy's (forwarded headers are not trusted).
+the address used for login throttling are the TCP peer's, except on the
+[proxy listener](security.md#transport), where they are the last
+`X-Forwarded-For` entry set by Zefir's Caddy (the header is never trusted on
+`listen`).
 
-**First run.** While no user exists, `zefir-control serve` logs a one-time
-**setup token** (`WARN … setup token: …`); the dashboard asks for it to create the
-first admin. It is valid until a user exists or the process restarts (a new one is
-logged). `zefir-control user create --username admin` creates a user from the
+**First run.** While no user exists, `zefir-control serve` writes a one-time
+**setup token** to `<data_dir>/setup-token` (mode `0600`, `sudo cat
+/var/lib/zefir/setup-token`); the dashboard asks for it to create the first
+admin. It is never logged. It is valid until a user exists or the process
+restarts (a new one replaces the file); the file is removed once a user
+exists. `zefir-control user create --username admin` creates a user from the
 command line instead (it prompts for the password, or reads it from stdin with
 `--password-stdin`).
 

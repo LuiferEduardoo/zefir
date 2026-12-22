@@ -22,6 +22,7 @@
 //! - [`server`]: the listeners: plain HTTP or HTTPS (rustls), and the
 //!   proxy-only Unix socket for Caddy.
 //! - [`edge`]: the dashboard route in Caddy (`[dashboard] publish`).
+//! - [`setup_token`]: the first-run setup token file, `<data_dir>/setup-token`.
 
 pub mod agent;
 pub mod app;
@@ -32,5 +33,6 @@ pub mod grpc;
 pub mod http;
 pub mod monitoring;
 pub mod server;
+pub mod setup_token;
 pub mod tokens;
 pub mod webhook;

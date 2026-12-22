@@ -40,7 +40,7 @@ use crate::fleet::{AgentDirectory, DirectoryEntry, FleetServer, NoDefaultNode};
 use crate::monitoring::MonitoringHub;
 use crate::webhook::WebhookError;
 
-pub use accounts::{ClientInfo, SessionGrant};
+pub use accounts::{ClientInfo, SessionGrant, SetupTokenSink};
 pub use audit::{AuditEvent, anonymous};
 pub use auth::{Credentials, NewToken, Principal};
 pub use catalog::{PlacementInput, ProbeInput, ProjectInput, ServiceInput, VolumeInput};
@@ -235,6 +235,8 @@ pub struct ControlPlane {
     throttle: Mutex<LoginThrottle>,
     /// The first-run setup token, while no user exists.
     setup_token: Mutex<Option<Zeroizing<String>>>,
+    /// Where the setup token is handed to the operator, if anywhere.
+    setup_sink: Option<Arc<dyn SetupTokenSink>>,
     /// Serializes first-run setups.
     setup_lock: tokio::sync::Mutex<()>,
     /// Serializes desired-state pushes, so each node gets them in order.
@@ -285,6 +287,7 @@ impl ControlPlane {
             tasks: Mutex::new(JoinSet::new()),
             throttle: Mutex::new(LoginThrottle::new()),
             setup_token: Mutex::new(None),
+            setup_sink: None,
             setup_lock: tokio::sync::Mutex::new(()),
             desired_push: tokio::sync::Mutex::new(()),
             dummy_hash: OnceCell::new(),
@@ -292,6 +295,15 @@ impl ControlPlane {
             log_slots: Arc::new(Semaphore::new(MAX_LOG_STREAMS)),
             shutdown: CancellationToken::new(),
         }
+    }
+
+    /// Hands the first-run setup token to the operator through `sink`
+    /// (published when issued, cleared once a user exists; see
+    /// [`Self::issue_setup_token`]).
+    #[must_use]
+    pub fn with_setup_token_sink(mut self, sink: Arc<dyn SetupTokenSink>) -> Self {
+        self.setup_sink = Some(sink);
+        self
     }
 
     /// Ends live streams (logs) when `shutdown` is cancelled, so a graceful

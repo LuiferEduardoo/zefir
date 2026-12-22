@@ -29,6 +29,25 @@ pub struct ClientInfo {
     pub user_agent: Option<String>,
 }
 
+/// Where the first-run setup token is handed to the operator (the server's
+/// `<data_dir>/setup-token` file, [`crate::setup_token::SetupTokenFile`]).
+/// The token is never logged.
+pub trait SetupTokenSink: Send + Sync {
+    /// Makes `token` readable by the operator, replacing any previous one.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be published.
+    fn publish(&self, token: &str) -> Result<(), String>;
+
+    /// Removes the published token, if any.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be removed.
+    fn clear(&self) -> Result<(), String>;
+}
+
 /// A new session: the stored session, its user and the cookie value, which is
 /// never stored and is only sent back in `Set-Cookie`.
 #[derive(Debug)]
@@ -70,22 +89,41 @@ impl ControlPlane {
     }
 
     /// If no user exists, generates the one-time setup token (replacing any
-    /// previous one) and returns it so the server can log it. It is valid until
-    /// a user exists or the process restarts.
+    /// previous one), publishes it through the [`SetupTokenSink`] and returns
+    /// it. It is valid until a user exists or the process restarts. When a user
+    /// exists, a previously published token is cleared instead.
     ///
     /// # Errors
     ///
-    /// `Internal` storage or RNG failure.
+    /// `Internal` storage, RNG or publishing failure.
     pub async fn issue_setup_token(&self) -> Result<Option<Zeroizing<String>>, AppError> {
         if !self.setup_required().await? {
+            self.clear_setup_token();
             return Ok(None);
         }
         let token = random_secret()?;
+        if let Some(sink) = &self.setup_sink {
+            sink.publish(&token).map_err(AppError::Internal)?;
+        }
         *self
             .setup_token
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token.clone());
         Ok(Some(token))
+    }
+
+    /// Forgets the setup token and clears the published one (a failure is
+    /// logged: the token no longer works once a user exists).
+    fn clear_setup_token(&self) {
+        *self
+            .setup_token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        if let Some(sink) = &self.setup_sink
+            && let Err(err) = sink.clear()
+        {
+            warn!(error = %err, "cannot remove the published setup token");
+        }
     }
 
     /// Creates the first user with the setup token and signs it in.
@@ -117,10 +155,6 @@ impl ControlPlane {
             return Err(AppError::Unauthorized("bad setup token".to_owned()));
         }
         let user = self.create_user(username, password).await?;
-        *self
-            .setup_token
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         info!(user = %user.username, "first user created by setup");
         self.start_session(user, client).await
     }
@@ -151,6 +185,8 @@ impl ControlPlane {
         };
         self.repos.users.insert(&user).await?;
         info!(user = %user.username, "user created");
+        // A user exists: the setup token is useless from now on.
+        self.clear_setup_token();
         Ok(user)
     }
 
