@@ -1,6 +1,6 @@
 # 0004 — One-line installer
 
-**Status: DRAFT, awaiting the owner's approval. Nothing here is implemented.**
+**Status: APPROVED (2026-12-22) with the decisions below. P1–P2 in progress; P3–P4 not started.**
 
 ## Context
 
@@ -178,9 +178,11 @@ If step 3 times out, the banner still prints the URL and token, plus: the certif
 
 Each line is one atomic commit that builds with `CARGO_BUILD_JOBS=4` and passes fmt, clippy and tests. Docs ship with the code they describe.
 
+Done units are marked ✅.
+
 **P1 — Releases**
-1. `build(control)`: `build.rs` failing without `web/build/index.html` when `ZEFIR_REQUIRE_DASHBOARD=1`. Tests: none in Rust (build script); exercised by the release workflow and a CI step that builds with the variable after `npm run build`. Docs: `development.md` (release builds).
-2. `ci(release)`: `.github/workflows/release.yml` (check, web, musl matrix, draft-then-publish, `workflow_dispatch` rehearsal); `Cargo.toml` release profile untouched unless the musl build needs it. Verified by a rehearsal run producing all assets. Docs: `development.md` (cutting a release), `installation.md#release-assets`.
+1. ✅ `build(control)`: `build.rs` failing without `web/build/index.html` when `ZEFIR_REQUIRE_DASHBOARD=1`. Tests: none in Rust (build script); exercised by the release workflow and a CI step that builds with the variable after `npm run build`. Docs: `development.md` (release builds).
+2. ✅ `ci(release)`: `.github/workflows/release.yml` (check, web, musl matrix, draft-then-publish, `workflow_dispatch` rehearsal); `Cargo.toml` release profile untouched unless the musl build needs it. Verified by a rehearsal run producing all assets. Docs: `development.md` (cutting a release), `installation.md#release-assets`.
 3. `feat(deploy)`: `install.sh` always downloads the `-musl` target; truncation-safe `main`. Tests: `install_script.rs` (asset name on a glibc-looking host, `ZEFIR_TARGET` override). Docs: `installation.md`, `multi-server.md#install-script`.
 
 **P2 — Control Plane on the domain**
@@ -225,8 +227,24 @@ Recorded while implementing.
 
 | # | Plan | Implemented | Why |
 |---|---|---|---|
+| 1 | Unit 2: four jobs (check, web, build, publish). | Five: an `assemble` job (always runs) adds `install.sh`, writes and checks `SHA256SUMS` and keeps the whole release as a workflow artifact; `publish` (tags only) attests, drafts and publishes it. | A `workflow_dispatch` rehearsal then produces exactly the assets a tag would publish, including `SHA256SUMS`. |
+| 2 | Unit 2: "verified by a rehearsal run producing all assets". | Not run yet: the workflow was checked statically with `actionlint` 1.7.12 (shellcheck included). The first `workflow_dispatch` run is the rehearsal, and the musl build of `aws-lc-sys` is proven there. | GitHub Actions cannot run locally. |
 
-## Open decisions for the owner
+## Approved decisions
+
+Approved by the owner on 2026-12-22:
+
+1. **Signing**: GitHub artifact attestations (`actions/attest-build-provenance`) plus `SHA256SUMS`.
+2. **No domain**: piped without a terminal and without `--domain`, the installer fails with the exact command to run; `--no-domain` exists for an explicit loopback-only install.
+3. **Domain required**: the interactive installer requires a domain for all-in-one (no empty domain).
+4. **Docker auto-install**: on by default, with an opt-out (`--no-install-docker`).
+5. **Supported distributions**: tier 1 Ubuntu 22.04/24.04 and Debian 12/13, tier 2 Rocky/Alma 9 and Fedora; others are warned.
+6. **gRPC `:8444`**: today's behaviour is kept: it opens when a domain is set.
+7. **First admin**: the setup token, used in the browser.
+8. **Allocator**: musl's default allocator, no new dependency.
+9. **`install.sh` copies**: the Control Plane's embedded copy and the GitHub release copy differ only in the version.
+
+## Open decisions for the owner (as drafted)
 
 1. **Signing**: `SHA256SUMS` only (minimum), GitHub artifact attestations (recommended: keyless, no key to guard, verifiable with `gh`), cosign keyless, or minisign with an owner-held key (the only one `install.sh` could verify itself, if minisign is present)?
 2. **No domain**: when piped without a terminal and without `--domain`, fail with the command to run (recommended), or install loopback-only like today and print the SSH-tunnel instructions? Should `--no-domain` exist at all?
