@@ -1,10 +1,7 @@
 # Installation
 
-> Draft (plan 0002, unit 26). Unit 28 completes it with the migration
-> executor (`docs/migration.md`) and the final quick start.
-
-`zefir install` sets up Zefir on a Linux server with systemd and Docker, in
-one of two modes:
+`zefir install` sets up Zefir on a Linux server with systemd and Docker, as a
+hardened systemd service, in one of two modes:
 
 | Mode | Runs | Use it for |
 |---|---|---|
@@ -16,28 +13,92 @@ Run it as root. With a terminal it is a full-screen installer; with flags
 summary is confirmed** (or `--yes` is given); `--dry-run` prints every change
 instead of making it.
 
+> No release workflow publishes binaries yet (see
+> [known limitations](#known-limitations)): today, build them from source.
+
+## Quick path
+
+**A single server** (all-in-one):
+
+```bash
+# 1. Binaries (from source until releases are published)
+cargo build --release -p zefir-cli -p zefir-control -p zefir-agent
+sudo install -m 755 target/release/zefir target/release/zefir-control \
+  target/release/zefir-agent /usr/local/bin/
+
+# 2. Install (interactive), or unattended with flags
+sudo zefir install
+sudo zefir install --mode all-in-one --domain cp.example.com \
+  --acme-email ops@example.com --yes
+
+# 3. First administrator (the installer does not create one)
+sudo -u zefir zefir-control --config /etc/zefir/zefir.toml user create --username admin
+```
+
+**Another server joining the fleet** (agent): on the Control Plane create an
+enrollment token, then run the command it prints on the new server:
+
+```bash
+zefir nodes token create --name edge-1 --tag prod
+# on the new server, as root:
+curl -fsSL https://zefir.example.com/install.sh \
+  | ZEFIR_ENROLL_TOKEN=zfe_… sh -s -- --cp https://cp.example.com:8444 --ca-sha256 3b1f…
+```
+
 ## Getting the binaries
 
 `zefir install` installs services, not binaries: the binary of the chosen
 mode must already be at `/usr/local/bin/zefir-control` (all-in-one) or
 `/usr/local/bin/zefir-agent` (agent); the checks screen fails otherwise.
 
-- **From a release**: `install.sh` (served by every Control Plane at
-  `GET /install.sh`, see [multi-server](multi-server.md#install-script))
-  downloads and verifies the binaries. When its standard input is a
-  terminal it installs `zefir`, `zefir-control` and `zefir-agent` (each
-  checked against the release's `SHA256SUMS`) and hands over to
-  `zefir install`, passing `--cp`, `--ca-sha256`, `--name`, `--tags` and
-  `--force` along (with `--cp`, as `--mode agent`) and the token through
-  `ZEFIR_ENROLL_TOKEN`. Piped (`curl … | sh`) it runs its own
-  non-interactive agent installation; `ZEFIR_INTERACTIVE=0` forces that,
-  `ZEFIR_INTERACTIVE=1` forces the hand-over.
+### From a release: `install.sh`
 
-  ```bash
-  curl -fsSLO https://cp.example.com/install.sh && sudo sh install.sh
-  ```
-- **From source**: `cargo build --release -p zefir-cli -p zefir-control -p zefir-agent`,
-  then copy `zefir-control` and `zefir-agent` to `/usr/local/bin`.
+`deploy/install.sh` (POSIX `sh`, served by every Control Plane at
+`GET /install.sh`, see [multi-server](multi-server.md#install-script))
+downloads the binaries and verifies each one against the release's
+`SHA256SUMS` before installing anything. What it does depends on its
+standard input:
+
+| How it runs | What happens |
+|---|---|
+| `curl … \| sh` (stdin is not a terminal), or `ZEFIR_INTERACTIVE=0` | Non-interactive **agent** installation: downloads `zefir-agent`, creates the user, the directories and the unit, enrolls (with `--cp`) and starts the service. |
+| `sh install.sh` from a terminal (`ZEFIR_INTERACTIVE=auto`, the default), or `ZEFIR_INTERACTIVE=1` | **Hand-over**: installs `zefir`, `zefir-control` and `zefir-agent`, then `exec`s `zefir install`, passing `--cp` (as `--mode agent --cp …`), `--ca-sha256`, `--name`, `--tags` and `--force` along, and the token through `ZEFIR_ENROLL_TOKEN`. Without `--cp` the installer asks for the mode. |
+
+```bash
+# Interactive: download first, so stdin stays the terminal
+curl -fsSLO https://cp.example.com/install.sh && sudo sh install.sh
+```
+
+All-in-one is only reachable through the hand-over (or `zefir install`
+directly); the piped path always installs an agent. `install.sh --help`
+lists every option (`--version`, `--dry-run`, …) and variable
+(`ZEFIR_RELEASE_URL`, `ZEFIR_TARGET`, …).
+
+### Release assets
+
+A release `<version>` is expected under
+`https://github.com/LuiferEduardoo/zefir/releases/download/v<version>/`
+(`ZEFIR_RELEASE_URL` replaces the base for a mirror; `https://` or `file://`
+only):
+
+```text
+zefir-agent-<version>-<arch>-unknown-linux-<gnu|musl>     # every node
+zefir-<version>-<arch>-unknown-linux-<gnu|musl>           # the CLI and installer (hand-over)
+zefir-control-<version>-<arch>-unknown-linux-<gnu|musl>   # the Control Plane (hand-over)
+SHA256SUMS                                                # sha256sum output for every file above
+```
+
+`<arch>` is `x86_64` or `aarch64`; `musl` is chosen when `/lib/ld-musl-*`
+exists (`ZEFIR_TARGET` overrides the detection). The default version is the
+Control Plane's own, so a node gets the agent matching its Control Plane.
+
+### From source
+
+```bash
+cargo build --release -p zefir-cli -p zefir-control -p zefir-agent
+sudo install -m 755 target/release/zefir target/release/zefir-control \
+  target/release/zefir-agent /usr/local/bin/
+```
 
 ## The interactive installer
 
@@ -50,8 +111,8 @@ sudo zefir install
 | Welcome | Choose all-in-one or agent. |
 | System checks | Architecture (`x86_64`, `aarch64`), root, systemd, Docker reachable, ports 80 and 443 (and 8443, 8444 all-in-one) free or held by nginx, free disk in the data directory (fails below 1 GiB, warns below 5 GiB), the binary of the mode, and where nginx runs. A failed check blocks the installation; `r` checks again. |
 | Configuration | All-in-one: domain (the Control Plane's public name, dialed by agents), ACME email, data directory. Agent: Control Plane URL, enrollment token (masked), CA fingerprint, node name, ACME email, data directory. Invalid values are reported on their field. |
-| Migration | Shown when Docker runs containers Zefir does not manage: each candidate with its image, service name, domains, port, volumes, secret-looking variables, classification (`ready`, `needs_review`, `unsupported`) and every finding with the exact nginx directive. Answer **Migrate all**, **Choose services** (space ticks a candidate; unsupported ones cannot be ticked) or **Skip**. |
-| Summary | Every change, in order, with the exact command or file; what is kept (existing configuration, key, identity, Caddy container); the migration and, for a partial one, what to review in the sites nginx keeps. Enter applies it. |
+| Migration | Shown when Docker runs containers Zefir does not manage: each candidate with its image, service name, domains, port, volumes, secret-looking variables, classification (`ready`, `needs_review`, `unsupported`) and every finding with the exact nginx directive. Answer **Migrate all**, **Choose services** (space ticks a candidate; unsupported ones cannot be ticked) or **Skip** (the default). See [migration](migration.md). |
+| Summary | Every change, in order, with the exact command or file; what is kept (existing configuration, key, identity, Caddy container); the migration, its downtime and, for a partial one, what to review in the sites nginx keeps. Enter applies it. |
 | Installation | Each step as it runs, its output, then the migration. |
 
 On exit it prints the equivalent non-interactive command, so the same
@@ -63,7 +124,7 @@ quits (except while the installation runs).
 
 ## Without a terminal
 
-Every screen has a flag; without a terminal (or with `--yes` or `--no-tui`)
+Every screen has a flag. Without a terminal (or with `--yes` or `--no-tui`)
 `zefir install` prints the checks, the candidates and the summary, and
 applies it only with `--yes`:
 
@@ -85,32 +146,32 @@ sudo ZEFIR_ENROLL_TOKEN=zfe_… zefir install --mode agent \
 | `--data-dir DIR` | Data directory (default `/var/lib/zefir`); another one gets a systemd drop-in that makes it writable. |
 | `--cp URL`, `--ca-sha256 HEX`, `--name NAME`, `--tags A,B`, `--force` | Agent enrollment, as for `zefir-agent enroll`. |
 | `--token TOKEN` | The enrollment token; prefer `ZEFIR_ENROLL_TOKEN` (arguments are visible to other local users). `ZEFIR_TOKEN`, the API token of the other commands, is never used. |
-| `--migrate all\|none\|NAMES` | Containers to migrate, by container name or `project/service` (default `none`). |
-| `--nginx-port PORT` | Port nginx keeps serving the sites that are not migrated on, behind Caddy (default 8080; decision 6 of plan 0002): on the `zefir-edge` network's gateway for a host nginx, inside the container for an nginx container. |
+| `--migrate all\|none\|NAMES` | Containers to migrate, by container name or `project/service`, comma-separated (default `none`). |
+| `--nginx-port PORT` | Port nginx keeps serving the sites that are not migrated on, behind Caddy (default 8080): on the `zefir-edge` network's gateway for a host nginx, inside the container for an nginx container. |
 | `--yes`, `-y` | Apply without asking. |
 | `--dry-run` | Print every change instead of making it. |
 | `--no-tui` | Never start the full-screen interface. |
 
 Without `--yes` it exits with status 1 after the summary, having changed
-nothing.
+nothing. Migrating on an agent node also needs the Control Plane's API:
+`--url` (or `ZEFIR_URL`) and an admin API token in `ZEFIR_TOKEN`.
 
 ## What it changes
 
-Like `install.sh`, every step is idempotent: re-running upgrades the unit,
-keeps existing configuration files, the master key and an enrolled identity.
+Every step is idempotent: re-running upgrades the unit and keeps existing
+configuration files, the master key and an enrolled identity.
 
 1. The `zefir` system user (no login shell, home in the data directory).
 2. `/etc/zefir` (`0755`) and the data directory (`0750`, owned by `zefir`).
-3. The systemd unit, replaced only when it differs:
-   `deploy/systemd/zefir-control.service` or `zefir-agent.service` (both run
-   as `zefir` with the `docker` group, sandboxed; see
-   [security](security.md)).
+3. The systemd unit, replaced only when it differs (see
+   [systemd units](#systemd-units)).
 4. `/run/zefir` (`0750`, `zefir`) and `/run/zefir/caddy`, the `zefir-edge`
    network (labeled `dev.zefir.managed=true`) and, when ports 80 and 443 are
    free, the Caddy edge container `zefir-caddy` (`caddy:2`, restarted unless
-   stopped, labeled `dev.zefir.infra=caddy`, Admin API on
-   `/run/zefir/caddy/caddy-admin.sock` with mode `0666` and no TCP listener,
-   as in [networking](networking.md#admin-api-exposure)). An existing
+   stopped, labeled `dev.zefir.infra=caddy`, volumes `zefir-caddy-data` and
+   `zefir-caddy-config`, Admin API on `/run/zefir/caddy/caddy-admin.sock`
+   with mode `0666` and no TCP listener, as in
+   [networking](networking.md#admin-api-exposure)). An existing
    `zefir-caddy` is kept. When nginx holds 80/443, Caddy is not started:
    the migration hands the ports over.
 5. All-in-one: `zefir-control keygen --out /etc/zefir/master.key` (back it
@@ -131,32 +192,133 @@ keeps existing configuration files, the master key and an enrolled identity.
    ```
 
    Agent: `zefir-agent enroll` (token through the environment) unless the
-   node is enrolled, then `/etc/zefir/agent.toml` when absent (`data_dir`,
-   the enrolled `node_name`, `control_plane.url`, `caddy.acme_email`).
+   node is enrolled (`<data_dir>/tls/node.pem`, or `--force`), then
+   `/etc/zefir/agent.toml` when absent (`data_dir`, the enrolled
+   `node_name`, `control_plane.url`, `caddy.acme_email`).
 6. `systemctl daemon-reload`, `enable` and `restart` of the service.
+7. The [migration](migration.md), when one was chosen.
 
-After an all-in-one installation, create the first administrator
-(`sudo -u zefir zefir-control --config /etc/zefir/zefir.toml user create
---username admin`) and open the dashboard through an SSH tunnel to
-`127.0.0.1:8443` (the installer does not publish the dashboard on the
-domain yet).
+### systemd units
 
-## Migration from Docker + nginx
+| Unit | Mode | `ExecStart` |
+|---|---|---|
+| `/etc/systemd/system/zefir-control.service` (`deploy/systemd/zefir-control.service`) | all-in-one | `zefir-control --config /etc/zefir/zefir.toml serve --with-agent` |
+| `/etc/systemd/system/zefir-agent.service` (`deploy/systemd/zefir-agent.service`) | agent | `zefir-agent run --config /etc/zefir/agent.toml` |
 
-When it finds containers Zefir does not manage, the installer plans their
-migration (read-only): it reads nginx's configuration with `nginx -T` on the
-host, or `docker exec <container> nginx -T` when nginx runs in a container
-whose image is `nginx`, `nginx-unprivileged` or `openresty` (any registry,
-namespace, tag or digest), and matches each site to the container its
-`proxy_pass` reaches. The planning rules are described in
-[plan 0002](plans/0002-multi-server.md#migration-from-docker--nginx).
+Both run as `zefir` with the `docker` group, restart on failure and are
+sandboxed (`NoNewPrivileges`, `ProtectSystem=strict` with only the data
+directory and `/run/zefir` writable, no capabilities; see
+[security](security.md#node-installer)). A non-default data directory gets
+`<unit>.service.d/data-dir.conf` with its `ReadWritePaths`.
 
-The confirmed choice is handed to the migration executor after the
-installation steps: it backs everything up, hands ports 80/443 from nginx to
-Caddy, migrates each selected service and restores any that fails; see
-[migration](migration.md). Its checks run before the summary can be
-confirmed (a refused check names why, and nothing changes); the summary
-states the downtime of `stop-first` services and the port hand-over.
-`zefir migrate rollback` undoes a migration, `zefir migrate finalize`
-removes the old containers. On an agent node, `--url` (or `ZEFIR_URL`) and
-`ZEFIR_TOKEN` (an admin API token) are required to migrate.
+```bash
+systemctl status zefir-control        # or zefir-agent
+journalctl -u zefir-control -f
+```
+
+## After installing (all-in-one)
+
+1. **Create the first administrator.** Either on the command line:
+
+   ```bash
+   sudo -u zefir zefir-control --config /etc/zefir/zefir.toml user create --username admin
+   ```
+
+   or in the dashboard's setup page with the one-time setup token the server
+   logs while no user exists:
+
+   ```bash
+   journalctl -u zefir-control | grep 'setup token'
+   ```
+
+2. **Open the dashboard** through an SSH tunnel (the API listens on
+   `127.0.0.1:8443`; the installer does not publish it on the domain):
+
+   ```bash
+   ssh -L 8443:127.0.0.1:8443 root@server   # then http://127.0.0.1:8443
+   ```
+
+3. **Add servers** with enrollment tokens (below).
+
+## Enrollment tokens
+
+An agent joins with a one-time enrollment token, created by an admin:
+
+| Where | How |
+|---|---|
+| CLI | `zefir nodes token create [--name N] [--tag T]… [--ttl 15m]` |
+| Control Plane host | `zefir-control node token create [--name N] [--tag T]… [--ttl-mins 15]` |
+| Dashboard | **Fleet** → **Enroll a node** |
+| API | `POST /api/v1/nodes/enroll-tokens` |
+
+Each prints the token (once), the fleet CA's SHA-256 fingerprint and an
+install command. The command is `curl … /install.sh | … sh -s -- …` when
+`auth.public_url` is an `https://` URL, otherwise a bare `zefir-agent enroll
+…` for a node with the agent already installed. The token is single-use and
+expires (15 minutes by default). Details:
+[multi-server](multi-server.md#enrollment).
+
+## Uninstall
+
+There is no uninstall command. To remove Zefir by hand, as root:
+
+```bash
+# A remote node: revoke it on the Control Plane first
+zefir nodes revoke edge-1
+
+# Stop and remove the service (zefir-control on all-in-one, zefir-agent on a node)
+systemctl disable --now zefir-control
+rm -f /etc/systemd/system/zefir-control.service
+rm -rf /etc/systemd/system/zefir-control.service.d
+systemctl daemon-reload
+
+# Zefir's containers (services and Caddy) and the edge network
+docker ps -a --filter label=dev.zefir.managed=true
+docker rm -f zefir-caddy <service containers…>
+docker network rm zefir-edge
+
+# Binaries, configuration, data (cp.db, agent.db, backups) and the user
+rm -f /usr/local/bin/zefir /usr/local/bin/zefir-control /usr/local/bin/zefir-agent
+rm -rf /etc/zefir /var/lib/zefir
+userdel zefir
+```
+
+Keep a copy of `/var/lib/zefir` and `/etc/zefir/master.key` if you may want
+the data back: `cp.db` is unreadable without the master key. Volumes
+(including `zefir-caddy-data`, which holds the certificates) are never
+removed by Zefir; remove them with `docker volume rm` if you want to. After a
+[migration](migration.md), run `zefir migrate rollback` before uninstalling
+if the old containers and nginx should serve again.
+
+## Known limitations
+
+- **No published releases.** No release workflow publishes the assets
+  `install.sh` downloads yet; build from source.
+- **Unsigned releases.** Binaries are only checked against `SHA256SUMS` from
+  the same release: that catches corruption and a mirror serving other
+  files, not a compromised release.
+- **Not validated on a real host.** The installer is tested with fakes,
+  staged installs and Docker integration tests, but has never run as real
+  root on a VM (systemd, ports 80/443, a host nginx).
+- **The TUI summary does not scroll.** A long summary is cut at the bottom
+  of the terminal; use a taller terminal, or `--no-tui` (without `--yes`)
+  to print the whole summary without changing anything.
+- **No first administrator.** The installer does not create a user; see
+  [after installing](#after-installing-all-in-one).
+- **No public dashboard.** The dashboard is only reachable on
+  `127.0.0.1:8443`; publishing it on the domain is an open question.
+- **The migration's API token.** An all-in-one migration creates the admin
+  API token `zefir-migration` (7 days) and stores it in
+  `<data_dir>/migration/api-token` (`0600`, root) for `zefir migrate
+  rollback`/`finalize`. Revoke it once you no longer need it (a later
+  `zefir migrate` command that needs the API creates a new one):
+
+  ```bash
+  TOKEN=$(sudo cat /var/lib/zefir/migration/api-token)
+  curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8443/api/v1/tokens   # find the zefir-migration id
+  curl -X DELETE -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8443/api/v1/tokens/<id>
+  sudo rm /var/lib/zefir/migration/api-token
+  ```
+
+  Or delete it in the dashboard (**Settings** → API tokens) and remove the
+  file.
