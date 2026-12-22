@@ -26,7 +26,8 @@ use zefir_domain::{
 };
 
 use super::{
-    CommandExecutor, ExecutorPorts, LocalWorkloads, OutboxDeploymentRepository, recover_interrupted,
+    CommandExecutor, ExecutorPorts, LocalWorkloads, OutboxDeploymentRepository, StreamLink,
+    recover_interrupted,
 };
 use crate::monitor::WorkloadSource as _;
 use crate::node::NodeOps;
@@ -38,23 +39,24 @@ use crate::{
     AgentError, DeployOptions, DeployPorts, Deployer, PullPolicy, ServiceDefinition, ServiceManager,
 };
 
-const SECRET: &str = "postgres://u:hunter2@db/app";
+pub(super) const SECRET: &str = "postgres://u:hunter2@db/app";
 
 /// A remote node wired like the agent binary will wire it: every repository
 /// lives in `agent.db`, deployments go through the outbox decorator and secrets
 /// are sealed with the node key.
-struct Node {
-    ops_log: OpLog,
-    runtime: Arc<FakeRuntime>,
-    clock: Arc<ManualClock>,
-    cipher: Arc<XChaChaCipher>,
-    desired: Arc<SqliteDesiredStateRepository>,
-    applied: Arc<SqliteAppliedCommandRepository>,
-    outbox: Arc<SqliteOutboxRepository>,
-    releases: Arc<SqliteReleaseRepository>,
-    deployments: Arc<OutboxDeploymentRepository>,
-    ops: NodeOps,
-    executor: CommandExecutor,
+pub(super) struct Node {
+    pub(super) ops_log: OpLog,
+    pub(super) runtime: Arc<FakeRuntime>,
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) cipher: Arc<XChaChaCipher>,
+    pub(super) desired: Arc<SqliteDesiredStateRepository>,
+    pub(super) applied: Arc<SqliteAppliedCommandRepository>,
+    pub(super) outbox: Arc<SqliteOutboxRepository>,
+    pub(super) releases: Arc<SqliteReleaseRepository>,
+    pub(super) deployments: Arc<OutboxDeploymentRepository>,
+    pub(super) link: StreamLink,
+    pub(super) ops: NodeOps,
+    pub(super) executor: CommandExecutor,
 }
 
 fn options() -> DeployOptions {
@@ -67,14 +69,18 @@ fn options() -> DeployOptions {
     }
 }
 
-async fn node() -> Node {
+pub(super) async fn node() -> Node {
+    node_on(sqlite::open_in_memory(Schema::Agent).await.unwrap())
+}
+
+/// A node on `db`, a migrated `agent.db`.
+pub(super) fn node_on(db: sqlx::SqlitePool) -> Node {
     let ops_log = OpLog::default();
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&ops_log)));
     let proxy = Arc::new(FakeProxy::new(Arc::clone(&ops_log)));
     let prober = Arc::new(FakeProber::new(Arc::clone(&runtime)));
     let clock = Arc::new(ManualClock::new(Timestamp::from_millis(1_000)));
     let cipher = Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap()));
-    let db = sqlite::open_in_memory(Schema::Agent).await.unwrap();
 
     let desired = Arc::new(SqliteDesiredStateRepository::new(
         db.clone(),
@@ -87,10 +93,13 @@ async fn node() -> Node {
         OutboxBound::default(),
     ));
     let releases = Arc::new(SqliteReleaseRepository::new(db.clone()));
+    // Every outbox writer goes through the session's link, which wakes the
+    // session after each append.
+    let link = StreamLink::new(outbox.clone(), clock.clone());
     let deployments = Arc::new(OutboxDeploymentRepository::new(
         Arc::new(SqliteDeploymentRepository::new(db.clone())),
         releases.clone(),
-        outbox.clone(),
+        link.outbox(),
         clock.clone(),
     ));
     let manager = ServiceManager::new(
@@ -131,6 +140,7 @@ async fn node() -> Node {
         outbox,
         releases,
         deployments,
+        link,
         ops,
         executor,
     }
@@ -138,7 +148,7 @@ async fn node() -> Node {
 
 impl Node {
     /// A second executor over the same `agent.db`, as after an agent restart.
-    fn restarted_executor(&self) -> CommandExecutor {
+    pub(super) fn restarted_executor(&self) -> CommandExecutor {
         CommandExecutor::new(
             self.ops.clone(),
             ExecutorPorts {
@@ -151,7 +161,7 @@ impl Node {
         )
     }
 
-    fn take_ops(&self) -> Vec<String> {
+    pub(super) fn take_ops(&self) -> Vec<String> {
         std::mem::take(&mut *self.ops_log.lock().unwrap())
     }
 
@@ -185,7 +195,7 @@ impl Node {
     }
 }
 
-fn project(name: &str) -> Project {
+pub(super) fn project(name: &str) -> Project {
     Project::new(
         ProjectId::generate(),
         ProjectName::new(name).unwrap(),
@@ -195,7 +205,7 @@ fn project(name: &str) -> Project {
 
 /// A public `api` service on port 8080 with one domain and a service-scoped
 /// `DATABASE_URL` secret, in plaintext as the Control Plane sends it.
-fn plain(project: &Project, name: &str) -> PlainDefinition {
+pub(super) fn plain(project: &Project, name: &str) -> PlainDefinition {
     let mut service = Service::new(
         ServiceId::generate(),
         project.id,
@@ -227,7 +237,7 @@ fn plain(project: &Project, name: &str) -> PlainDefinition {
     }
 }
 
-fn release(definition: &PlainDefinition, image: &str) -> Release {
+pub(super) fn release(definition: &PlainDefinition, image: &str) -> Release {
     Release::new(
         ReleaseId::generate(),
         definition.service.id,
@@ -236,7 +246,7 @@ fn release(definition: &PlainDefinition, image: &str) -> Release {
     )
 }
 
-fn queued(release: &Release) -> Deployment {
+pub(super) fn queued(release: &Release) -> Deployment {
     Deployment {
         id: DeploymentId::generate(),
         service_id: release.service_id,
@@ -249,7 +259,7 @@ fn queued(release: &Release) -> Deployment {
     }
 }
 
-fn command(kind: CommandKind) -> Command {
+pub(super) fn command(kind: CommandKind) -> Command {
     Command {
         id: CommandId::generate(),
         deadline: Timestamp::from_millis(60_000),
@@ -257,7 +267,7 @@ fn command(kind: CommandKind) -> Command {
     }
 }
 
-fn deploy_command(definition: &PlainDefinition, image: &str) -> (Command, Deployment) {
+pub(super) fn deploy_command(definition: &PlainDefinition, image: &str) -> (Command, Deployment) {
     let release = release(definition, image);
     let deployment = queued(&release);
     let command = command(CommandKind::Deploy {
@@ -268,18 +278,18 @@ fn deploy_command(definition: &PlainDefinition, image: &str) -> (Command, Deploy
     (command, deployment)
 }
 
-fn decode(reply: proto::Reply) -> ReplyResult {
+pub(super) fn decode(reply: proto::Reply) -> ReplyResult {
     Reply::from_proto(reply).unwrap().result
 }
 
-fn deployed(reply: proto::Reply) -> Deployment {
+pub(super) fn deployed(reply: proto::Reply) -> Deployment {
     match decode(reply) {
         ReplyResult::Deployment(deployment) => deployment,
         other => panic!("expected a deployment, got {other:?}"),
     }
 }
 
-fn count(ops: &[String], prefix: &str) -> usize {
+pub(super) fn count(ops: &[String], prefix: &str) -> usize {
     ops.iter().filter(|op| op.starts_with(prefix)).count()
 }
 

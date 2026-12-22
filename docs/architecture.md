@@ -23,7 +23,7 @@ flowchart TD
 |---|---|---|
 | `zefir-domain` | Domain | Entities (`Project`, `Service`, `ServiceDomain`, `Release`, `Deployment`, `Secret`, `Node`), validated value objects (`ServiceName`, `Hostname`, `ImageRef`, …), policies (deploy state machine, monitoring, alerting, `shedding::HysteresisController`), resource naming, and the **ports**. Pure: no I/O, no async runtime. |
 | `zefir-adapters` | Adapters | Implementations of the ports, each behind a cargo feature: `docker` (bollard), `caddy` (Caddy Admin API via reqwest), `sqlite` (sqlx + migrations), `crypto` (XChaCha20-Poly1305 secret cipher), `probe` (TCP/HTTP readiness probes). Later: procfs, notifiers. |
-| `zefir-agent` | Application | Per-node use cases: `Deployer` (blue-green deployments, rollback, crash recovery, image pruning; see [`deployments.md`](deployments.md)), `ServiceManager` (start/stop/restart/remove, route sync), `monitor::Monitor` (metrics, health, crash loops, heartbeats; see [`monitoring.md`](monitoring.md)) and `Shedder` (Priority Shedding; see [`shedding.md`](shedding.md)). `node` holds a node's configuration (`NodeConfig`), its wiring to the real adapters (`NodeRuntime`) and the shed-aware operations every transport delegates to (`NodeOps`). `remote` holds a remote node's autonomy: `LocalWorkloads` (services from the cached desired state), the idempotent `CommandExecutor`, the `OutboxDeploymentRepository` decorator and startup recovery of interrupted deployments. The `test-support` feature exports in-memory port doubles (`testing`). Library + binary. |
+| `zefir-agent` | Application | Per-node use cases: `Deployer` (blue-green deployments, rollback, crash recovery, image pruning; see [`deployments.md`](deployments.md)), `ServiceManager` (start/stop/restart/remove, route sync), `monitor::Monitor` (metrics, health, crash loops, heartbeats; see [`monitoring.md`](monitoring.md)) and `Shedder` (Priority Shedding; see [`shedding.md`](shedding.md)). `node` holds a node's configuration (`NodeConfig`), its wiring to the real adapters (`NodeRuntime`) and the shed-aware operations every transport delegates to (`NodeOps`). `remote` holds a remote node's autonomy: `LocalWorkloads` (services from the cached desired state), the idempotent `CommandExecutor`, the `OutboxDeploymentRepository` decorator, startup recovery of interrupted deployments and the `Session` with the Control Plane (`Hello`, outbox flush and `Ack`, command/query dispatch, prioritized log streams, reconnect with backoff; the monitor reports through its `StreamLink`). The `test-support` feature exports in-memory port doubles (`testing`). Library + binary. |
 | `zefir-control` | Application | Control Plane: HTTP API (axum), signed deploy webhooks, API tokens, deploy queue, crash recovery at startup, alert routing, and the embedded [dashboard](dashboard.md) (built from `web/`, served as the router fallback). Talks to agents through the `NodeAgent` seam (`InProcessAgent` in all-in-one mode, a thin wrapper over `zefir_agent::node::NodeOps`). Library + binary. |
 | `zefir-proto` | Protocol | gRPC `AgentService` for remote agents. Placeholder until M6. |
 | `zefir-cli` | Application | The `zefir` command-line client: a token client of the HTTP API (see [CLI](cli.md)). |
@@ -102,7 +102,9 @@ heartbeat and cleanup loops (pure policies live in `zefir_domain::monitor` and
   `zefir_control::app::RepositoryWorkloads` reads `cp.db`; remote agents read
   their `desired_services` through `zefir_agent::remote::LocalWorkloads`);
 - `ControlLink`: heartbeats, events and metric snapshots sent upward
-  (`zefir_control::monitoring::MonitoringHub` in-process; a gRPC stream in M6).
+  (`zefir_control::monitoring::MonitoringHub` in-process; on a remote node
+  `zefir_agent::remote::StreamLink`, which appends events to the outbox and keeps
+  only the latest metrics in memory, while the session sends its own heartbeats).
 
 In the other direction, `NodeAgent::{metrics, health, shedding}` lets the API
 query the agent's runtime view, and `NodeAgent::{set_shed_policy,
@@ -138,7 +140,32 @@ appends a full deployment snapshot (deployment, events, release) to the outbox o
 every insert, update and event, so the Control Plane catches up after an outage.
 Every command it applies is recorded in `applied_commands` with its encoded reply
 (failures included): a replayed command id gets that reply without running again.
-Records are pruned after 7 days.
+Records are pruned after 7 days (hourly, by the session).
+
+### The remote session
+
+`zefir_agent::remote::Session` keeps one `AgentService.Connect` stream open
+(the transport is a `Dial` implementation, so mTLS plugs in without touching the
+session):
+
+1. It sends `Hello` (agent version, desired-state revisions, outbox head) and
+   waits for `Welcome`; nothing else is sent before.
+2. It flushes the outbox from its oldest entry, then sends new entries as they
+   are appended (every writer uses `StreamLink::outbox`, which wakes the
+   session); `Ack{up_to}` deletes them. Unacknowledged entries are sent again on
+   the next session, and the Control Plane upserts them.
+3. It sends a heartbeat every 5 s and the latest metrics as they change, applies
+   `DesiredSnapshot`s, runs commands on the `CommandExecutor` (detached, so a
+   command finishes and records its reply even if the stream drops) and answers
+   queries from `NodeOps`.
+4. Log streams (`OpenLogs`/`CloseLogs`, at most 32 per session) read into
+   bounded per-stream buffers that drop their oldest lines on overflow; the next
+   chunk reports the count (`LogChunk.dropped`). One writer feeds the stream with
+   a biased `select!`: replies, outbox entries, heartbeats and metrics always go
+   before log chunks (at most 64 KiB each, streams served in turn).
+5. When the stream drops, queries and log streams are cancelled and the session
+   re-dials with backoff (1 s doubling to 60 s, ±20 % jitter), reset once a
+   session is welcomed.
 
 Connections use WAL journaling, `foreign_keys = ON`, `synchronous = NORMAL` and a busy
 timeout. Timestamps are stored as integer Unix milliseconds and identifiers as UUID

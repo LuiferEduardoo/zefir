@@ -21,8 +21,8 @@
 //!   ([`node::NodeOps`]).
 //! - [`remote`]: a remote node's autonomy: [`remote::LocalWorkloads`] from the
 //!   cached desired state, the idempotent [`remote::CommandExecutor`], the
-//!   [`remote::OutboxDeploymentRepository`] and startup recovery of interrupted
-//!   deployments.
+//!   [`remote::OutboxDeploymentRepository`], startup recovery of interrupted
+//!   deployments and the [`remote::Session`] with the Control Plane.
 //! - [`wire`]: the mapping between the `zefir.agent.v1` protocol and these types,
 //!   shared with the Control Plane.
 //!

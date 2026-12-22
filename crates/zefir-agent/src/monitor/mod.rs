@@ -42,6 +42,7 @@ use zefir_domain::ports::{Clock, MetricRollupRepository, MetricsSource, Prober};
 use zefir_domain::{NodeName, ProbeSpec, ServiceId, Timestamp};
 
 pub use heartbeat::ExternalHeartbeat;
+pub(crate) use heartbeat::random_up_to;
 
 use crate::{AgentError, ServiceDefinition, ServiceManager};
 

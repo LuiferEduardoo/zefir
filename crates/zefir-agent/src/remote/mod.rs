@@ -15,10 +15,15 @@
 //!   deployments even when it was down while they ran.
 //! - [`recover_interrupted`]: at startup the agent recovers its own interrupted
 //!   deployments (the Control Plane only recovers the local node's).
+//! - [`Session`]: the `AgentService.Connect` stream to the Control Plane:
+//!   `Hello`, outbox flush and `Ack`, heartbeats, command and query dispatch,
+//!   prioritized log streams and reconnects with backoff. The monitor reports
+//!   through its [`StreamLink`]; the transport is plugged in with a [`Dial`].
 
 mod executor;
 mod outbox;
 mod recovery;
+mod session;
 mod workloads;
 
 #[cfg(test)]
@@ -27,4 +32,8 @@ mod tests;
 pub use executor::{CommandExecutor, ExecutorPorts};
 pub use outbox::OutboxDeploymentRepository;
 pub use recovery::recover_interrupted;
+pub use session::{
+    Dial, MAX_LOG_CHUNK_BYTES, MAX_LOG_STREAMS, Session, SessionConfig, SessionError, SessionPorts,
+    SessionStatus, StreamLink,
+};
 pub use workloads::LocalWorkloads;

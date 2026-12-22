@@ -29,7 +29,7 @@ impl std::fmt::Debug for ExternalHeartbeat {
 }
 
 /// A random value in `0..=max` (non-cryptographic: only spreads pings).
-fn random_up_to(max: u64) -> u64 {
+pub(crate) fn random_up_to(max: u64) -> u64 {
     if max == 0 {
         return 0;
     }
