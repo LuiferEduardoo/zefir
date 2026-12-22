@@ -27,9 +27,11 @@ mod name;
 pub mod naming;
 mod node;
 mod outbox;
+mod placement;
 mod probe;
 mod project;
 mod release;
+mod rollout;
 mod secret;
 mod service;
 mod time;
@@ -64,9 +66,11 @@ pub use node::{Node, NodeCertificate, NodeRecord, NodeStatus};
 pub use outbox::{
     DeploymentSnapshot, OutboxBound, OutboxEntry, OutboxKind, OutboxPayload, OutboxSeq,
 };
+pub use placement::{NodeView, Placement, PlacementError, PlacementTargets, resolve};
 pub use probe::{ProbeKind, ProbeSpec};
 pub use project::Project;
 pub use release::{DeployTrigger, Deployment, DeploymentEvent, DeploymentStatus, Release};
+pub use rollout::RolloutStatus;
 pub use secret::{EnvKey, SealedSecret, Secret, SecretRef, SecretScope, SecretValue};
 pub use service::{DesiredState, EnvVars, Exposure, Service, ServiceDomain, Tier};
 pub use time::Timestamp;
