@@ -101,6 +101,8 @@ service AgentService {
 
 Each line is one atomic commit that builds with `CARGO_BUILD_JOBS=4` and passes fmt, clippy and tests. Four PR chains.
 
+**Status: done.** All 28 units are implemented (M6a–M6e, unit 28 last). What remains is listed in [Open follow-ups](#open-follow-ups).
+
 **M6a — Protocol and one remote node (operator-provided mTLS certificates)**
 1. `build(proto)`: add `tonic` 0.14, `prost`, `tonic-prost` (+ codegen tooling, see open decision 4); `agent.proto` and generated code. Test: encode/decode round trip.
 2. `refactor(agent)`: move `embedded_agent` wiring and node config sections (naming, caddy, monitoring, shedding, deploy) from `zefir-control/src/main.rs` and `config.rs` into `zefir_agent::node::{NodeRuntime, NodeConfig}`; move the shed overlay into `NodeOps`; `InProcessAgent` delegates to it. Export the test fakes behind a `test-support` feature. No behavior change.
@@ -137,7 +139,7 @@ Each line is one atomic commit that builds with `CARGO_BUILD_JOBS=4` and passes 
 25. `feat(adapters)`: discovery: unmanaged containers via bollard (`docker inspect`: image, env, ports, mounts, networks, restart policy, compose labels) and an nginx configuration parser over `nginx -T` output (`server_name`, `listen`, `location`, `proxy_pass`, `upstream`, `ssl_certificate`); parser tests over fixture configs.
 26. `feat(cli)`: `zefir install` interactive TUI (`ratatui` + `crossterm`): mode (all-in-one or agent), checks, configuration, enrollment and, when Docker and nginx are found, the migration flow; a non-interactive equivalent with flags; `install.sh` execs it when stdin is a TTY.
 27. `feat(control)`: migration executor: import the plan as projects, services and domains, deploy each service, switch traffic from nginx to Caddy, verify, and `zefir migrate rollback`; Docker integration tests (`#[ignore]`, `zefir-test-` names) with an nginx container as the source.
-28. `docs`: `docs/installation.md` and `docs/migration.md` (what is migrated, what needs review, rollback), README quick start.
+28. `docs`: `docs/installation.md` and `docs/migration.md` (what is migrated, what needs review, rollback), README quick start. Done (#170-#172).
 
 ## Interactive installer and migration
 
@@ -372,3 +374,40 @@ Recorded while implementing M6.
 | 167 | Safety: "records every step in the audit log". | Every change made through the API is in the Control Plane's audit log (as the `zefir-migration` token on all-in-one); host-side steps (nginx, containers, Caddy) are printed as they run and recorded in `manifest.json`. | The installer has no access to the audit log besides the API. |
 | 168 | Unit 26 summary: "Each service has a short gap between stopping its old container and the new one passing its probe." | `install::migrate::summary_notes`: the downtime of each `stop-first` service, the hand-over (port, redirects, nginx stopped when idle) and the backup; the final message lists restored services. `steps::caddy_run_args()` is shared by the install step and the executor, which creates or starts `zefir-caddy`, loads Zefir's server config through the Admin API socket and restarts Zefir's unit when Caddy was not running. | Blue-green services have no gap. |
 | 169 | Unit 27 tests: "Docker integration tests (`#[ignore]`, `zefir-test-` names) with an nginx container as the source". | `zefir-cli/tests/migrate_docker.rs` (`#[ignore]`): an nginx container and a `traefik/whoami` app on their own network, a test Caddy (internal CA, random `127.0.0.1` ports) on an edge network; discovery, planning, preflight and migration of the app with a fake Control Plane (its deployment starts a new `zefir-test-` container and routes the domain through Caddy's Admin API); checks HTTPS through Caddy for the migrated and the kept site, the old container stopped (policy `no`), nginx's rewritten file, the backup; then `rollback::undo` and checks nginx serves both sites again from the original file. Not covered there: a host nginx and `systemctl` (unit tests with fake scripts), a real Control Plane (its deploys are covered by the existing tests), ports 80/443. Unit tests with fakes cover the executor (13 tests; a failure injected at each of 8 service steps and 4 hand-over steps), the API adapter runs against the CLI's mock server. | The test never touches the host's nginx, ports 80/443 or unrelated containers. |
+| 170 | Unit 28: "`docs/installation.md` and `docs/migration.md` (what is migrated, what needs review, rollback)". | `installation.md` also documents the two `install.sh` paths (piped: non-interactive agent; terminal: hand-over to `zefir install`), the release asset names and base URL, both systemd units, the first administrator (setup token in the journal or `zefir-control user create`), enrollment tokens, a **manual uninstall** (there is no uninstall command) and a "Known limitations" section, including how to revoke the 7-day `zefir-migration` API token. `migration.md` gains a table of what needs review (from #136, WebSocket headers flagged although Caddy proxies WebSockets), the cutover strategies, the backup layout with an abridged `manifest.json` and rollback/finalize examples. | Operators need the limitations before the first install; uninstalling by hand must be explicit about volumes and the master key. |
+| 171 | Unit 28: "README quick start". | The quick start builds the three binaries and runs `zefir install` (single server), then enrolls a second server with `zefir nodes token create` and `zefir install --mode agent` and creates a service placed by tags. It no longer starts Caddy and `zefir-control` by hand. Status, features (multi-server, installation and migration), crates, roadmap (M6 done, not released) and the docs list are updated. `multi-server.md` and `development.md` lost the stale "Caddy is not installed" and "the agent's systemd unit" wording. | The installer is now the supported path; the manual setup stays in networking.md and configuration.md. |
+| 172 | Verification: "Manual: two VMs, `install.sh` enrollment, …" and "manual run on a VM with a real nginx install". | Not done: no release is published (so `install.sh` cannot download anything outside tests) and no VM was available. Listed in the open follow-ups and in both guides' limitations. | Automated tests cover each step with fakes, staged installs and Docker integration tests. |
+
+## Open follow-ups
+
+Known gaps left after M6, roughly by impact. None blocks a single-server install from source.
+
+**Release and validation**
+- No release workflow publishes the `install.sh` assets (`zefir-agent-…`, `zefir-…`, `zefir-control-…`, `SHA256SUMS`); releases would be unsigned (#120).
+- `zefir-agent run` and the `zefir install` TUI have never run for real against Docker and Caddy; the installer and the migration were never validated by a real-root install on a VM with a host nginx and systemd, nor against a real Control Plane in agent mode (#172).
+- `cargo doc` with `-D warnings` fails on broken intra-doc links.
+
+**Fleet and security**
+- A revoked node's name stays taken: a new node cannot reuse it.
+- The audit log has no node actor kind (agent-side actions are not attributed to a node).
+- Certificate renewal is not rate-limited.
+- An open agent session is not re-checked when its certificate expires.
+- Manual-PKI nodes are not renewed automatically.
+- A webhook answered `409` consumes its nonce: the same signed request cannot be retried.
+- A deploy handed to a session that is closing stays queued until the node reconnects.
+
+**Dashboard**
+- The Metrics and Shedding pages only show the default node.
+- No per-node start/stop of a service.
+- `deploy_strategy` is not editable (a save keeps the value).
+
+**Installer and migration**
+- The TUI summary does not scroll.
+- `zefir migrate` prints its progress only at the end.
+- After a rollback Zefir stays installed with its Caddy stopped.
+- A partial migration of a Compose project can break service-to-service names (migrated services do not join the old network).
+- The all-in-one migration's `zefir-migration` admin token lives 7 days in `<data_dir>/migration/api-token`; revoking it is manual.
+
+**Open questions**
+- Should the installer publish the dashboard on the Control Plane's domain (a Caddy route the Control Plane does not manage yet, #151)?
+- Should the installer create the first administrator instead of printing the command?
