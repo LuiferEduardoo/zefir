@@ -1,6 +1,6 @@
 # 0004 — One-line installer
 
-**Status: APPROVED (2026-12-22) with the decisions below. P1–P2 implemented (units 1–7); P3–P4 in progress.**
+**Status: APPROVED (2026-12-22) with the decisions below. Units 1–11 implemented; unit 12 (the manual VM checklist) and the release rehearsal are pending.**
 
 ## Context
 
@@ -198,7 +198,7 @@ Done units are marked ✅.
 **P4 — Validation and docs**
 10. ✅ `ci`: a job that runs `install.sh` inside `debian:12` and `ubuntu:24.04` containers against a `file://` release built in the job, with `DESTDIR` and `--dry-run` (distro detection, Docker-install decision, downloads, checksum failure). A full systemd + Docker-in-Docker run is not attempted in CI.
 11. ✅ `docs`: README quick start becomes the one-liner; `installation.md` (one-liner, unattended, environment and `sudo`, DNS and firewall prerequisites, first access, troubleshooting certificates, uninstall section updated for the socket directory and the setup-token file), `security.md` (public paths, proxy listener, setup token, HSTS, threats), `dashboard.md` (access on the domain), `configuration.md` (`[proxy]`, `[dashboard]`), `networking.md` (the dashboard route), `multi-server.md` (enroll commands now use the domain); plan 0002 follow-ups #120 and #151 marked resolved by this plan.
-12. Manual VM checklist (below) run before the first public release; results recorded here as deviations if anything differs.
+12. Manual VM checklist ([below](#manual-vm-checklist)) run before the first public release; results recorded here as deviations if anything differs. **Checklist written; not run yet** (it needs VMs, a domain and the first release rehearsal, which only the owner can provide).
 
 ## Verification
 
@@ -207,6 +207,39 @@ Done units are marked ✅.
 - **Rust**: unit tests per unit; Docker integration tests (`#[ignore]`, `zefir-test-` names, `dev.zefir.test=true`) for the Caddy route, SSE and restart healing with the internal issuer (no ACME in CI).
 - **Release rehearsal**: `workflow_dispatch` run producing both targets; the job checks static linking, `--version`, embedded `index.html`, `SHA256SUMS`.
 - **Manual (VMs, Ubuntu 24.04 and Debian 12, x86_64 and one aarch64)**: fresh VM with DNS → `curl … | sudo sh` interactive and unattended; certificate issued; banner token creates the admin; reboot → dashboard back; `docker restart zefir-caddy` → route back; DNS missing → clean failure; Docker absent → installed; re-run → idempotent; enroll a second VM with the printed command; uninstall per docs.
+
+## Manual VM checklist
+
+Run before the first public release, on fresh VMs (Ubuntu 24.04 x86_64, Debian 12 x86_64, and one aarch64, for example Ubuntu 24.04 on an ARM cloud instance), each with a public IPv4 address, ports 80/443 open in the provider's firewall, and a test domain per VM. Record anything that differs as a deviation.
+
+**Release first**
+
+- [ ] `workflow_dispatch` run of `release.yml` (the rehearsal): every job green; the `ubuntu-24.04-arm` runner is available to this repository (it is for public repositories; a private one needs a paid larger runner, otherwise fall back to `cargo-zigbuild` as the plan says); the aarch64 musl build of `aws-lc-sys` succeeds; the artifact holds six binaries, `install.sh` and `SHA256SUMS`; `file` says static; `--version` matches.
+- [ ] Tag `v0.1.0`: the release is published (not left as a draft), `releases/latest/download/install.sh` answers, `gh attestation verify` passes for one binary.
+
+**Install**
+
+- [ ] Unattended: `curl -fsSL …/releases/latest/download/install.sh | sudo sh -s -- --domain <d> --acme-email <e>` on a VM without Docker: the distribution line says "supported", Docker is installed (`get.docker.com`), the DNS check passes, the banner prints `https://<d>/` and a token, and the certificate check passes (no "not issued yet" paragraph).
+- [ ] Interactive through a pipe: `curl … | sudo sh` (no flags) opens the TUI on the terminal (`/dev/tty`), the configuration screen refuses an empty domain, and after quitting the banner is printed again in the shell.
+- [ ] Environment form: `curl … | sudo ZEFIR_DOMAIN=<d> ZEFIR_ACME_EMAIL=<e> sh` behaves like the flags; `ZEFIR_DOMAIN=<d> curl … | sudo sh` (variable before `sudo`) falls back to asking (or fails without a terminal).
+- [ ] Headless without a domain (`ssh -T host 'curl … | sudo sh'`): fails before changing anything, printing the command with `--domain`.
+- [ ] DNS not pointing to the VM (a domain with no record): fails with "does not resolve" and changes nothing; a record pointing elsewhere warns and continues, then the banner says the certificate is not issued and how to check (`docker logs zefir-caddy`).
+- [ ] The setup token from the banner creates the first administrator in the browser; `/var/lib/zefir/setup-token` is gone afterwards; a re-run says an administrator exists.
+- [ ] HSTS header present on `https://<d>/`; `http://<d>/` redirects to HTTPS; `/healthz`, `/install.sh` public; `/api/v1/projects` answers `401` without a session.
+- [ ] Login throttling sees the real client address (two clients, one locked, the other not; audit log addresses are the clients', not Caddy's).
+- [ ] Re-run of the same command: idempotent (units "up to date", config kept, Caddy kept, no new token while an administrator exists).
+
+**Restarts**
+
+- [ ] `docker restart zefir-caddy`: the dashboard and a deployed service answer again within seconds (`--resume`), without waiting for the 15 s re-assertion.
+- [ ] Reboot: `/run/zefir` (`0750 zefir:zefir`), `/run/zefir/caddy` (`0750 root:zefir`) and `/run/zefir/caddy/control` exist with those modes **before** Docker restarts `zefir-caddy` (tmpfiles.d), the Admin API socket is not reachable by another local user, the proxy socket is recreated by `zefir-control`, and the dashboard and services answer.
+- [ ] Upgrade from a pre-0004 install (a `zefir-caddy` running `caddy:2` without `--resume` and one deployed service): `zefir install` pulls `caddy:2.11`, recreates the container, and the service's route survives (from the autosaved configuration); a `docker restart zefir-caddy` afterwards keeps it.
+
+**Fleet and removal**
+
+- [ ] Enroll a second VM with the command printed by `zefir nodes token create` (`curl https://<d>/install.sh | … --cp https://<d>:8444 …`): agent mode, enrolled, `zefir nodes list` shows it.
+- [ ] Tier 2: Rocky Linux 9 without Docker: Docker installed from Docker's CentOS repository, install completes.
+- [ ] Uninstall per `installation.md#uninstall`: nothing of Zefir is left but Docker and the volumes.
 
 ## Risks
 
@@ -244,10 +277,13 @@ Recorded while implementing.
 | 15 | Unit 9: `/dev/tty` hand-over "when stdin is not a terminal". | All-in-one uses the terminal interface only when no domain is given (`--domain`/`ZEFIR_DOMAIN` or `--no-domain` mean unattended, also on a terminal); the agent path keeps today's `[ -t 0 ]` rule. `--skip-dns-check` is passed through too. Two test seams: `ZEFIR_OS_RELEASE` and `ZEFIR_TTY` (the terminal device). An all-in-one install unsets `ZEFIR_ENROLL_TOKEN` before the hand-over. | A domain on the command line is the unattended form of the plan's own examples; the seams make the distribution and "no terminal" cases deterministic in CI, where `/dev/tty` cannot be opened. The real `/dev/tty` path is on the manual checklist. |
 | 16 | Unit 10: "against a `file://` release built in the job". | `.github/scripts/install-smoke.sh` builds a fake release (shell scripts and their `SHA256SUMS`) in the container; the job `install-smoke` runs it in `debian:12` and `ubuntu:24.04` with `docker run` on the runner. Also checked: the environment-variable form, the headless failure, the agent path without printing the token, and that no `curl` is needed for a `file://` mirror. Run locally in both images before committing. | Building the real binaries for a smoke test of a shell script would cost a full release build per run; the real binaries are exercised by the release rehearsal. |
 
-## Follow-ups found while implementing P1–P2
+## Follow-ups found while implementing
 
 - **Service routes are not re-asserted by the agent.** The agent bootstraps Caddy only when it starts and never re-runs `ProxyGateway::reconcile`. With `--resume` (unit 7) and the recreation of outdated containers (deviation 9) routes survive Caddy restarts; they are still lost if the `zefir-caddy-config` volume is deleted, until each service is redeployed. Not fixed here: a periodic re-assertion must derive the desired routes from the agent's instances, maintenance and shedding state (a shed or maintenance service has a different route), which is a change to the agent's deploy semantics, not a small installer fix.
 - **The release workflow has not run yet.** The first `workflow_dispatch` rehearsal must prove the aarch64 musl build (the x86_64 C dependencies, `aws-lc-sys` 0.48 and the bundled SQLite, were built locally with Ubuntu 24.04's `musl-tools` and no `cmake`/`bindgen`).
+
+- **The enrollment command has no `sudo`.** The command a Control Plane prints (`curl … | ZEFIR_ENROLL_TOKEN=… sh -s -- --cp …`) must run in a root shell; with `sudo`, the variable must follow it (`| sudo ZEFIR_ENROLL_TOKEN=… sh`). Printing the `sudo` form is a small change in `app/enroll.rs` and its tests, left out of this plan.
+- **The interactive path through `/dev/tty` is not covered by CI** (runners have no terminal; the tests stand in `/dev/null` through `ZEFIR_TTY`). It is on the manual checklist.
 
 ## Approved decisions
 
