@@ -12,7 +12,7 @@ authors.workspace = true
 workspace = true
 
 [features]
-default = ["caddy", "crypto", "docker", "host", "notify", "probe", "sqlite"]
+default = ["caddy", "crypto", "docker", "host", "notify", "probe", "sqlite", "tls"]
 ## Caddy Admin API proxy gateway (reqwest).
 caddy = ["dep:reqwest", "dep:serde_json"]
 ## XChaCha20-Poly1305 secret cipher and master key handling.
@@ -27,6 +27,9 @@ notify = ["dep:reqwest", "dep:serde_json", "reqwest/rustls"]
 probe = ["dep:reqwest", "dep:tokio"]
 ## SQLite repositories and migrations (sqlx).
 sqlite = ["dep:sqlx", "dep:serde", "dep:serde_json"]
+## Mutual TLS material of the gRPC link: PEM files, fingerprints, rustls
+## configurations (rustls with aws-lc-rs, x509-parser).
+tls = ["dep:rustls", "dep:x509-parser", "dep:sha2", "dep:hex", "dep:zeroize"]
 ## Helpers for Docker-backed integration tests (test scopes, a Caddy harness and an
 ## HTTPS client). Never enable this in production builds.
 test-support = ["caddy", "docker", "probe", "reqwest/rustls", "reqwest/http2", "dep:tokio"]
@@ -45,6 +48,8 @@ sha2 = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+x509-parser = { workspace = true, optional = true }
 rustix = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
@@ -60,3 +65,4 @@ zefir-adapters = { path = ".", features = ["test-support"] }
 sqlx.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+rcgen.workspace = true

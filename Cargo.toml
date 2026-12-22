@@ -54,6 +54,10 @@ prost = "0.14.6"
 tonic-prost-build = "0.14.11"
 protoc-bin-vendored = "3.3.0"
 hyper-util = { version = "0.1.22", default-features = false }
+# Mutual TLS of the gRPC link (aws-lc-rs, no OpenSSL).
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
+x509-parser = "0.18.1"
 
 # Control Plane
 axum = "0.8.9"
@@ -78,7 +82,6 @@ mockall = "0.15.0"
 proptest = "1.12"
 tempfile = "3.27"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-tokio-rustls = "0.26"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -18,8 +18,13 @@
 //! - [`Session`]: the `AgentService.Connect` stream to the Control Plane:
 //!   `Hello`, outbox flush and `Ack`, heartbeats, command and query dispatch,
 //!   prioritized log streams and reconnects with backoff. The monitor reports
-//!   through its [`StreamLink`]; the transport is plugged in with a [`Dial`].
+//!   through its [`StreamLink`]; the transport is plugged in with a [`Dial`]
+//!   ([`TlsDial`] for a real node: TCP and mutual TLS).
+//! - [`AgentConfig`]: the configuration of `zefir-agent run`
+//!   (`/etc/zefir/agent.toml`).
 
+mod config;
+mod dial;
 mod executor;
 mod outbox;
 mod recovery;
@@ -29,6 +34,10 @@ mod workloads;
 #[cfg(test)]
 mod tests;
 
+pub use config::{AgentConfig, AgentConfigError, ControlPlaneSection, DEFAULT_AGENT_CONFIG_PATH};
+pub use dial::{
+    DEFAULT_GRPC_PORT, DialConfigError, KEEPALIVE_INTERVAL, KEEPALIVE_TIMEOUT, TlsDial,
+};
 pub use executor::{CommandExecutor, ExecutorPorts};
 pub use outbox::OutboxDeploymentRepository;
 pub use recovery::recover_interrupted;

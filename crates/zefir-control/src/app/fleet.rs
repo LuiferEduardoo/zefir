@@ -1,13 +1,15 @@
-//! The fleet at startup: node liveness and the local node.
+//! The fleet: node liveness and the local node at startup, remote nodes
+//! registered by the operator (manual PKI) and attached to the directory.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use tracing::info;
-use zefir_domain::{NodeName, NodeRecord};
+use zefir_domain::{Node, NodeCertificate, NodeId, NodeName, NodeRecord, NodeTag, ValidationError};
 
 use super::{AppError, ControlPlane};
 use crate::agent::NodeAgent;
-use crate::fleet::{AgentDirectory, DirectoryEntry};
+use crate::fleet::{AgentDirectory, DirectoryEntry, FleetServer};
 
 /// The agent embedded in the Control Plane process (`--with-agent`) and the
 /// name of the node it manages (`node_name`).
@@ -84,5 +86,79 @@ impl ControlPlane {
         });
         info!(node = %record.node.name, id = %record.node.id, "local node registered");
         Ok(Some(record))
+    }
+
+    /// Registers a remote node whose agent authenticates with `certificate`
+    /// (manual PKI: the operator issued it from the fleet CA). The node is
+    /// pending until its agent connects; it joins [`Self::fleet`] at the next
+    /// [`Self::attach_remote_nodes`] (Control Plane startup).
+    ///
+    /// # Errors
+    ///
+    /// `Invalid` if the certificate already expired; `Conflict` if the name or
+    /// the certificate is taken; persistence failures.
+    pub async fn add_node(
+        &self,
+        name: NodeName,
+        tags: BTreeSet<NodeTag>,
+        certificate: NodeCertificate,
+    ) -> Result<Node, AppError> {
+        let now = self.clock.now();
+        if !certificate.is_valid_at(now) {
+            return Err(ValidationError::new(
+                "certificate",
+                &certificate.fingerprint,
+                "the certificate has expired",
+            )
+            .into());
+        }
+        let node = Node {
+            id: NodeId::generate(),
+            name,
+            tags,
+            created_at: now,
+        };
+        self.repos
+            .nodes
+            .insert_with_certificate(&node, &certificate)
+            .await
+            .map_err(|err| match AppError::from(err) {
+                AppError::Conflict(_) => AppError::Conflict(format!(
+                    "node name `{}` or this certificate is already registered",
+                    node.name
+                )),
+                other => other,
+            })?;
+        info!(node = %node.name, id = %node.id, fingerprint = %certificate.fingerprint, "remote node registered");
+        Ok(node)
+    }
+
+    /// Adds every remote node that is not revoked to [`Self::fleet`], reached
+    /// through `server` (its agent answers `Unavailable` while the node has no
+    /// session). Call once at startup, after [`Self::start_fleet`]. Returns
+    /// how many were attached.
+    ///
+    /// # Errors
+    ///
+    /// Persistence failures.
+    pub async fn attach_remote_nodes(&self, server: &FleetServer) -> Result<usize, AppError> {
+        let mut attached = 0;
+        for record in self.repos.nodes.list().await? {
+            if record.local || record.status.is_revoked() {
+                continue;
+            }
+            let NodeRecord { node, .. } = record;
+            self.fleet.insert(DirectoryEntry {
+                id: node.id,
+                name: node.name.clone(),
+                local: false,
+                agent: Arc::new(server.agent(node.id, node.name)),
+            });
+            attached += 1;
+        }
+        if attached > 0 {
+            info!(count = attached, "remote nodes attached");
+        }
+        Ok(attached)
     }
 }

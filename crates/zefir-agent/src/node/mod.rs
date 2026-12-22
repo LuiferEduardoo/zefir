@@ -22,4 +22,4 @@ pub use config::{
     NodeConfigError, RecoveryInput, ShedPolicyInput, TriggerInput, is_loopback_http,
 };
 pub use ops::{LogLines, NodeOps, monitoring_disabled, shedding_disabled};
-pub use runtime::{NodeError, NodeLinks, NodeRuntime};
+pub use runtime::{AGENT_DB_CONNECTIONS, NodeError, NodeLinks, NodeRuntime};

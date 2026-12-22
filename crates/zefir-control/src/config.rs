@@ -40,6 +40,12 @@
 //! key_file = "/etc/zefir/tls/key.pem"
 //! # allow_plain_http = false      # plain HTTP on a non-loopback `listen`
 //!
+//! [grpc]                          # remote agents over mutual TLS (optional)
+//! listen = "0.0.0.0:8444"
+//! cert_file = "/etc/zefir/grpc/server.pem"
+//! key_file = "/etc/zefir/grpc/server.key"
+//! client_ca_file = "/etc/zefir/grpc/ca.pem"
+//!
 //! [shedding]                      # Priority Shedding defaults of this node
 //! enabled = true
 //! cooldown_secs = 120
@@ -63,6 +69,7 @@ use std::num::NonZeroU32;
 use serde::Deserialize;
 use thiserror::Error;
 use zefir_adapters::notify::PingMethod;
+use zefir_adapters::tls::TlsFiles;
 use zefir_agent::node::{NodeConfigError, is_loopback_http};
 use zefir_domain::AlertPolicy;
 
@@ -143,6 +150,9 @@ pub struct Config {
     pub auth: AuthSection,
     /// HTTPS for the API and dashboard listener.
     pub tls: TlsSection,
+    /// The mutual-TLS gRPC listener of remote agents; `None` (no `[grpc]`
+    /// section) serves none.
+    pub grpc: Option<GrpcSection>,
 }
 
 /// The on-disk layout of [`Config`]: node-scoped keys mixed with the Control
@@ -163,6 +173,7 @@ struct ConfigFile {
     shedding: ShedPolicyInput,
     auth: AuthSection,
     tls: TlsSection,
+    grpc: Option<GrpcSection>,
 }
 
 impl Default for ConfigFile {
@@ -184,6 +195,7 @@ impl Default for ConfigFile {
             heartbeat,
             auth,
             tls,
+            grpc,
         } = Config::default();
         Self {
             listen,
@@ -199,6 +211,7 @@ impl Default for ConfigFile {
             shedding,
             auth,
             tls,
+            grpc,
         }
     }
 }
@@ -221,6 +234,7 @@ impl From<ConfigFile> for Config {
             heartbeat: file.heartbeat,
             auth: file.auth,
             tls: file.tls,
+            grpc: file.grpc,
         }
     }
 }
@@ -238,6 +252,36 @@ pub struct TlsSection {
     /// for a TLS-terminating proxy on a trusted network. Refused otherwise,
     /// because session cookies and bearer tokens would travel in clear text.
     pub allow_plain_http: bool,
+}
+
+/// `[grpc]`: the listener remote agents connect to, over mutual TLS (see
+/// `docs/multi-server.md`). Every file is required.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GrpcSection {
+    /// Address of the listener (`ZEFIR_GRPC_LISTEN`), default `0.0.0.0:8444`.
+    pub listen: SocketAddr,
+    /// PEM certificate chain of the Control Plane, leaf first; agents verify
+    /// it against the fleet CA and the host of their `control_plane.url`
+    /// (`ZEFIR_GRPC_CERT_FILE`).
+    pub cert_file: Option<PathBuf>,
+    /// PEM private key of the certificate, mode `0600`
+    /// (`ZEFIR_GRPC_KEY_FILE`).
+    pub key_file: Option<PathBuf>,
+    /// PEM certificate of the fleet CA that issues node certificates
+    /// (`ZEFIR_GRPC_CLIENT_CA_FILE`).
+    pub client_ca_file: Option<PathBuf>,
+}
+
+impl Default for GrpcSection {
+    fn default() -> Self {
+        Self {
+            listen: SocketAddr::from(([0, 0, 0, 0], 8444)),
+            cert_file: None,
+            key_file: None,
+            client_ca_file: None,
+        }
+    }
 }
 
 /// `[auth]`: dashboard sessions.
@@ -342,6 +386,7 @@ impl Default for Config {
             heartbeat: HeartbeatSection::default(),
             auth: AuthSection::default(),
             tls: TlsSection::default(),
+            grpc: None,
         }
     }
 }
@@ -410,7 +455,34 @@ impl Config {
                 .map_err(|e| invalid("ZEFIR_HEARTBEAT_INTERVAL_SECS", format!("{e}")))?;
         }
         self.apply_auth_env(&env)?;
-        self.apply_tls_env(&env)
+        self.apply_tls_env(&env)?;
+        self.apply_grpc_env(&env)
+    }
+
+    /// Any `ZEFIR_GRPC_*` variable enables the `[grpc]` listener.
+    fn apply_grpc_env(&mut self, env: &impl Fn(&str) -> Option<String>) -> Result<(), ConfigError> {
+        let file = |key| {
+            env(key)
+                .map(PathBuf::from)
+                .filter(|p| !p.as_os_str().is_empty())
+        };
+        let listen = env("ZEFIR_GRPC_LISTEN");
+        let cert = file("ZEFIR_GRPC_CERT_FILE");
+        let key = file("ZEFIR_GRPC_KEY_FILE");
+        let ca = file("ZEFIR_GRPC_CLIENT_CA_FILE");
+        if listen.is_none() && cert.is_none() && key.is_none() && ca.is_none() {
+            return Ok(());
+        }
+        let g = self.grpc.get_or_insert_with(GrpcSection::default);
+        if let Some(v) = listen {
+            g.listen = v
+                .parse()
+                .map_err(|e| invalid("ZEFIR_GRPC_LISTEN", format!("{e}")))?;
+        }
+        g.cert_file = cert.or(g.cert_file.take());
+        g.key_file = key.or(g.key_file.take());
+        g.client_ca_file = ca.or(g.client_ca_file.take());
+        Ok(())
     }
 
     fn apply_tls_env(&mut self, env: &impl Fn(&str) -> Option<String>) -> Result<(), ConfigError> {
@@ -467,13 +539,42 @@ impl Config {
     ///   [`ShedPolicy::validate`](zefir_domain::shedding::ShedPolicy::validate));
     /// - an alerts or heartbeat value is out of range;
     /// - a session lifetime is zero, or `auth.public_url` is not an
-    ///   `http(s)://host[:port]` URL.
+    ///   `http(s)://host[:port]` URL;
+    /// - `[grpc]` lacks one of its files.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.node.validate()?;
         self.validate_alerts()?;
         self.validate_heartbeat()?;
         self.validate_tls()?;
+        self.validate_grpc()?;
         self.auth_options().map(|_| ())
+    }
+
+    fn validate_grpc(&self) -> Result<(), ConfigError> {
+        if let Some(g) = &self.grpc
+            && (g.cert_file.is_none() || g.key_file.is_none() || g.client_ca_file.is_none())
+        {
+            return Err(invalid(
+                "grpc",
+                "set grpc.cert_file, grpc.key_file and grpc.client_ca_file (there is no plaintext mode)",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The `[grpc]` listener's address and PEM files, when the section is
+    /// configured.
+    #[must_use]
+    pub fn grpc(&self) -> Option<(SocketAddr, TlsFiles)> {
+        let g = self.grpc.as_ref()?;
+        Some((
+            g.listen,
+            TlsFiles {
+                ca_file: g.client_ca_file.clone()?,
+                cert_file: g.cert_file.clone()?,
+                key_file: g.key_file.clone()?,
+            },
+        ))
     }
 
     fn validate_tls(&self) -> Result<(), ConfigError> {
@@ -1011,6 +1112,63 @@ mod tests {
                 .apply_env(|k| (k == "ZEFIR_TLS_ALLOW_PLAIN_HTTP").then(|| "maybe".to_owned()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn grpc_section_from_file_and_environment() {
+        assert_eq!(Config::default().grpc(), None, "no listener by default");
+        let config = Config::from_toml(
+            r#"
+            [grpc]
+            cert_file = "/etc/zefir/grpc/server.pem"
+            key_file = "/etc/zefir/grpc/server.key"
+            client_ca_file = "/etc/zefir/grpc/ca.pem"
+            "#,
+        )
+        .unwrap();
+        config.validate().unwrap();
+        let (listen, files) = config.grpc().unwrap();
+        assert_eq!(listen, "0.0.0.0:8444".parse().unwrap());
+        assert_eq!(
+            files,
+            TlsFiles {
+                ca_file: "/etc/zefir/grpc/ca.pem".into(),
+                cert_file: "/etc/zefir/grpc/server.pem".into(),
+                key_file: "/etc/zefir/grpc/server.key".into(),
+            }
+        );
+
+        // Every file is required: there is no plaintext mode.
+        let config = Config::from_toml("[grpc]\nlisten = \"10.0.0.1:9444\"").unwrap();
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("grpc.client_ca_file"), "{err}");
+        assert!(Config::from_toml("[grpc]\nplaintext = true").is_err());
+
+        // Any variable enables the section.
+        let mut config = Config::default();
+        let env: HashMap<&str, &str> = HashMap::from([
+            ("ZEFIR_GRPC_LISTEN", "[::]:9444"),
+            ("ZEFIR_GRPC_CERT_FILE", "/run/server.pem"),
+            ("ZEFIR_GRPC_KEY_FILE", "/run/server.key"),
+            ("ZEFIR_GRPC_CLIENT_CA_FILE", "/run/ca.pem"),
+        ]);
+        config
+            .apply_env(|k| env.get(k).map(|v| (*v).to_owned()))
+            .unwrap();
+        config.validate().unwrap();
+        let (listen, files) = config.grpc().unwrap();
+        assert_eq!(listen, "[::]:9444".parse().unwrap());
+        assert_eq!(files.ca_file, Path::new("/run/ca.pem"));
+        assert!(
+            config
+                .apply_env(|k| (k == "ZEFIR_GRPC_LISTEN").then(|| "nope".to_owned()))
+                .is_err()
+        );
+        let mut config = Config::default();
+        config
+            .apply_env(|k| (k == "ZEFIR_GRPC_CERT_FILE").then(|| "/run/server.pem".to_owned()))
+            .unwrap();
+        assert!(config.validate().is_err(), "a certificate alone");
     }
 
     #[test]

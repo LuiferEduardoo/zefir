@@ -33,9 +33,10 @@ serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
-# The `AgentService` of remote agents (`fleet`); the listener is plugged in by
-# the binary, so no transport feature is needed here.
-tonic.workspace = true
+# The `AgentService` of remote agents (`fleet`) and its mTLS listener (`grpc`:
+# TCP + rustls, served through tonic's server).
+tonic = { workspace = true, features = ["server", "router"] }
+tokio-rustls.workspace = true
 tokio = { workspace = true, features = ["signal", "net", "sync"] }
 toml.workspace = true
 tokio-util.workspace = true
@@ -55,4 +56,3 @@ sqlx.workspace = true
 tower.workspace = true
 tempfile.workspace = true
 rcgen.workspace = true
-tokio-rustls.workspace = true

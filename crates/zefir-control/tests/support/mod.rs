@@ -391,6 +391,40 @@ impl Cp {
         config: FleetConfig,
         desired: Option<Arc<dyn DesiredSource>>,
     ) -> Self {
+        let (fleet, hub, clock) =
+            Self::fleet_server(db, config, desired, Arc::new(PeerAuthenticator));
+        let incoming = futures_util::stream::unfold(network.listen(), |mut incoming| async move {
+            incoming
+                .recv()
+                .await
+                .map(|io| (Ok::<_, io::Error>(io), incoming))
+        });
+        let server = tokio::spawn({
+            let service = AgentServiceServer::from_arc(fleet.clone());
+            async move {
+                let _ = Server::builder()
+                    .add_service(service)
+                    .serve_with_incoming(incoming)
+                    .await;
+            }
+        });
+        Self {
+            db: db.clone(),
+            fleet,
+            hub,
+            clock,
+            server,
+        }
+    }
+
+    /// The fleet server of a Control Plane on `db` identifying nodes with
+    /// `authenticator`, its monitoring hub and its clock.
+    pub fn fleet_server(
+        db: &CpDb,
+        config: FleetConfig,
+        desired: Option<Arc<dyn DesiredSource>>,
+        authenticator: Arc<dyn Authenticate>,
+    ) -> (Arc<FleetServer>, Arc<MonitoringHub>, Arc<ManualClock>) {
         let clock = Arc::new(ManualClock::new(Timestamp::from_millis(1_000_000)));
         let hub = Arc::new(MonitoringHub::new(
             HubPorts {
@@ -414,7 +448,7 @@ impl Cp {
         );
         let fleet = Arc::new(FleetServer::new(
             FleetPorts {
-                authenticator: Arc::new(PeerAuthenticator),
+                authenticator,
                 nodes: db.nodes.clone(),
                 monitoring: hub.clone(),
                 progress,
@@ -424,28 +458,7 @@ impl Cp {
             },
             config,
         ));
-        let incoming = futures_util::stream::unfold(network.listen(), |mut incoming| async move {
-            incoming
-                .recv()
-                .await
-                .map(|io| (Ok::<_, io::Error>(io), incoming))
-        });
-        let server = tokio::spawn({
-            let service = AgentServiceServer::from_arc(fleet.clone());
-            async move {
-                let _ = Server::builder()
-                    .add_service(service)
-                    .serve_with_incoming(incoming)
-                    .await;
-            }
-        });
-        Self {
-            db: db.clone(),
-            fleet,
-            hub,
-            clock,
-            server,
-        }
+        (fleet, hub, clock)
     }
 
     /// Stops the Control Plane: every session closes and nothing is served
@@ -651,6 +664,18 @@ pub struct RemoteNode {
 impl RemoteNode {
     /// Starts the agent of `node`, dialing over `network`.
     pub async fn start(node: NodeId, network: &Arc<Network>) -> Self {
+        Self::start_with_dial(
+            node,
+            Arc::new(NetworkDial {
+                network: Arc::clone(network),
+                node,
+            }),
+        )
+        .await
+    }
+
+    /// Starts the agent of `node`, dialing with `dial`.
+    pub async fn start_with_dial(node: NodeId, dial: Arc<dyn Dial>) -> Self {
         let dir = TempDir::new().unwrap();
         let db = sqlite::open(&dir.path().join("agent.db"), Schema::Agent, 1)
             .await
@@ -705,10 +730,7 @@ impl RemoteNode {
             },
         ));
         let session = Arc::new(Session::new(
-            Arc::new(NetworkDial {
-                network: Arc::clone(network),
-                node,
-            }),
+            dial,
             link,
             SessionPorts {
                 ops,

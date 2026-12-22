@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
+use tonic::Status;
 use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
@@ -21,7 +22,9 @@ use zefir_control::agent::NodeAgent;
 use zefir_control::app::{
     AppError, ControlOptions, ControlPlane, LocalAgent, ProjectInput, Repositories,
 };
-use zefir_control::fleet::DirectoryEntry;
+use zefir_control::fleet::{
+    Authenticate, DirectoryEntry, FleetConfig, FleetPorts, FleetServer, ProgressPorts, ProgressSink,
+};
 use zefir_control::monitoring::{HubOptions, HubPorts, MonitoringHub};
 use zefir_domain::ports::{
     AlertQuery, DeploymentRepository as _, ManualClock, NodeRepository as _, Notifier, NotifyError,
@@ -29,7 +32,7 @@ use zefir_domain::ports::{
 };
 use zefir_domain::{
     Alert, ChannelConfig, DeployTrigger, Deployment, DeploymentId, DeploymentStatus, ImageRef,
-    Node, NodeId, NodeName, NodeStatus, Release, ReleaseId, Timestamp,
+    Node, NodeCertificate, NodeId, NodeName, NodeStatus, NodeTag, Release, ReleaseId, Timestamp,
 };
 
 const NOW: i64 = 1_800_000_000_000;
@@ -448,4 +451,121 @@ async fn several_remote_nodes_and_no_local_one_need_a_node() {
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::Conflict(_)), "{err}");
+}
+
+/// Refuses every stream: the startup tests never serve one.
+struct NoAuthentication;
+
+#[async_trait]
+impl Authenticate for NoAuthentication {
+    async fn authenticate(&self, _extensions: &tonic::Extensions) -> Result<NodeId, Status> {
+        Err(Status::unauthenticated("not served"))
+    }
+}
+
+impl Harness {
+    fn fleet_server(&self) -> FleetServer {
+        let services = Arc::new(SqliteServiceRepository::new(self.pool.clone()));
+        let projects = Arc::new(SqliteProjectRepository::new(self.pool.clone()));
+        FleetServer::new(
+            FleetPorts {
+                authenticator: Arc::new(NoAuthentication),
+                nodes: self.nodes.clone(),
+                monitoring: self.hub.clone(),
+                progress: ProgressSink::new(
+                    ProgressPorts {
+                        deployments: self.deployments.clone(),
+                        releases: Arc::new(SqliteReleaseRepository::new(self.pool.clone())),
+                        services,
+                        projects,
+                    },
+                    None,
+                ),
+                desired: None,
+                cipher: Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap())),
+                clock: Arc::new(ManualClock::new(Timestamp::from_millis(NOW))),
+            },
+            FleetConfig::default(),
+        )
+    }
+}
+
+fn certificate(fingerprint: &str, not_after: i64) -> NodeCertificate {
+    NodeCertificate {
+        fingerprint: fingerprint.to_owned(),
+        not_after: Timestamp::from_millis(not_after),
+    }
+}
+
+#[tokio::test]
+async fn operators_register_remote_nodes_by_certificate() {
+    let h = harness().await;
+    let tags: BTreeSet<NodeTag> = [NodeTag::new("prod").unwrap()].into();
+    let node = h
+        .app
+        .add_node(
+            NodeName::new("edge-1").unwrap(),
+            tags.clone(),
+            certificate("aa", NOW + 1),
+        )
+        .await
+        .unwrap();
+    let record = h.nodes.get(node.id).await.unwrap().unwrap();
+    assert_eq!(record.node.tags, tags);
+    assert_eq!(record.node.created_at, Timestamp::from_millis(NOW));
+    assert_eq!(record.status, NodeStatus::Pending);
+    assert!(!record.local);
+    assert_eq!(record.certificate, Some(certificate("aa", NOW + 1)));
+    assert_eq!(
+        h.app.fleet().len(),
+        0,
+        "nodes join the fleet when the Control Plane starts"
+    );
+
+    for (name, fingerprint) in [("edge-1", "bb"), ("edge-2", "aa")] {
+        let err = h
+            .app
+            .add_node(
+                NodeName::new(name).unwrap(),
+                BTreeSet::new(),
+                certificate(fingerprint, NOW + 1),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Conflict(_)), "{name}: {err}");
+    }
+    let err = h
+        .app
+        .add_node(
+            NodeName::new("edge-3").unwrap(),
+            BTreeSet::new(),
+            certificate("cc", NOW),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "expired: {err}");
+}
+
+#[tokio::test]
+async fn remote_nodes_join_the_fleet_at_startup_unless_revoked() {
+    let h = harness().await;
+    let local = h.start_local(Arc::new(FakeAgent::default())).await;
+    let edge = h.remote_node("edge-1").await;
+    let revoked = h.remote_node("edge-2").await;
+    sqlx::query("UPDATE nodes SET status = 'revoked' WHERE id = ?")
+        .bind(revoked.id.to_string())
+        .execute(&h.pool)
+        .await
+        .unwrap();
+
+    let server = h.fleet_server();
+    assert_eq!(h.app.attach_remote_nodes(&server).await.unwrap(), 1);
+    let entries = h.app.fleet().list();
+    let ids: Vec<_> = entries.iter().map(|e| (e.id, e.local)).collect();
+    assert_eq!(ids, [(edge.id, false), (local, true)]);
+    // The local node stays the default; the remote one is reached through its
+    // session, offline until its agent connects.
+    let entry = h.app.fleet().get(edge.id).unwrap();
+    let err = entry.agent.shedding().await.unwrap_err();
+    assert_eq!(err.to_string(), "node `edge-1` is offline");
 }

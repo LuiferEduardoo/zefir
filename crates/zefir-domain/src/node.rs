@@ -44,6 +44,22 @@ pub struct NodeRecord {
     pub previous_certificate: Option<NodeCertificate>,
 }
 
+impl NodeRecord {
+    /// Whether a client certificate whose fingerprint is `fingerprint`
+    /// (lowercase hex SHA-256 of the DER certificate) identifies this node at
+    /// `now`: it must be the node's current certificate, or its previous one
+    /// (kept through a renewal), and not expired. A revoked node is never
+    /// authenticated.
+    #[must_use]
+    pub fn authenticates(&self, fingerprint: &str, now: Timestamp) -> bool {
+        !self.status.is_revoked()
+            && [&self.certificate, &self.previous_certificate]
+                .into_iter()
+                .flatten()
+                .any(|cert| cert.fingerprint == fingerprint && cert.is_valid_at(now))
+    }
+}
+
 /// The identity of a node's client certificate, as the Control Plane checks it
 /// on every connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,6 +188,65 @@ mod tests {
         };
         assert!(cert.is_valid_at(Timestamp::from_millis(999)));
         assert!(!cert.is_valid_at(Timestamp::from_millis(1_000)));
+    }
+
+    fn record(
+        certificate: Option<NodeCertificate>,
+        previous: Option<NodeCertificate>,
+    ) -> NodeRecord {
+        NodeRecord {
+            node: Node {
+                id: NodeId::generate(),
+                name: NodeName::new("edge-1").unwrap(),
+                tags: BTreeSet::new(),
+                created_at: Timestamp::EPOCH,
+            },
+            status: NodeStatus::Offline,
+            last_seen_at: None,
+            local: false,
+            agent_version: None,
+            certificate,
+            previous_certificate: previous,
+        }
+    }
+
+    fn cert(fingerprint: &str, not_after: i64) -> NodeCertificate {
+        NodeCertificate {
+            fingerprint: fingerprint.to_owned(),
+            not_after: Timestamp::from_millis(not_after),
+        }
+    }
+
+    #[test]
+    fn the_current_and_previous_certificates_authenticate_until_they_expire() {
+        let mut node = record(Some(cert("aa", 2_000)), Some(cert("bb", 1_000)));
+        let now = Timestamp::from_millis(500);
+        assert!(node.authenticates("aa", now));
+        assert!(
+            node.authenticates("bb", now),
+            "the previous one, before it expires"
+        );
+        assert!(!node.authenticates("cc", now), "an unknown certificate");
+        assert!(
+            !node.authenticates("AA", now),
+            "fingerprints are lowercase hex"
+        );
+
+        let later = Timestamp::from_millis(1_500);
+        assert!(node.authenticates("aa", later));
+        assert!(!node.authenticates("bb", later), "the previous one expired");
+        assert!(!node.authenticates("aa", Timestamp::from_millis(2_000)));
+
+        node.status = NodeStatus::Revoked;
+        assert!(
+            !node.authenticates("aa", now),
+            "a revoked node never connects"
+        );
+    }
+
+    #[test]
+    fn a_node_without_a_certificate_never_authenticates() {
+        assert!(!record(None, None).authenticates("", Timestamp::EPOCH));
     }
 
     #[test]

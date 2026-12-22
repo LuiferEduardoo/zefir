@@ -15,7 +15,7 @@ use zefir_adapters::host::ProcHostMetrics;
 use zefir_adapters::probe::NetworkProber;
 use zefir_adapters::sqlite::{
     self, DatabaseError, Schema, SqliteInstanceRepository, SqliteMetricRollupRepository,
-    SqliteShedStateRepository,
+    SqlitePool, SqliteShedStateRepository,
 };
 use zefir_domain::ValidationError;
 use zefir_domain::ports::{
@@ -29,7 +29,7 @@ use crate::shedding::ShedderPorts;
 use crate::{AgentError, DeployPorts, Deployer, ServiceManager, Shedder};
 
 /// Size of the agent database's connection pool.
-const AGENT_DB_CONNECTIONS: u32 = 4;
+pub const AGENT_DB_CONNECTIONS: u32 = 4;
 
 /// A node's agent could not be wired.
 #[derive(Debug, Error)]
@@ -101,6 +101,23 @@ impl NodeRuntime {
         agent_db: &Path,
         links: NodeLinks,
     ) -> Result<Self, NodeError> {
+        // Fail on the configuration before opening anything.
+        config.naming()?;
+        let agent_db = sqlite::open(agent_db, Schema::Agent, AGENT_DB_CONNECTIONS).await?;
+        Self::build_on(config, agent_db, links).await
+    }
+
+    /// Like [`Self::build`], on an already opened and migrated agent database
+    /// (a remote agent shares it with its outbox and desired state).
+    ///
+    /// # Errors
+    ///
+    /// Any [`NodeError`].
+    pub async fn build_on(
+        config: &NodeConfig,
+        agent_db: SqlitePool,
+        links: NodeLinks,
+    ) -> Result<Self, NodeError> {
         let naming = config.naming()?;
         let runtime = DockerRuntime::connect_local().map_err(NodeError::Runtime)?;
         runtime.ping().await.map_err(NodeError::DockerUnreachable)?;
@@ -113,7 +130,6 @@ impl NodeRuntime {
             .await
             .map_err(NodeError::CaddyUnreachable)?;
 
-        let agent_db = sqlite::open(agent_db, Schema::Agent, AGENT_DB_CONNECTIONS).await?;
         let manager = ServiceManager::new(
             Arc::new(runtime),
             Arc::new(gateway),

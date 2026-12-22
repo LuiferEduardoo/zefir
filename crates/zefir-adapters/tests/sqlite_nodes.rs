@@ -180,6 +180,96 @@ async fn certificate_fingerprints_are_unique() {
     assert!(set(b.id).await.is_err());
 }
 
+fn certificate(fingerprint: &str, not_after: i64) -> NodeCertificate {
+    NodeCertificate {
+        fingerprint: fingerprint.to_owned(),
+        not_after: Timestamp::from_millis(not_after),
+    }
+}
+
+#[tokio::test]
+async fn nodes_are_inserted_with_their_certificate_and_found_by_it() {
+    let (repo, pool) = repo().await;
+    let edge = node("edge-1", &["prod"]);
+    repo.insert_with_certificate(&edge, &certificate("aa", 2_000))
+        .await
+        .unwrap();
+    let record = repo.get(edge.id).await.unwrap().unwrap();
+    assert_eq!(record.node, edge);
+    assert_eq!(record.status, NodeStatus::Pending);
+    assert!(!record.local);
+    assert_eq!(record.certificate, Some(certificate("aa", 2_000)));
+    assert_eq!(record.previous_certificate, None);
+
+    assert_eq!(repo.find_by_fingerprint("aa").await.unwrap(), Some(record));
+    assert_eq!(repo.find_by_fingerprint("bb").await.unwrap(), None);
+    // The previous certificate identifies the node too.
+    sqlx::query(
+        "UPDATE nodes SET prev_cert_fingerprint = 'bb', prev_cert_not_after = 1000 WHERE id = ?",
+    )
+    .bind(edge.id.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let found = repo.find_by_fingerprint("bb").await.unwrap().unwrap();
+    assert_eq!(found.node.id, edge.id);
+
+    // Neither the name nor the certificate can be taken twice.
+    let err = repo
+        .insert_with_certificate(&node("edge-1", &[]), &certificate("cc", 1))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RepositoryError::Conflict(_)), "{err}");
+    let err = repo
+        .insert_with_certificate(&node("edge-2", &[]), &certificate("aa", 1))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RepositoryError::Conflict(_)), "{err}");
+    assert!(
+        repo.get(edge.id).await.unwrap().is_some(),
+        "a failed insert leaves nothing behind"
+    );
+    assert_eq!(repo.list().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_fingerprint_claimed_by_two_nodes_is_corrupt() {
+    let (repo, pool) = repo().await;
+    let (a, b) = (node("edge-1", &[]), node("edge-2", &[]));
+    repo.insert_with_certificate(&a, &certificate("aa", 2_000))
+        .await
+        .unwrap();
+    repo.insert(&b).await.unwrap();
+    sqlx::query(
+        "UPDATE nodes SET prev_cert_fingerprint = 'aa', prev_cert_not_after = 1000 WHERE id = ?",
+    )
+    .bind(b.id.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        repo.find_by_fingerprint("aa").await.unwrap_err(),
+        RepositoryError::Corrupt(_)
+    ));
+}
+
+#[tokio::test]
+async fn nodes_are_listed_by_name() {
+    let (repo, _) = repo().await;
+    assert_eq!(repo.list().await.unwrap().len(), 0);
+    for name in ["edge-2", "edge-1"] {
+        repo.insert(&node(name, &[])).await.unwrap();
+    }
+    let local = repo
+        .register_local(&NodeName::new("cp").unwrap(), "0.1.0", Timestamp::EPOCH)
+        .await
+        .unwrap();
+    let listed = repo.list().await.unwrap();
+    let names: Vec<_> = listed.iter().map(|r| r.node.name.as_str()).collect();
+    assert_eq!(names, ["cp", "edge-1", "edge-2"]);
+    assert_eq!(listed[0], local);
+}
+
 #[tokio::test]
 async fn agent_versions_are_recorded() {
     let (repo, _) = repo().await;

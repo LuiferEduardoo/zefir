@@ -44,6 +44,12 @@ public_url = "https://zefir.example.com"
 cert_file = "/etc/zefir/tls/cert.pem"
 key_file = "/etc/zefir/tls/key.pem"
 
+[grpc]                  # remote agents (optional)
+listen = "0.0.0.0:8444"
+cert_file = "/etc/zefir/grpc/server.pem"
+key_file = "/etc/zefir/grpc/server.key"
+client_ca_file = "/etc/zefir/grpc/ca.pem"
+
 [shedding]
 enabled = true
 cooldown_secs = 120
@@ -166,6 +172,22 @@ HTTPS on `listen`; see [transport security](security.md#transport).
 With TLS, keep `auth.cookie_secure = true` and set `auth.public_url` to the
 `https://` URL of the dashboard.
 
+### gRPC
+
+The listener [remote agents](multi-server.md) connect to, over mutual TLS
+(rustls, TLS 1.3 only, HTTP/2 keepalive pings every 30 s). Without a `[grpc]`
+section (and no `ZEFIR_GRPC_*` variable) there is no such listener and the
+Control Plane behaves as an all-in-one install. Any `ZEFIR_GRPC_*` variable
+enables it. There is no plaintext mode: every file is required, and the files
+are read at start (restart after renewing them).
+
+| Option | Environment | Default | Description |
+|---|---|---|---|
+| `grpc.listen` | `ZEFIR_GRPC_LISTEN` | `0.0.0.0:8444` | Address of the gRPC listener. Expose it to the nodes only. |
+| `grpc.cert_file` | `ZEFIR_GRPC_CERT_FILE` | — | PEM certificate chain of the Control Plane, leaf first; its subject alternative name must match the host in the agents' `control_plane.url`. |
+| `grpc.key_file` | `ZEFIR_GRPC_KEY_FILE` | — | PEM private key of that certificate, mode `0600` (refused if group or others have any permission). |
+| `grpc.client_ca_file` | `ZEFIR_GRPC_CLIENT_CA_FILE` | — | PEM certificate of the fleet CA: only client certificates it issued complete the handshake. A node is then identified by its certificate's SHA-256 fingerprint ([`node add`](#commands)). |
+
 Notification channels (Telegram, Discord, Slack) are not configuration: they are
 created through the [API](api.md#alert-channels) and stored sealed in `cp.db`.
 
@@ -179,13 +201,52 @@ go to stderr.
 zefir-control keygen --out /etc/zefir/master.key     # once; back it up
 zefir-control token create --name ci --scope deploy  # prints the token once
 zefir-control user create --username admin           # prompts for the password
+zefir-control node add --name edge-1 --cert edge-1.pem [--tag prod]  # a remote node
 zefir-control serve --with-agent                      # all-in-one mode
 ```
 
-`serve` without `--with-agent` runs the API only; deploys and start/stop answer
-`503` until remote agents arrive (M6). With `--with-agent` the process talks to the
+`node add` registers a remote node by its client certificate (manual PKI, see
+[multi-server](multi-server.md)): it stores the certificate's SHA-256
+fingerprint and expiry, prints the node id and audits `node.add`. Remote nodes
+join the fleet when `serve` starts.
+
+`serve` without `--with-agent` and without remote nodes runs the API only;
+deploys and start/stop answer `503`. With `[grpc]`, every registered remote node
+that is not revoked joins the fleet at startup, and routes without a node target
+the only node. With `--with-agent` the process talks to the
 local Docker daemon and Caddy, and on startup recovers deployments interrupted by a
 previous crash before it accepts requests, then starts the monitoring loops
 (metrics, health checks, crash-loop detection, heartbeats). On `SIGTERM`/`Ctrl-C`
 it stops accepting requests, ends live event streams, stops the loops (persisting
 the current minute's rollups) and waits for running deployments to finish.
+
+## Remote agent
+
+`zefir-agent run` reads `--config` (`ZEFIR_CONFIG`, default
+`/etc/zefir/agent.toml`; the file must exist), then applies `ZEFIR_*`
+variables. See [multi-server](multi-server.md) for the setup.
+
+```toml
+data_dir = "/var/lib/zefir"
+node_name = "edge-1"
+
+[control_plane]
+url = "https://cp.example.com:8444"
+
+[caddy]
+acme_email = "ops@example.com"
+```
+
+| Option | Environment | Default | Description |
+|---|---|---|---|
+| `data_dir` | `ZEFIR_DATA_DIR` | `/var/lib/zefir` | Holds `agent.db`, the node key `node.key` (created on first start, mode `0600`; it seals the secrets cached on the node) and the default TLS files under `tls/`. |
+| `control_plane.url` | `ZEFIR_CONTROL_PLANE_URL` | — (required) | The Control Plane's `[grpc]` listener: `https://host[:port]`, port `8444` when omitted. |
+| `control_plane.ca_file` | — | `<data_dir>/tls/ca.pem` | The fleet CA, the only trust anchor for the Control Plane's certificate. |
+| `control_plane.cert_file` | — | `<data_dir>/tls/node.pem` | This node's client certificate, issued by the fleet CA. |
+| `control_plane.key_file` | — | `<data_dir>/tls/node.key` | Its private key, mode `0600` (refused otherwise). |
+
+The node-scoped options are the Control Plane's: `naming_prefix`, `node_name`,
+`[caddy]`, `[deploy]`, `[monitoring]` and `[shedding]`, with the same variables
+and defaults (tables above). `node_name` names the node in its own metrics and
+alerts; the Control Plane identifies it only by its certificate. Unknown keys
+are refused.

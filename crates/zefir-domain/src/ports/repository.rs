@@ -8,10 +8,10 @@ use crate::monitor::{MetricSubject, Rollup};
 use crate::shedding::{ShedPolicy, ShedSnapshot};
 use crate::{
     AlertChannel, AlertChannelId, AlertRecord, ApiToken, ApiTokenId, AuditEntry, Deployment,
-    DeploymentEvent, DeploymentId, DomainId, EnvKey, Hostname, ImageRef, Node, NodeId, NodeName,
-    NodeRecord, NodeStatus, Project, ProjectId, ProjectName, Release, ReleaseId, SealedSecret,
-    Secret, SecretScope, Service, ServiceDomain, ServiceId, ServiceInstance, ServiceName, Session,
-    SessionId, Timestamp, User, UserId, Username,
+    DeploymentEvent, DeploymentId, DomainId, EnvKey, Hostname, ImageRef, Node, NodeCertificate,
+    NodeId, NodeName, NodeRecord, NodeStatus, Project, ProjectId, ProjectName, Release, ReleaseId,
+    SealedSecret, Secret, SecretScope, Service, ServiceDomain, ServiceId, ServiceInstance,
+    ServiceName, Session, SessionId, Timestamp, User, UserId, Username,
 };
 
 /// A persistence failure.
@@ -377,8 +377,30 @@ pub trait MetricRollupRepository: Send + Sync {
 pub trait NodeRepository: Send + Sync {
     /// Records a new node, [`NodeStatus::Pending`] and never seen, with its tags.
     async fn insert(&self, node: &Node) -> Result<(), RepositoryError>;
+    /// Records a new remote node like [`Self::insert`], authenticated by
+    /// `certificate`.
+    ///
+    /// [`RepositoryError::Conflict`] if the name or the certificate is taken.
+    async fn insert_with_certificate(
+        &self,
+        node: &Node,
+        certificate: &NodeCertificate,
+    ) -> Result<(), RepositoryError>;
     /// Loads a node.
     async fn get(&self, id: NodeId) -> Result<Option<NodeRecord>, RepositoryError>;
+    /// Every node, by name.
+    async fn list(&self) -> Result<Vec<NodeRecord>, RepositoryError>;
+    /// The node whose current or previous certificate has `fingerprint`
+    /// (lowercase hex SHA-256 of the DER certificate), whatever its status or
+    /// the certificate's expiry: the caller checks them with
+    /// [`NodeRecord::authenticates`].
+    ///
+    /// [`RepositoryError::Corrupt`] if two nodes claim the fingerprint (one
+    /// as its current certificate, the other as its previous one).
+    async fn find_by_fingerprint(
+        &self,
+        fingerprint: &str,
+    ) -> Result<Option<NodeRecord>, RepositoryError>;
     /// Records that the node's agent holds a session and was heard from at `at`
     /// (a revoked node keeps its status and last-seen time). Returns the new
     /// status; [`RepositoryError::NotFound`] for an unknown node.

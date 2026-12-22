@@ -4,10 +4,12 @@
 //! zefir-control keygen --out /etc/zefir/master.key
 //! zefir-control [--config FILE] token create --name github-actions --scope deploy
 //! zefir-control [--config FILE] user create --username admin
+//! zefir-control [--config FILE] node add --name edge-1 --cert edge-1.pem [--tag prod]
 //! zefir-control [--config FILE] serve --with-agent
 //! ```
 
 use std::io::BufRead as _;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,9 +39,13 @@ use zefir_control::app::{
     RepositoryWorkloads,
 };
 use zefir_control::config::Config;
+use zefir_control::fleet::{FleetConfig, FleetPorts, FleetServer, ProgressPorts, ProgressSink};
+use zefir_control::grpc::{CertificateAuthenticator, GrpcTls, serve_grpc};
 use zefir_control::monitoring::{HubPorts, MonitoringHub};
 use zefir_control::server::TlsConfig;
-use zefir_domain::{Actor, Scope, SecretValue, ValidationError};
+use zefir_domain::{
+    Actor, NodeCertificate, NodeName, NodeTag, Scope, SecretValue, ValidationError,
+};
 use zeroize::Zeroizing;
 
 /// The Zefir Control Plane.
@@ -70,6 +76,11 @@ enum Command {
     User {
         #[command(subcommand)]
         command: UserCommand,
+    },
+    /// Manages remote nodes.
+    Node {
+        #[command(subcommand)]
+        command: NodeCommand,
     },
     /// Generates a new master key file (mode 0600).
     Keygen {
@@ -108,6 +119,33 @@ enum UserCommand {
         #[arg(long)]
         password_stdin: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum NodeCommand {
+    /// Registers a remote node by its client certificate (manual PKI: issue it
+    /// from the CA of `[grpc] client_ca_file`). Restart `serve` afterwards so
+    /// the node joins the fleet.
+    Add {
+        /// The node's name (letters, digits, `-`).
+        #[arg(long, value_parser = parse_node_name)]
+        name: NodeName,
+        /// The node's PEM certificate: its SHA-256 fingerprint becomes the
+        /// node's identity.
+        #[arg(long)]
+        cert: PathBuf,
+        /// A placement tag. Repeatable.
+        #[arg(long = "tag", value_name = "TAG", value_parser = parse_node_tag)]
+        tags: Vec<NodeTag>,
+    },
+}
+
+fn parse_node_name(value: &str) -> Result<NodeName, String> {
+    NodeName::new(value).map_err(|e| e.to_string())
+}
+
+fn parse_node_tag(value: &str) -> Result<NodeTag, String> {
+    NodeTag::new(value).map_err(|e| e.to_string())
 }
 
 fn parse_scope(value: &str) -> Result<Scope, String> {
@@ -187,6 +225,36 @@ async fn main() -> Result<()> {
             ))
             .await;
             info!(user = %user.username, id = %user.id, "user created");
+            Ok(())
+        }
+        Command::Node {
+            command: NodeCommand::Add { name, cert, tags },
+        } => {
+            let (fingerprint, not_after) = zefir_adapters::tls::certificate_identity(&cert)
+                .with_context(|| format!("cannot read the node certificate {}", cert.display()))?;
+            let config = Config::load(cli.config.as_deref())?;
+            let pool = open_control_db(&config).await?;
+            let app = control_plane(&config, &pool, master_key(&config)?)?;
+            let node = app
+                .add_node(
+                    name,
+                    tags.into_iter().collect(),
+                    NodeCertificate {
+                        fingerprint: fingerprint.clone(),
+                        not_after,
+                    },
+                )
+                .await?;
+            app.record(cli_event(
+                "node.add",
+                json!({ "id": node.id.to_string(), "name": node.name.as_str(), "fingerprint": fingerprint }),
+            ))
+            .await;
+            info!(node = %node.name, id = %node.id, %fingerprint, "node registered; restart `zefir-control serve` to attach it");
+            #[allow(clippy::print_stdout)]
+            {
+                println!("{}", node.id);
+            }
             Ok(())
         }
         Command::Serve { with_agent } => {
@@ -322,6 +390,62 @@ async fn embedded_agent(
     Ok(NodeRuntime::build(&config.node, &config.agent_db(), links).await?)
 }
 
+/// The `AgentService` of remote agents: identities from client certificates,
+/// liveness and deployment snapshots into `cp.db`, monitoring into `hub`.
+fn fleet_server(pool: &SqlitePool, key: MasterKey, hub: Arc<MonitoringHub>) -> FleetServer {
+    let nodes = Arc::new(SqliteNodeRepository::new(pool.clone()));
+    let progress = ProgressSink::new(
+        ProgressPorts {
+            deployments: Arc::new(SqliteDeploymentRepository::new(pool.clone())),
+            releases: Arc::new(SqliteReleaseRepository::new(pool.clone())),
+            services: Arc::new(SqliteServiceRepository::new(pool.clone())),
+            projects: Arc::new(SqliteProjectRepository::new(pool.clone())),
+        },
+        Some(Arc::clone(&hub)),
+    );
+    FleetServer::new(
+        FleetPorts {
+            authenticator: Arc::new(CertificateAuthenticator::new(
+                nodes.clone(),
+                Arc::new(SystemClock),
+            )),
+            nodes,
+            monitoring: hub,
+            progress,
+            desired: None,
+            cipher: Arc::new(XChaChaCipher::new(key)),
+            clock: Arc::new(SystemClock),
+        },
+        FleetConfig::default(),
+    )
+}
+
+/// Attaches the remote nodes to the fleet and serves `fleet` on the `[grpc]`
+/// listener until `shutdown`; if the listener fails, the Control Plane shuts
+/// down (no remote node could reach it).
+async fn serve_remote_agents(
+    app: &ControlPlane,
+    fleet: Arc<FleetServer>,
+    listen: SocketAddr,
+    tls: GrpcTls,
+    tasks: &mut JoinSet<()>,
+    shutdown: &CancellationToken,
+) -> Result<()> {
+    app.attach_remote_nodes(&fleet).await?;
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .with_context(|| format!("cannot listen on {listen} ([grpc])"))?;
+    info!(listen = %listen, "serving remote agents over mutual TLS");
+    let shutdown = shutdown.clone();
+    tasks.spawn(async move {
+        if let Err(err) = serve_grpc(listener, fleet, tls, shutdown.clone()).await {
+            warn!(error = %err, "the gRPC listener stopped");
+            shutdown.cancel();
+        }
+    });
+    Ok(())
+}
+
 /// The alerting hub over the Control Plane database.
 fn monitoring_hub(
     config: &Config,
@@ -352,6 +476,10 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         Some((cert, key)) => Some(TlsConfig::from_pem_files(cert, key).await?),
         None => None,
     };
+    let grpc = match config.grpc() {
+        Some((listen, files)) => Some((listen, GrpcTls::from_files(&files)?)),
+        None => None,
+    };
     let pool = open_control_db(config).await?;
     // Cancelled on SIGTERM/Ctrl-C: stops background loops and live streams.
     let shutdown = CancellationToken::new();
@@ -375,7 +503,9 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
             agent,
         })
     } else {
-        warn!("no agent attached: deploys and start/stop return 503 (use --with-agent)");
+        if grpc.is_none() {
+            warn!("no agent attached: deploys and start/stop return 503 (use --with-agent)");
+        }
         None
     };
     if let Some((url, method)) = config.external_heartbeat() {
@@ -396,12 +526,18 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         );
         tasks.spawn(heartbeat.run(shutdown.clone()));
     }
+    let key_for_fleet = key.clone();
+    let hub_for_fleet = Arc::clone(&hub);
     let app = Arc::new(
         control_plane(config, &pool, key)?
             .with_monitoring(hub)
             .with_shutdown(shutdown.clone()),
     );
     app.start_fleet(local).await?;
+    if let Some((listen, grpc_tls)) = grpc {
+        let fleet = Arc::new(fleet_server(&pool, key_for_fleet, hub_for_fleet));
+        serve_remote_agents(&app, fleet, listen, grpc_tls, &mut tasks, &shutdown).await?;
+    }
     let recovered = app.recover().await?;
     if recovered > 0 {
         info!(count = recovered, "recovered interrupted deployments");

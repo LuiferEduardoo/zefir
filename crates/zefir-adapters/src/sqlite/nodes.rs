@@ -98,17 +98,23 @@ impl SqliteNodeRepository {
     }
 }
 
-#[async_trait]
-impl NodeRepository for SqliteNodeRepository {
-    async fn insert(&self, node: &Node) -> Result<(), RepositoryError> {
+impl SqliteNodeRepository {
+    /// Inserts a pending remote node and its tags, with an optional certificate.
+    async fn insert_node(
+        &self,
+        node: &Node,
+        certificate: Option<&NodeCertificate>,
+    ) -> Result<(), RepositoryError> {
         let mut tx = self.pool.begin().await.map_err(map_err)?;
         sqlx::query(
-            "INSERT INTO nodes (id, name, status, cert_fingerprint, last_seen_at, created_at) \
-             VALUES (?, ?, ?, NULL, NULL, ?)",
+            "INSERT INTO nodes (id, name, status, cert_fingerprint, cert_not_after, \
+             last_seen_at, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)",
         )
         .bind(node.id.to_string())
         .bind(node.name.as_str())
         .bind(NodeStatus::Pending.as_str())
+        .bind(certificate.map(|c| c.fingerprint.as_str()))
+        .bind(certificate.map(|c| c.not_after.as_millis()))
         .bind(node.created_at.as_millis())
         .execute(&mut *tx)
         .await
@@ -122,6 +128,55 @@ impl NodeRepository for SqliteNodeRepository {
                 .map_err(map_err)?;
         }
         tx.commit().await.map_err(map_err)
+    }
+}
+
+#[async_trait]
+impl NodeRepository for SqliteNodeRepository {
+    async fn insert(&self, node: &Node) -> Result<(), RepositoryError> {
+        self.insert_node(node, None).await
+    }
+
+    async fn insert_with_certificate(
+        &self,
+        node: &Node,
+        certificate: &NodeCertificate,
+    ) -> Result<(), RepositoryError> {
+        self.insert_node(node, Some(certificate)).await
+    }
+
+    async fn list(&self) -> Result<Vec<NodeRecord>, RepositoryError> {
+        let rows = sqlx::query(select_nodes!("ORDER BY name"))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_err)?;
+        let mut records = Vec::with_capacity(rows.len());
+        for row in &rows {
+            records.push(self.record(row).await?);
+        }
+        Ok(records)
+    }
+
+    async fn find_by_fingerprint(
+        &self,
+        fingerprint: &str,
+    ) -> Result<Option<NodeRecord>, RepositoryError> {
+        let rows = sqlx::query(select_nodes!(
+            "WHERE cert_fingerprint = ? OR prev_cert_fingerprint = ? LIMIT 2"
+        ))
+        .bind(fingerprint)
+        .bind(fingerprint)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_err)?;
+        match rows.as_slice() {
+            [] => Ok(None),
+            [row] => Ok(Some(self.record(row).await?)),
+            _ => Err(corrupt(
+                "cert_fingerprint",
+                "the fingerprint belongs to two nodes",
+            )),
+        }
     }
 
     async fn get(&self, id: NodeId) -> Result<Option<NodeRecord>, RepositoryError> {

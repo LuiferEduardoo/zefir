@@ -22,10 +22,10 @@ flowchart TD
 | Crate | Layer | Role |
 |---|---|---|
 | `zefir-domain` | Domain | Entities (`Project`, `Service`, `ServiceDomain`, `Release`, `Deployment`, `Secret`, `Node`), validated value objects (`ServiceName`, `Hostname`, `ImageRef`, …), policies (deploy state machine, monitoring, alerting, `shedding::HysteresisController`), resource naming, and the **ports**. Pure: no I/O, no async runtime. |
-| `zefir-adapters` | Adapters | Implementations of the ports, each behind a cargo feature: `docker` (bollard), `caddy` (Caddy Admin API via reqwest), `sqlite` (sqlx + migrations), `crypto` (XChaCha20-Poly1305 secret cipher), `probe` (TCP/HTTP readiness probes). Later: procfs, notifiers. |
-| `zefir-agent` | Application | Per-node use cases: `Deployer` (blue-green deployments, rollback, crash recovery, image pruning; see [`deployments.md`](deployments.md)), `ServiceManager` (start/stop/restart/remove, route sync), `monitor::Monitor` (metrics, health, crash loops, heartbeats; see [`monitoring.md`](monitoring.md)) and `Shedder` (Priority Shedding; see [`shedding.md`](shedding.md)). `node` holds a node's configuration (`NodeConfig`), its wiring to the real adapters (`NodeRuntime`) and the shed-aware operations every transport delegates to (`NodeOps`). `remote` holds a remote node's autonomy: `LocalWorkloads` (services from the cached desired state), the idempotent `CommandExecutor`, the `OutboxDeploymentRepository` decorator, startup recovery of interrupted deployments and the `Session` with the Control Plane (`Hello`, outbox flush and `Ack`, command/query dispatch, prioritized log streams, reconnect with backoff; the monitor reports through its `StreamLink`). The `test-support` feature exports in-memory port doubles (`testing`). Library + binary. |
-| `zefir-control` | Application | Control Plane: HTTP API (axum), signed deploy webhooks, API tokens, deploy queue, crash recovery at startup, alert routing, and the embedded [dashboard](dashboard.md) (built from `web/`, served as the router fallback). Talks to agents through the `NodeAgent` seam (`InProcessAgent` in all-in-one mode, a thin wrapper over `zefir_agent::node::NodeOps`; `fleet::RemoteAgent` for a remote node). `fleet` serves the gRPC `AgentService` to remote agents (`FleetServer`), writes node liveness, upserts their deployment snapshots (`ProgressSink`) and holds the `AgentDirectory` the use cases route through (see [The fleet](#the-fleet)). Library + binary. |
-| `zefir-proto` | Protocol | gRPC `AgentService` for remote agents. Placeholder until M6. |
+| `zefir-adapters` | Adapters | Implementations of the ports, each behind a cargo feature: `docker` (bollard), `caddy` (Caddy Admin API via reqwest), `sqlite` (sqlx + migrations), `crypto` (XChaCha20-Poly1305 secret cipher), `probe` (TCP/HTTP readiness probes), `host` (procfs metrics), `notify` (notifiers), `tls` (the PEM files, fingerprints and rustls configurations of the agent ↔ Control Plane mutual TLS). |
+| `zefir-agent` | Application | Per-node use cases: `Deployer` (blue-green deployments, rollback, crash recovery, image pruning; see [`deployments.md`](deployments.md)), `ServiceManager` (start/stop/restart/remove, route sync), `monitor::Monitor` (metrics, health, crash loops, heartbeats; see [`monitoring.md`](monitoring.md)) and `Shedder` (Priority Shedding; see [`shedding.md`](shedding.md)). `node` holds a node's configuration (`NodeConfig`), its wiring to the real adapters (`NodeRuntime`) and the shed-aware operations every transport delegates to (`NodeOps`). `remote` holds a remote node's autonomy: `LocalWorkloads` (services from the cached desired state), the idempotent `CommandExecutor`, the `OutboxDeploymentRepository` decorator, startup recovery of interrupted deployments and the `Session` with the Control Plane (`Hello`, outbox flush and `Ack`, command/query dispatch, prioritized log streams, reconnect with backoff; the monitor reports through its `StreamLink`). `remote::TlsDial` dials the Control Plane over TCP and mutual TLS, and `remote::AgentConfig` is the binary's configuration. The `test-support` feature exports in-memory port doubles (`testing`). Library + binary (`zefir-agent run`, a remote node's agent). |
+| `zefir-control` | Application | Control Plane: HTTP API (axum), signed deploy webhooks, API tokens, deploy queue, crash recovery at startup, alert routing, and the embedded [dashboard](dashboard.md) (built from `web/`, served as the router fallback). Talks to agents through the `NodeAgent` seam (`InProcessAgent` in all-in-one mode, a thin wrapper over `zefir_agent::node::NodeOps`; `fleet::RemoteAgent` for a remote node). `fleet` serves the gRPC `AgentService` to remote agents (`FleetServer`), writes node liveness, upserts their deployment snapshots (`ProgressSink`) and holds the `AgentDirectory` the use cases route through (see [The fleet](#the-fleet)). `grpc` serves it on the `[grpc]` listener over mutual TLS and identifies nodes by their client certificate (`CertificateAuthenticator`). Library + binary. |
+| `zefir-proto` | Protocol | The `zefir.agent.v1` gRPC `AgentService` for remote agents: the `.proto` file and the generated tonic/prost code. |
 | `zefir-cli` | Application | The `zefir` command-line client: a token client of the HTTP API (see [CLI](cli.md)). |
 
 ## The dependency rule
@@ -147,8 +147,12 @@ Records are pruned after 7 days (hourly, by the session).
 ### The remote session
 
 `zefir_agent::remote::Session` keeps one `AgentService.Connect` stream open
-(the transport is a `Dial` implementation, so mTLS plugs in without touching the
-session):
+(the transport is a `Dial` implementation: `TlsDial`, TCP and mutual TLS with
+HTTP/2 keepalive, for a real node; an in-memory duplex in tests). The
+`zefir-agent run` binary wires a node in this order: the `StreamLink` over the
+outbox, the deployment repository on the link's outbox, the node (monitor and
+shedder reporting to the link), recovery of interrupted deployments, then the
+session.
 
 1. It sends `Hello` (agent version, desired-state revisions, outbox head) and
    waits for `Welcome`; nothing else is sent before.
@@ -173,8 +177,9 @@ session):
 
 `zefir_control::fleet::FleetServer` is the other end of the session:
 
-1. It identifies the node from the transport (an `Authenticate` implementation;
-   the mTLS peer certificate in production, never `Hello`), refuses unknown and
+1. It identifies the node from the transport (an `Authenticate` implementation,
+   never `Hello`: in production `grpc::CertificateAuthenticator` looks the
+   SHA-256 fingerprint of the mTLS client certificate up in `nodes`), refuses unknown and
    revoked nodes (`PERMISSION_DENIED`) and agents of another major version
    (`FAILED_PRECONDITION`, before `Welcome`), and the local node (its agent is
    embedded), records the agent version from `Hello` (`nodes.agent_version`),
@@ -212,8 +217,11 @@ local). Every node is a `nodes` row:
   or renames the local row and marks it online, assigns deployments recorded
   before the fleet existed (`node_id` NULL) to it, and adds its
   `InProcessAgent` to the directory.
-- **Remote nodes** join the directory with their `RemoteAgent` and stay in it
-  while offline (their agent then answers `503`).
+- **Remote nodes** are registered by the operator with their client
+  certificate (`zefir-control node add`, manual PKI). With `[grpc]` configured,
+  `ControlPlane::attach_remote_nodes` adds every one that is not revoked to the
+  directory at startup with its `RemoteAgent`; they stay in it while offline
+  (their agent then answers `503`).
 
 Operations without a node (every route today) target the default node: the
 local node, otherwise the only node; with several remote nodes and no local one

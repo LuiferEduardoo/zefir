@@ -22,14 +22,21 @@ zefir-adapters.workspace = true
 zefir-proto.workspace = true
 prost.workspace = true
 # The gRPC client of the session (`remote::Session`); the transport is plugged in
-# through a connector, so TLS stays the caller's choice.
+# through a connector (`remote::TlsDial`: TCP + rustls).
 tonic = { workspace = true, features = ["channel"] }
+tokio-rustls.workspace = true
+hyper-util = { workspace = true, features = ["tokio"] }
+tower.workspace = true
 serde.workspace = true
+toml.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
-tokio = { workspace = true, features = ["time", "rt", "sync"] }
+# The binary (`zefir-agent run`).
+clap.workspace = true
+tracing-subscriber.workspace = true
+tokio = { workspace = true, features = ["time", "rt", "sync", "net", "signal", "macros", "rt-multi-thread"] }
 tokio-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true
@@ -42,12 +49,9 @@ zefir-agent = { path = ".", features = ["test-support"] }
 mockall.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
-toml.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["test-util", "io-util"] }
 # The scripted fake Control Plane of the session tests: a tonic server and
 # client over `tokio::io::duplex`.
 tonic = { workspace = true, features = ["server", "channel", "router"] }
-hyper-util = { workspace = true, features = ["tokio"] }
-tower.workspace = true
 tempfile.workspace = true

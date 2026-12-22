@@ -95,6 +95,34 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
 chmod 600 /etc/zefir/tls/key.pem
 ```
 
+### Agents (gRPC)
+
+Remote agents connect to a separate listener, `[grpc]` (`0.0.0.0:8444` when
+configured; absent otherwise), see [multi-server](multi-server.md):
+
+- **Mutual TLS only**, no plaintext mode: rustls with aws-lc-rs, TLS 1.3 only,
+  HTTP/2 over ALPN `h2`. Client certificates must chain to the fleet CA
+  (`grpc.client_ca_file`) or the handshake fails. A client certificate is
+  optional at the TLS layer (enrollment will not have one), but `Connect`
+  requires one: without it the call is refused with `UNAUTHENTICATED`.
+- **Identity from the certificate only**: the SHA-256 fingerprint of the
+  client's leaf certificate is looked up in `nodes` (the current certificate,
+  or the previous one until it expires). Unknown certificates and revoked
+  nodes get `PERMISSION_DENIED`; refusals are logged with the peer address and
+  the fingerprint. The agent's `Hello` and `node_name` are never trusted for
+  identity.
+- **Agents pin the fleet CA**: no system roots, and the Control Plane's
+  certificate must name the dialed host.
+- **Bounded handshakes**: at most 64 in progress, 10 s each, off the accept
+  loop, so a silent client cannot block others. HTTP/2 keepalive pings (30 s,
+  20 s timeout) on both ends drop half-open connections.
+- **Key files**: every private key (`grpc.key_file`, the node's `key_file`)
+  must not be readable by group or others, or the process refuses to start
+  (`chmod 600`). Errors never print key material. The node key that seals the
+  secrets cached on a node (`<data_dir>/node.key`) is created with mode `0600`.
+- Secrets travel in plaintext **only** inside this mTLS stream and are
+  re-sealed with the node key before the agent stores them.
+
 `auth.cookie_secure` (default `true`) marks the session cookie `Secure` with the
 `__Host-` prefix, so browsers only send it over HTTPS, or to `http://localhost`.
 Keep it on with built-in TLS (a warning is logged otherwise) and behind an HTTPS
@@ -203,5 +231,6 @@ must only be reachable by the agent:
 
 - No rate limiting on the API or webhook beyond login throttling (put a reverse
   proxy in front).
-- Agent ↔ Control Plane mTLS arrives with remote agents (M6); in all-in-one mode
-  both run in one process.
+- Remote nodes use operator-managed certificates (manual PKI): there is no
+  enrollment, automatic renewal or revocation API yet (M6b), and a revoked
+  node's open session lasts until the Control Plane restarts.
