@@ -4,24 +4,10 @@
 
 Zefir gives you the parts of a PaaS that actually matter on a $5–$40 VPS — **zero-downtime deploys from GitHub Actions, automatic HTTPS, encrypted secrets, native monitoring and alerts, and smart resource protection** — without Kubernetes, without Prometheus/Grafana, and without SSH-ing into servers.
 
-> **Status:** early development. A single server can run Zefir in all-in-one mode
-> today: Control Plane API, signed deploy webhook, zero-downtime blue-green deploys
-> with rollback, encrypted secrets, image pruning, monitoring with alerts and
-> Priority Shedding, the web dashboard and the `zefir` CLI work. Multi-server is in
-> progress: a remote node can run `zefir-agent` over mutual TLS
-> ([multi-server](docs/multi-server.md)); the Control Plane runs an internal CA,
-> issues one-time enrollment tokens and revokes nodes, and agents enroll with
-> `zefir-agent enroll` and renew their certificates on their own; services are
-> placed on nodes by name or tags and deployed to all of their nodes at once
-> (rollouts); every node has its own metrics, health and shedding routes, and
-> service logs merge every node's output; the `zefir` CLI manages nodes and
-> enrollment tokens, takes `--node` and `deploy --target`, and follows a
-> rollout on every node; the dashboard has a Fleet page (per-node usage,
-> versions, certificate expiry, enrollment with a copyable install command),
-> a placement field, deploy targets, the node of every deployment and a node
-> filter for logs; `install.sh`, served by the Control Plane, installs,
-> enrolls and starts a node's agent as a hardened systemd service.
-> See [Roadmap](#roadmap).
+> **Status:** early development, not yet released. Everything below is
+> implemented and tested, but no release binaries are published yet (build from
+> source) and the installer has not been validated on a real VM. See
+> [Roadmap](#roadmap) and the [known limitations](docs/installation.md#known-limitations).
 
 ## Why Zefir?
 
@@ -58,9 +44,19 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 - Domains assigned to services through the **Caddy Admin API**, with automatic Let's Encrypt certificates.
 - **Network isolation**: databases and internal services never get exposed to the internet.
 
+### Multi-server
+- **Remote agents over gRPC with mutual TLS 1.3**: agents dial out to the Control Plane (only its gRPC port is open) and keep running their services while it is away.
+- **Built-in CA and one-time enrollment tokens**: a node trades a token for a certificate, renews it on its own, and can be revoked.
+- **Placement** by node name or tags; **rollouts** deploy a service to all of its nodes at once, with per-node results.
+- **Unified fleet view**: per-node metrics, health, shedding and logs, in the dashboard and the CLI (`--node`, `deploy --target`).
+
+### Installation & migration
+- **`zefir install`**: a full-screen installer (or flags for automation) for all-in-one or agent mode: system checks, Caddy, configuration and hardened systemd units.
+- **`install.sh`**: one command to install and enroll a node, binaries verified against `SHA256SUMS`.
+- **Migration from Docker + nginx**: takes over existing containers (env, secrets, volumes, domains), hands ports 80/443 from nginx to Caddy service by service, backs everything up, and `zefir migrate rollback` undoes it.
+
 ### Operations
 - **Live logs**, start/stop/restart/force-redeploy from the dashboard or the `zefir` CLI.
-- **Multi-server**: one-command agent onboarding, mTLS, outbound-only connections (no admin ports to open), server tags for deploy placement, and a unified fleet view.
 
 ## Architecture
 
@@ -81,9 +77,9 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | `zefir-proto` | Agent ↔ Control Plane gRPC protocol (`zefir.agent.v1`) |
 | `zefir-agent` | Per-server agent: blue-green deployer, service lifecycle, crash recovery, monitoring loops (metrics, health, crash loops, heartbeats), Priority Shedding; `zefir-agent enroll` and `zefir-agent run` for a remote node |
 | `zefir-control` | Control Plane: HTTP API, signed webhooks, tokens, deploy queue, alert routing, live events and shedding controls (`--with-agent` all-in-one mode), the mTLS gRPC listener of remote agents, the internal CA and node enrollment, placement and rollouts, and `GET /install.sh` |
-| `zefir-cli` | `zefir` command-line client: profiles, services, deploys and rollbacks (following the rollout on every node), logs, secrets, health, metrics, alerts, shedding, nodes and enrollment tokens |
+| `zefir-cli` | `zefir` command-line client: profiles, services, deploys and rollbacks (following the rollout on every node), logs, secrets, health, metrics, alerts, shedding, nodes and enrollment tokens; `zefir install` (installer TUI) and the Docker + nginx migration (`zefir migrate rollback`/`finalize`) |
 | `web/` | SvelteKit dashboard, embedded in `zefir-control` |
-| `deploy/` | `install.sh` (node installer, POSIX `sh`) and the hardened `zefir-agent` systemd unit |
+| `deploy/` | `install.sh` (node installer, POSIX `sh`) and the hardened `zefir-agent` and `zefir-control` systemd units |
 
 ## Roadmap
 
@@ -95,78 +91,99 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | M3 | Metrics, health checks, crash-loop detection, notifiers, heartbeats | Done |
 | M4 | Priority Shedding | Done |
 | M5 | Dashboard and CLI | Done |
-| M6 | Multi-server: remote agents over gRPC/mTLS, enrollment, placement and rollouts, node installer (M6a–M6d); interactive installer and migration from Docker + nginx (M6e) | In progress (M6e pending) |
+| M6 | Multi-server: remote agents over gRPC/mTLS, enrollment, placement and rollouts, node installer (M6a–M6d); interactive installer and migration from Docker + nginx (M6e) | Done (not yet released; [open follow-ups](docs/plans/0002-multi-server.md#open-follow-ups)) |
 
 The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](docs/plans/0001-zefir-architecture-and-roadmap.md); multi-server in [`docs/plans/0002-multi-server.md`](docs/plans/0002-multi-server.md).
 
 ## Quick start
 
-> No release binaries are published yet; build from source. The steps below
-> run Zefir in all-in-one mode on one server. Remote nodes are installed with
-> `install.sh` from a release ([multi-server](docs/multi-server.md#install-script)),
-> or by hand with a locally built `zefir-agent`.
+> No release binaries are published yet: build them from source (Rust stable).
+> You need a Linux server with systemd and Docker. Full guide:
+> [installation](docs/installation.md).
 
-> With `zefir-control` copied to `/usr/local/bin`, `sudo zefir install`
-> (interactive) or `sudo zefir install --mode all-in-one --domain cp.example.com --yes`
-> does steps 1 and 2 as a systemd service (checks, Caddy, master key,
-> configuration) and lists the Docker + nginx workloads it could migrate; see
-> [installation](docs/installation.md) (a draft until M6e is done).
+### Single server
 
-1. Run Caddy with its Admin API on a Unix socket (see
-   [networking](docs/networking.md#admin-api-exposure)).
-2. Create a master key, an API token, and start the Control Plane with the embedded
-   agent:
+1. Build and install the binaries:
 
    ```bash
-   cargo build --release -p zefir-control
-   sudo ./target/release/zefir-control keygen --out /etc/zefir/master.key
-   ./target/release/zefir-control token create --name admin   # prints the token once
-   ./target/release/zefir-control serve --with-agent
+   cargo build --release -p zefir-cli -p zefir-control -p zefir-agent
+   sudo install -m 755 target/release/zefir target/release/zefir-control \
+     target/release/zefir-agent /usr/local/bin/
    ```
 
-3. Create a project and a service, then deploy it:
+2. Install Zefir (all-in-one): interactively with `sudo zefir install`, or:
 
    ```bash
-   curl -H "Authorization: Bearer $TOKEN" -d '{"name":"shop"}' \
-     -H 'content-type: application/json' http://127.0.0.1:8443/api/v1/projects
+   sudo zefir install --mode all-in-one --domain cp.example.com \
+     --acme-email ops@example.com --yes
+   ```
+
+   It checks the host, starts Caddy, writes `/etc/zefir/zefir.toml` and the
+   master key, and runs `zefir-control.service`. Existing Docker + nginx
+   workloads can be migrated on the way ([migration](docs/migration.md)).
+
+3. Create the first administrator and an API token:
+
+   ```bash
+   sudo -u zefir zefir-control --config /etc/zefir/zefir.toml user create --username admin
+   sudo -u zefir zefir-control --config /etc/zefir/zefir.toml token create --name laptop
+   ```
+
+   `token create` prints the token once (`export TOKEN=zft_…`). The API and the
+   dashboard listen on `127.0.0.1:8443` (reach them through
+   `ssh -L 8443:127.0.0.1:8443 root@server`).
+
+4. Create a service and deploy it:
+
+   ```bash
+   curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+     -d '{"name":"shop"}' http://127.0.0.1:8443/api/v1/projects
    curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
      -d '{"name":"api","image":"traefik/whoami:v1.10","port":80,"domains":["api.example.com"]}' \
      http://127.0.0.1:8443/api/v1/projects/shop/services
+
+   zefir login --url http://127.0.0.1:8443      # paste the token
+   zefir deploy shop/api --follow
+   zefir logs -f shop/api
+   ```
+
+5. Deploy from CI with the signed webhook ([deployments](docs/deployments.md#ci-github-actions)),
+   add alert channels ([monitoring](docs/monitoring.md#notification-channels)) and
+   mark low-priority services `"tier":"expendable"` ([shedding](docs/shedding.md)).
+
+### Several servers
+
+1. Install the first server as above, with `--domain`: it enables the gRPC
+   listener (port 8444) that agents dial. Open that port to your nodes only.
+2. Create an enrollment token (CLI, or the dashboard's **Fleet** page):
+
+   ```bash
+   zefir nodes token create --name edge-1 --tag prod
+   ```
+
+   It prints the token (once), the CA fingerprint and the install command.
+3. On the new server, with the binaries installed, as root:
+
+   ```bash
+   sudo ZEFIR_ENROLL_TOKEN=zfe_… zefir install --mode agent \
+     --cp https://cp.example.com:8444 --ca-sha256 3b1f… --yes
+   ```
+
+   (With an `https://` `auth.public_url` the printed command is a
+   `curl … /install.sh | sh` one-liner that downloads the agent instead.)
+4. Place services on nodes and deploy to all of them at once:
+
+   ```bash
+   zefir nodes list
    curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-     -d '{"image":"traefik/whoami:v1.10"}' \
-     http://127.0.0.1:8443/api/v1/projects/shop/services/api/deployments
+     -d '{"name":"web","image":"traefik/whoami:v1.10","port":80,"placement":"tags:prod"}' \
+     http://127.0.0.1:8443/api/v1/projects/shop/services
+   zefir deploy shop/web --follow                # one rollout, every prod node
    ```
 
-   Or do it from a terminal with the [CLI](docs/cli.md):
+   See [multi-server](docs/multi-server.md#placement).
 
-   ```bash
-   cargo build --release -p zefir-cli
-   ./target/release/zefir login --url http://127.0.0.1:8443   # paste the token
-   ./target/release/zefir deploy shop/api --follow
-   ./target/release/zefir ps
-   ./target/release/zefir logs -f shop/api
-   ```
-
-4. Deploy from CI with the signed webhook: see
-   [deployments](docs/deployments.md#ci-github-actions).
-
-5. Get alerted: add a Telegram, Discord or Slack channel and send a test
-   notification (see [monitoring](docs/monitoring.md#notification-channels)):
-
-   ```bash
-   curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-     -d '{"name":"ops","config":{"kind":"slack","webhook_url":"https://hooks.slack.com/services/…"}}' \
-     http://127.0.0.1:8443/api/v1/alert-channels
-   curl -X POST -H "Authorization: Bearer $TOKEN" \
-     http://127.0.0.1:8443/api/v1/alert-channels/<id>/test
-   ```
-
-6. Protect the node: mark low-priority services `"tier":"expendable"` and watch
-   [shedding](docs/shedding.md) (defaults: stop tier 3 above 85 % RAM for 60 s):
-
-   ```bash
-   curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8443/api/v1/shedding/status
-   ```
+### From source, for development
 
 To build and test from source (Rust stable; Docker only for integration tests):
 
@@ -182,8 +199,8 @@ See [`docs/development.md`](docs/development.md) for details.
 
 ## Documentation
 
-- [Installation](docs/installation.md) — `zefir install`: all-in-one or agent, checks, configuration, migration candidates, flags (draft)
-- [Migration](docs/migration.md) — taking over a Docker + nginx server: backup, port hand-over to Caddy, per-service import, `zefir migrate rollback`/`finalize` (draft)
+- [Installation](docs/installation.md) — `install.sh` and `zefir install`: all-in-one or agent, flags, systemd units, enrollment tokens, uninstall, known limitations
+- [Migration](docs/migration.md) — taking over a Docker + nginx server: what is migrated and what needs review, port hand-over to Caddy, per-service cutover, backups, `zefir migrate rollback`/`finalize`
 - [Architecture](docs/architecture.md) — crates, ports, dependency rule, ownership
 - [Deployments](docs/deployments.md) — blue-green and stop-first pipelines, rollback, migrations, pruning, GitHub Actions
 - [Monitoring & alerts](docs/monitoring.md) — metrics, health checks, crash loops, heartbeats, Telegram/Discord/Slack, alert catalog
