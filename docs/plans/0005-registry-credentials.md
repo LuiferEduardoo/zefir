@@ -1,6 +1,6 @@
 # 0005 — Private registry credentials
 
-**Status: APPROVED (2026-12-22) by the owner ("implement registry credentials in Zefir, do not make the packages public"), with the design below.**
+**Status: APPROVED (2026-12-22) by the owner ("implement registry credentials in Zefir, do not make the packages public"). Units 1–9 implemented; a pull from a real private `ghcr.io` package and a real migration are not verified yet (they need the owner's token and server).**
 
 ## Context
 
@@ -89,15 +89,15 @@ Decision: **import automatically, explicitly reported**. Rationale: the containe
 
 Each line is one atomic commit that builds with `CARGO_BUILD_JOBS=4` and passes fmt, clippy and tests. Docs ship with the code they describe.
 
-1. `docs(plans)`: this plan.
-2. `feat(domain)`: `RegistryHost`, `ImageRef::registry_host`, `RegistryCredential`, `RegistryAuth`, the repository port. Tests: exhaustive host parsing/normalization table, image → host table (Docker Hub forms, ports, `localhost`, IPs, digests), associated data, redaction.
-3. `feat(adapters)`: SQLite repository and migration `0013`. Tests: round-trip, replace keeps `id`/`created_at`, list order, delete, **the stored column is not the plaintext**, schema test updated.
-4. `feat(agent)`: runtime port takes the credential; Docker adapter passes `DockerCredentials`; `DeployRequest.registry_auth`; deployer passes a matching credential only; proto field + wire mapping + redacting `Debug`; `RemoteAgent` and the executor carry it. Tests: fake runtime records the credential passed (match, mismatch, none, `never`/`if-missing` policies), proto round-trip and `Debug` redaction, command encode/decode with and without the field, executor passes it to the deployer, `docs/deployments.md` private-registry section, `docs/multi-server.md`/`security.md` notes.
-5. `feat(control)`: repository wiring, use cases, delivery in `queue`, API routes, audit actions, DTO. Tests: API (write-only list, replace, delete/404, invalid host/empty password `400`, non-admin `403`, audit entries without body), deploy of a private image hands the matching credential to the agent (recording fake agent) and none for another registry, remote agent receives it in the `Deploy` command. Docs: `api.md`, `security.md`.
-6. `feat(cli)`: `zefir registries`. Tests: argument parsing, list table, add via stdin (body sent, never printed), remove. Docs: `cli.md`.
-7. `feat(web)`: Settings → Registries. Tests: vitest for the form logic and organisms. Docs: `dashboard.md`.
-8. `feat(cli)`: migration import from `/root/.docker/config.json`. Tests: config parsing (auth, username/password, helpers ignored, malformed), summary notes, executor imports before the first service and skips hosts Zefir already has (fakes). Docs: `migration.md`.
-9. `test(adapters)`: Docker integration test (`#[ignore]`): a `zefir-test-` `registry:2` container with htpasswd auth on a random `127.0.0.1` port, an image pushed with credentials; a pull without credentials fails, with credentials succeeds. README feature list.
+1. ✅ `docs(plans)`: this plan.
+2. ✅ `feat(domain)`: `RegistryHost`, `ImageRef::registry_host`, `RegistryCredential`, `RegistryAuth`, the repository port. Tests: exhaustive host parsing/normalization table, image → host table (Docker Hub forms, ports, `localhost`, IPs, digests), associated data, redaction.
+3. ✅ `feat(adapters)`: SQLite repository and migration `0013`. Tests: round-trip, replace keeps `id`/`created_at`, list order, delete, **the stored column is not the plaintext**, schema test updated.
+4. ✅ `feat(agent)`: runtime port takes the credential; Docker adapter passes `DockerCredentials`; `DeployRequest.registry_auth`; deployer passes a matching credential only; proto field + wire mapping + redacting `Debug`; `RemoteAgent` and the executor carry it. Tests: fake runtime records the credential passed (match, mismatch, none, `never`/`if-missing` policies), proto round-trip and `Debug` redaction, command encode/decode with and without the field, executor passes it to the deployer, `docs/deployments.md` private-registry section, `docs/multi-server.md`/`security.md` notes.
+5. ✅ `feat(control)`: repository wiring, use cases, delivery in `queue`, API routes, audit actions, DTO. Tests: API (write-only list, replace, delete/404, invalid host/empty password `400`, non-admin `403`, audit entries without body), deploy of a private image hands the matching credential to the agent (recording fake agent) and none for another registry, remote agent receives it in the `Deploy` command. Docs: `api.md`, `security.md`.
+6. ✅ `feat(cli)`: `zefir registries`. Tests: argument parsing, list table, add via stdin (body sent, never printed), remove. Docs: `cli.md`.
+7. ✅ `feat(web)`: Settings → Registries. Tests: vitest for the form logic and organisms. Docs: `dashboard.md`.
+8. ✅ `feat(cli)`: migration import from `/root/.docker/config.json`. Tests: config parsing (auth, username/password, helpers ignored, malformed), summary notes, executor imports before the first service and skips hosts Zefir already has (fakes). Docs: `migration.md`.
+9. ✅ `test(adapters)`: Docker integration test (`#[ignore]`): a `zefir-test-` `registry:2` container with htpasswd auth on a random `127.0.0.1` port, an image pushed with credentials; a pull without credentials fails, with credentials succeeds. README feature list.
 
 ## Verification
 
@@ -113,7 +113,12 @@ Each line is one atomic commit that builds with `CARGO_BUILD_JOBS=4` and passes 
 
 ## Deviations
 
-(none yet)
+- **Docs of unit 4** (`deployments.md#private-registries`, `security.md#registry-credentials`) shipped with unit 5, the first commit where the feature can be used end to end; unit 4 only documented the protocol in `multi-server.md`.
+- **The migration summary note is generic.** It lists the registries of the selected images and says root's plain `docker login` credentials for them are imported unless Zefir has one; it does not read `/root/.docker/config.json` before confirmation (that would have meant threading a new host fact through the TUI and the batch summary). The progress lines and the final message name exactly which registries were imported.
+- **Deploy events say `authenticating to registry <host>`** (host only), so read-scope users of the deployment history see which registry was used but never the account.
+- **The username is validated** (no `:`, no control characters, at most 256 bytes) and the password must be UTF-8 text of at most 4096 bytes: the Docker Engine API takes both as JSON strings.
+- **`TestScope::cleanup`** also untags `<registry>/<prefix>/…` images (the registry test's pushed tag).
+- **Found while reading the code:** the old advice "`docker login ghcr.io` on the server" in `deployments.md` never worked with Zefir (the Engine API does not read `~/.docker/config.json`); replaced by the private-registries section.
 
 ## Follow-ups
 
