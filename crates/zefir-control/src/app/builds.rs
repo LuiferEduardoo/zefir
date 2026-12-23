@@ -600,17 +600,17 @@ impl ControlPlane {
         prepare_dir(dir)
             .map_err(|e| Failure(format!("cannot prepare the build directory: {e}")))?;
         let archive = dir.join("source.tar.gz");
-        let size = ports
-            .api
-            .download_tarball(
-                &auth,
-                source.installation_id,
-                &source.repository,
-                &build.commit.sha,
-                archive.clone(),
-                ports.options.max_source_bytes,
-            )
+        let download = ports.api.download_tarball(
+            &auth,
+            source.installation_id,
+            &source.repository,
+            &build.commit.sha,
+            archive.clone(),
+            ports.options.max_source_bytes,
+        );
+        let size = tokio::time::timeout(ports.options.timeout, download)
             .await
+            .map_err(|_| Failure("timed out downloading the source".to_owned()))?
             .map_err(|e| Failure(format!("cannot download the source: {e}")))?;
         sink.line(&format!("downloaded {size} bytes"));
 
