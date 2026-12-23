@@ -21,6 +21,13 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 
 ## Features
 
+### One-click service catalog
+
+- **42 templates** for databases (PostgreSQL, MySQL, MariaDB, Redis, Valkey, MongoDB, ClickHouse) and popular self-hosted apps (WordPress, Ghost, n8n, Nextcloud, Gitea, Grafana, Uptime Kuma, Vaultwarden, Open WebUI, Keycloak, Plausible, …), written from each project's official docs with images pinned to exact versions.
+- **New service → From image, Database or Catalog** in the dashboard, or `zefir catalog deploy wordpress blog --domain blog.example.com`: a new project with every service, generated passwords and keys sealed as secrets (shown once), deployed in dependency order.
+- **Databases ready to use**: a copyable connection URL (password hidden) and the full URL as a project secret other services of the project can receive.
+- Templates never need the Docker socket, privileged containers or host paths. See [docs/catalog.md](docs/catalog.md).
+
 ### Deploys & CI/CD
 - **Secure deploy webhook** for GitHub Actions (HMAC-SHA256 signature + replay protection).
 - **Zero-downtime blue-green deploys**: start the new container, wait for it to be healthy, atomically switch traffic in Caddy, then gracefully drain the old one.
@@ -201,6 +208,7 @@ See [`docs/development.md`](docs/development.md) for details.
 - [Deployments](docs/deployments.md) — blue-green and stop-first pipelines, rollback, migrations, pruning, GitHub Actions
 - [Monitoring & alerts](docs/monitoring.md) — metrics, health checks, crash loops, heartbeats, Telegram/Discord/Slack, alert catalog
 - [Priority Shedding](docs/shedding.md) — tiers, hysteresis, defaults, interactions with deploys and health checks, tuning
+- [Service catalog](docs/catalog.md) — one-click templates: using them, generated secrets, networking between services, the template format and how to add one
 - [Dashboard](docs/dashboard.md) — pages, sign-in, write-only values, building and serving
 - [HTTP API](docs/api.md) — endpoints, authentication, webhook, live events
 - [CLI](docs/cli.md) — profiles, deploys with follow, logs, secrets, registry credentials, health, alerts, shedding and nodes from a terminal
