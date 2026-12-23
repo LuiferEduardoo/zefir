@@ -1,6 +1,7 @@
 // Editing model of the Priority Shedding policy form.
 
 import type { SheddingLevels, SheddingPolicy } from './api/types.ts';
+import { t, tv } from './i18n/i18n.svelte.ts';
 
 export interface LevelsDraft {
 	memory: string;
@@ -58,9 +59,9 @@ export function draftToPolicy(draft: PolicyDraft): { policy: SheddingPolicy | nu
 		const memory = percent(d.memory);
 		const cpu = percent(d.cpu);
 		const sustain = seconds(d.sustain);
-		if (memory === null) errors[`${key}.memory`] = 'Use a percentage (0-100).';
-		if (cpu === null) errors[`${key}.cpu`] = 'Use a percentage (0-100).';
-		if (sustain === null) errors[`${key}.sustain`] = 'Use whole seconds.';
+		if (memory === null) errors[`${key}.memory`] = t('ops.policy.percentError');
+		if (cpu === null) errors[`${key}.cpu`] = t('ops.policy.percentError');
+		if (sustain === null) errors[`${key}.sustain`] = t('ops.policy.secondsError');
 		return { memory_percent: memory ?? 0, cpu_percent: cpu ?? 0, sustain_secs: sustain ?? 0 };
 	};
 	const policy: SheddingPolicy = {
@@ -71,23 +72,12 @@ export function draftToPolicy(draft: PolicyDraft): { policy: SheddingPolicy | nu
 		cooldown_secs: seconds(draft.cooldown) ?? 0,
 		stagger_secs: seconds(draft.stagger) ?? 0
 	};
-	if (seconds(draft.cooldown) === null) errors.cooldown = 'Use whole seconds.';
-	if (seconds(draft.stagger) === null) errors.stagger = 'Use whole seconds.';
+	if (seconds(draft.cooldown) === null) errors.cooldown = t('ops.policy.secondsError');
+	if (seconds(draft.stagger) === null) errors.stagger = t('ops.policy.secondsError');
 	return { policy: Object.keys(errors).length ? null : policy, errors };
 }
 
-/** Human label of a shedding phase. */
+/** Human label of a shedding phase (unknown phases are shown as they are). */
 export function phaseLabel(phase: string): string {
-	switch (phase) {
-		case 'normal':
-			return 'Normal';
-		case 'shedding_t3':
-			return 'Shedding expendable services';
-		case 'shedding_t2':
-			return 'Shedding normal and expendable services';
-		case 'recovering':
-			return 'Recovering';
-		default:
-			return phase;
-	}
+	return tv('ops.phase', phase);
 }

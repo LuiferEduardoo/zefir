@@ -12,6 +12,7 @@
 		timeTicks
 	} from '../../charts/scale.ts';
 	import { formatTimestamp } from '../../format.ts';
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import type { ChartLine } from '../../metric-charts.ts';
 
 	interface Props {
@@ -84,7 +85,7 @@
 			{width}
 			{height}
 			role="img"
-			aria-label="{title} chart"
+			aria-label={t('ops.chart.ariaLabel', { title })}
 			onpointermove={move}
 			onpointerleave={() => (hoverT = null)}
 		>
@@ -121,7 +122,8 @@
 				{/each}
 			{/if}
 			{#if !hasData}
-				<text class="axis" x={M.left + plotW / 2} y={M.top + plotH / 2} text-anchor="middle">No data in this range</text>
+				<text class="axis" x={M.left + plotW / 2} y={M.top + plotH / 2} text-anchor="middle">{t('ops.chart.noData')}</text
+				>
 			{/if}
 		</svg>
 		{#if hover}

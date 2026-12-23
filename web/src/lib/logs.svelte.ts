@@ -1,6 +1,7 @@
 // A live log stream of one service (`GET …/logs`, Server-Sent Events).
 
 import { ApiError, errorMessage } from './api/client.ts';
+import { t } from './i18n/i18n.svelte.ts';
 import { parseLogEnd, parseLogLine } from './api/sse.ts';
 import { streamSse, type SseMessage } from './api/sse-stream.ts';
 import type { LogEnd } from './api/types.ts';
@@ -32,11 +33,11 @@ export function logErrorMessage(error: unknown): string {
 	if (error instanceof ApiError) {
 		// 503 is also "no agent attached": only the stream limit gets the advice.
 		if (error.status === 503 && /too many log streams/i.test(error.message))
-			return 'Too many log streams are open on the server (at most 32). Close another log view and retry.';
+			return t('workloads.tooManyLogStreams');
 		// A 409 naming a node: revoked, or not one of the service's nodes (`?node=`).
 		if (error.status === 409 && /\bnode\b/i.test(error.message)) return error.message;
-		if (error.status === 409) return 'This service has never been deployed: there is no container to read logs from.';
-		if (error.status === 404) return 'Unknown service.';
+		if (error.status === 409) return t('workloads.neverDeployed');
+		if (error.status === 404) return t('workloads.unknownService');
 	}
 	return errorMessage(error);
 }

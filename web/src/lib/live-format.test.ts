@@ -1,12 +1,30 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { Alert } from './api/types.ts';
+import { i18n } from './i18n/i18n.svelte.ts';
 import { describeEvent } from './live-format.ts';
 
 const service = { id: 's', project: 'shop', name: 'api' };
 
+afterEach(() => {
+	i18n.locale = 'en';
+});
+
 describe('describeEvent', () => {
 	it('skips metrics samples', () => {
 		expect(describeEvent({ type: 'metrics', data: { node: 'local', at: 1, host: null, services: [] } })).toBeNull();
+	});
+
+	it('describes events in Spanish', () => {
+		i18n.locale = 'es';
+		expect(
+			describeEvent({
+				type: 'health_changed',
+				data: { node: 'local', at: 5, service, from: 'healthy', to: 'unhealthy', reason: 'HTTP 500' }
+			})?.text
+		).toBe('shop/api pasó a no saludable (antes: saludable): HTTP 500');
+		expect(describeEvent({ type: 'lagged', data: { skipped: 3 } }, 1)?.text).toBe(
+			'Se perdieron 3 eventos en vivo (la conexión se quedó atrás)'
+		);
 	});
 
 	it('describes health changes with their tone', () => {

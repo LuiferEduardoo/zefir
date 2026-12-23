@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import Button from '../atoms/Button.svelte';
 
 	interface Props {
@@ -15,7 +16,7 @@
 		label,
 		items = $bindable(),
 		placeholder = '',
-		addLabel = 'Add',
+		addLabel,
 		hint,
 		error,
 		itemErrors = () => undefined
@@ -27,13 +28,13 @@
 	{#each items as _, i (i)}
 		<div class="item">
 			<input aria-label="{label} {i + 1}" {placeholder} bind:value={items[i]} spellcheck={false} />
-			<Button size="sm" variant="ghost" aria-label="Remove {items[i] || 'entry'}" onclick={() => items.splice(i, 1)}>
-				Remove
+			<Button size="sm" variant="ghost" aria-label={t('shell.removeItem', { name: items[i] || t('shell.listEntry') })} onclick={() => items.splice(i, 1)}>
+				{t('common.remove')}
 			</Button>
 		</div>
 		{#if itemErrors(i)}<span class="help error">{itemErrors(i)}</span>{/if}
 	{/each}
-	<div><Button size="sm" onclick={() => items.push('')}>{addLabel}</Button></div>
+	<div><Button size="sm" onclick={() => items.push('')}>{addLabel ?? t('common.add')}</Button></div>
 	{#if error}<span class="help error">{error}</span>{:else if hint}<span class="help">{hint}</span>{/if}
 </fieldset>
 

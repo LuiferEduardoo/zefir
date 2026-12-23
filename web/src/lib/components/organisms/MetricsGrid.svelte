@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { MetricSeries } from '../../api/types.ts';
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import { chartLines, formatUnit, type ChartSpec } from '../../metric-charts.ts';
 	import { gapThreshold, RANGES, type RangePreset, type RangeQuery } from '../../metrics.ts';
 	import Badge from '../atoms/Badge.svelte';
@@ -18,15 +19,15 @@
 </script>
 
 <div class="toolbar">
-	<div class="ranges" role="group" aria-label="Time range">
+	<div class="ranges" role="group" aria-label={t('ops.metrics.timeRange')}>
 		{#each RANGES as preset (preset.id)}
 			<button aria-pressed={preset.id === range.id} onclick={() => onRange(preset)}>{preset.label}</button>
 		{/each}
 	</div>
 	{#if live}
-		<Badge tone="success">live</Badge>
+		<Badge tone="success">{t('ops.metrics.live')}</Badge>
 	{:else}
-		<Badge title="Ranges longer than an hour use one-minute rollups">1-minute rollups</Badge>
+		<Badge title={t('ops.metrics.rollupsTitle')}>{t('ops.metrics.rollups')}</Badge>
 	{/if}
 </div>
 

@@ -1,10 +1,13 @@
 import { render } from 'svelte/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { CreatedEnrollToken } from '../../api/types.ts';
 import { CP_URL_PLACEHOLDER, emptyEnrollDraft } from '../../enroll.ts';
+import { i18n } from '../../i18n/i18n.svelte.ts';
 import EnrollDialog from './EnrollDialog.svelte';
 
 const noop = () => {};
+/** The markup without Svelte's hydration comments. */
+const text = (html: string) => html.replace(/<!--[^]*?-->/g, '');
 
 const created: CreatedEnrollToken = {
 	id: 't1',
@@ -24,6 +27,10 @@ const created: CreatedEnrollToken = {
 
 const props = { open: true, errors: {}, busy: false, error: null, onSubmit: noop, onClose: noop };
 
+afterEach(() => {
+	i18n.locale = 'en';
+});
+
 describe('EnrollDialog', () => {
 	it('asks for the token options first', () => {
 		const { body } = render(EnrollDialog, { props: { ...props, draft: emptyEnrollDraft(), created: null } });
@@ -40,6 +47,19 @@ describe('EnrollDialog', () => {
 		expect(body).toContain('Copy');
 		expect(body).toContain('shown only once');
 		expect(body).toContain('grpc.server_names');
+		expect(text(body)).toContain('(<code>grpc.server_names</code> is not set): replace <code>--cp</code> with');
+		expect(text(body)).toContain('where <code>zefir-agent</code> is installed.');
+	});
+
+	it('speaks Spanish, keeping the code in place', () => {
+		i18n.locale = 'es';
+		const { body } = render(EnrollDialog, { props: { ...props, draft: emptyEnrollDraft(), created } });
+		expect(body).toContain('Comando de instalación para edge-2');
+		expect(text(body)).toContain('(<code>grpc.server_names</code> no está definido): reemplazar <code>--cp</code> por');
+		expect(text(body)).toContain('donde está instalado <code>zefir-agent</code>.');
+		const form = render(EnrollDialog, { props: { ...props, draft: emptyEnrollDraft(), created: null } }).body;
+		expect(form).toContain('Nombre del nodo');
+		expect(form).toContain('Crear token');
 	});
 
 	it('does not warn when the server knows its address', () => {

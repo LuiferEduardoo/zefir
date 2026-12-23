@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { InstanceState, Service, ServiceHealth } from '../../api/types.ts';
+	import { t, tv } from '../../i18n/i18n.svelte.ts';
 	import { describePlacement } from '../../service-form.ts';
 	import Badge from '../atoms/Badge.svelte';
 	import type { Tone } from '../atoms/tone.ts';
@@ -32,60 +33,60 @@
 
 <dl class="summary">
 	<div>
-		<dt>State</dt>
+		<dt>{t('workloads.state')}</dt>
 		<dd class="row">
-			<Badge tone={service.desired_state === 'running' ? 'success' : 'neutral'}>{service.desired_state}</Badge>
-			{#if service.shed}<Badge tone="warning" title="Stopped by Priority Shedding to protect the node">shed</Badge>{/if}
+			<Badge tone={service.desired_state === 'running' ? 'success' : 'neutral'}>{tv('state', service.desired_state)}</Badge>
+			{#if service.shed}<Badge tone="warning" title={t('workloads.shedTitle')}>{t('state.shed')}</Badge>{/if}
 		</dd>
 	</div>
 	<div>
-		<dt>Health</dt>
+		<dt>{t('workloads.health')}</dt>
 		<dd class="row">
 			{#if health && health.monitored !== false}
-				<Badge tone={healthTone}>{health.state}</Badge>
-				{#if health.crash_looping}<Badge tone="danger">crash looping</Badge>{/if}
-				{#if health.since}<span class="small muted">since <Time at={health.since} /></span>{/if}
+				<Badge tone={healthTone}>{tv('state', health.state)}</Badge>
+				{#if health.crash_looping}<Badge tone="danger">{t('workloads.crashLooping')}</Badge>{/if}
+				{#if health.since}<span class="small muted">{t('workloads.since')} <Time at={health.since} /></span>{/if}
 			{:else}
-				<span class="muted small">not monitored</span>
+				<span class="muted small">{t('workloads.notMonitored')}</span>
 			{/if}
 		</dd>
 	</div>
 	<div>
-		<dt>Image</dt>
+		<dt>{t('workloads.image')}</dt>
 		<dd class="mono small break">{service.image}</dd>
 	</div>
 	<div>
-		<dt>Tier</dt>
-		<dd>{service.tier}</dd>
+		<dt>{t('workloads.tier')}</dt>
+		<dd>{tv('tier', service.tier)}</dd>
 	</div>
 	<div>
-		<dt>Port</dt>
-		<dd>{service.port ?? 'internal'}</dd>
+		<dt>{t('workloads.port')}</dt>
+		<dd>{service.port ?? t('workloads.internal')}</dd>
 	</div>
 	<div>
-		<dt>Domains</dt>
+		<dt>{t('workloads.domains')}</dt>
 		<dd class="break">
 			{#each service.domains as domain, i (domain)}
 				{#if i > 0},
 				{/if}<a href="https://{domain}" target="_blank" rel="noopener noreferrer">{domain}</a>
 			{:else}
-				<span class="muted">none</span>
+				<span class="muted">{t('workloads.none')}</span>
 			{/each}
 		</dd>
 	</div>
 	<div>
-		<dt>Placement</dt>
+		<dt>{t('workloads.placement')}</dt>
 		<dd>{describePlacement(service.placement)}</dd>
 	</div>
 	{#if service.instances?.length}
 		<div class="wide">
-			<dt>Nodes</dt>
+			<dt>{t('workloads.nodes')}</dt>
 			<dd class="row">
 				{#each service.instances as instance (instance.node)}
 					<a class="instance" href="/fleet/{encodeURIComponent(instance.node)}">
 						{instance.node}
 						<Badge tone={instanceTone(instance.state, instance.health)}>
-							{instance.state === 'running' ? (instance.health ?? 'running') : instance.state}
+							{tv('state', instance.state === 'running' ? (instance.health ?? 'running') : instance.state)}
 						</Badge>
 					</a>
 				{/each}
@@ -94,7 +95,7 @@
 	{/if}
 	{#if health?.last_error}
 		<div class="wide">
-			<dt>Last health error</dt>
+			<dt>{t('workloads.lastHealthError')}</dt>
 			<dd class="small break">{health.last_error}</dd>
 		</div>
 	{/if}

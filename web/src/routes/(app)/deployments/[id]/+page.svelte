@@ -12,6 +12,7 @@
 	import RolloutPanel from '#lib/components/organisms/RolloutPanel.svelte';
 	import { deploymentDuration, isTerminal, statusTone } from '#lib/deployments.ts';
 	import { formatDurationMs, humanize, shortId } from '#lib/format.ts';
+	import { t, tv } from '#lib/i18n/i18n.svelte.ts';
 	import { poll } from '#lib/poll.ts';
 	import { clock } from '#lib/stores/clock.svelte.ts';
 	import { api } from '#lib/stores/session.svelte.ts';
@@ -61,19 +62,22 @@
 	});
 </script>
 
-<PageHeader title="Deployment {shortId(id)}" breadcrumbs={[{ href: '/deployments', label: 'Deployments' }]} />
+<PageHeader
+	title={t('workloads.deploymentTitle', { id: shortId(id) })}
+	breadcrumbs={[{ href: '/deployments', label: t('nav.deployments') }]}
+/>
 
 <AsyncState {loading} error={loadError}>
 	{#if deployment}
-		<Section title="Summary">
+		<Section title={t('workloads.summary')}>
 			<dl class="summary">
 				<div>
-					<dt>Status</dt>
-					<dd><Badge tone={statusTone(deployment.status)}>{humanize(deployment.status)}</Badge></dd>
+					<dt>{t('workloads.status')}</dt>
+					<dd><Badge tone={statusTone(deployment.status)}>{tv('status', deployment.status, humanize)}</Badge></dd>
 				</div>
 				{#if serviceRef}
 					<div>
-						<dt>Service</dt>
+						<dt>{t('workloads.service')}</dt>
 						<dd>
 							<ServiceRefLink project={serviceRef.project} name={serviceRef.name} />
 						</dd>
@@ -81,40 +85,40 @@
 				{/if}
 				{#if deployment.node}
 					<div>
-						<dt>Node</dt>
+						<dt>{t('workloads.node')}</dt>
 						<dd><a href="/fleet/{encodeURIComponent(deployment.node)}">{deployment.node}</a></dd>
 					</div>
 				{/if}
 				<div>
-					<dt>Trigger</dt>
-					<dd>{deployment.trigger}</dd>
+					<dt>{t('workloads.trigger')}</dt>
+					<dd>{tv('trigger', deployment.trigger)}</dd>
 				</div>
 				<div>
-					<dt>Started</dt>
+					<dt>{t('workloads.started')}</dt>
 					<dd><Time at={deployment.started_at} absolute /></dd>
 				</div>
 				<div>
-					<dt>Duration</dt>
+					<dt>{t('workloads.duration')}</dt>
 					<dd>{formatDurationMs(deploymentDuration(deployment, clock.now))}</dd>
 				</div>
 				<div>
-					<dt>Release</dt>
+					<dt>{t('workloads.release')}</dt>
 					<dd class="mono">{shortId(deployment.release_id)}</dd>
 				</div>
 				{#if deployment.image}
 					<div class="wide">
-						<dt>Image</dt>
+						<dt>{t('workloads.image')}</dt>
 						<dd class="mono small break">{deployment.image}</dd>
 					</div>
 				{/if}
 			</dl>
-			{#if deployment.error}<Notice tone="danger" title="Failed">{deployment.error}</Notice>{/if}
+			{#if deployment.error}<Notice tone="danger" title={t('workloads.failedTitle')}>{deployment.error}</Notice>{/if}
 		</Section>
-		<Section title="Progress">
+		<Section title={t('workloads.progress')}>
 			<DeploymentTimeline {events} />
 		</Section>
 		{#if rollout && rollout.deployments.length > 1}
-			<Section title="Rollout · {rollout.deployments.length} nodes">
+			<Section title={t('workloads.rolloutTitle', { count: rollout.deployments.length })}>
 				<RolloutPanel {rollout} current={deployment.id} />
 			</Section>
 		{/if}

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Release } from '../../api/types.ts';
 	import { shortId } from '../../format.ts';
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import Badge from '../atoms/Badge.svelte';
 	import Time from '../atoms/Time.svelte';
 	import ConfirmButton from '../molecules/ConfirmButton.svelte';
@@ -15,15 +16,21 @@
 </script>
 
 {#if releases.length === 0}
-	<p class="muted small">No releases yet: deploy the service first.</p>
+	<p class="muted small">{t('workloads.noReleases')}</p>
 {:else}
 	<div class="table-wrap">
 		<table>
-			<thead><tr><th>Release</th><th>Image</th><th>Deployed</th><th><span class="sr-only">Actions</span></th></tr></thead>
+			<thead
+			><tr
+				><th>{t('workloads.release')}</th><th>{t('workloads.image')}</th><th>{t('workloads.deployed')}</th><th
+					><span class="sr-only">{t('workloads.actions')}</span></th
+				></tr
+			></thead
+		>
 			<tbody>
 				{#each releases as release, i (release.id)}
 					<tr>
-						<td class="mono">{shortId(release.id)} {#if i === 0}<Badge tone="success">live</Badge>{/if}</td>
+						<td class="mono">{shortId(release.id)} {#if i === 0}<Badge tone="success">{t('workloads.live')}</Badge>{/if}</td>
 						<td class="mono small break">
 							{release.image}
 							{#if release.digest}<div class="muted">{release.digest}</div>{/if}
@@ -35,9 +42,9 @@
 									size="sm"
 									variant="secondary"
 									{busy}
-									question="Roll back to {shortId(release.id)}?"
-									confirmLabel="Roll back"
-									onConfirm={() => onRollback(release)}>Roll back</ConfirmButton
+									question={t('workloads.rollBackToQuestion', { release: shortId(release.id) })}
+									confirmLabel={t('workloads.rollBack')}
+									onConfirm={() => onRollback(release)}>{t('workloads.rollBack')}</ConfirmButton
 								>
 							{/if}
 						</td>

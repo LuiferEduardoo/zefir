@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import type { RegistryCredential } from '../../api/types.ts';
 	import Time from '../atoms/Time.svelte';
 	import ConfirmButton from '../molecules/ConfirmButton.svelte';
@@ -13,12 +14,17 @@
 </script>
 
 {#if credentials.length === 0}
-	<p class="muted small">No registry credentials. Public images need none.</p>
+	<p class="muted small">{t('shell.registryEmpty')}</p>
 {:else}
 	<div class="table-wrap">
 		<table>
 			<thead>
-				<tr><th>Registry</th><th>Username</th><th>Updated</th><th><span class="sr-only">Actions</span></th></tr>
+				<tr>
+					<th>{t('shell.colRegistry')}</th>
+					<th>{t('shell.username')}</th>
+					<th>{t('shell.colUpdated')}</th>
+					<th><span class="sr-only">{t('shell.colActions')}</span></th>
+				</tr>
 			</thead>
 			<tbody>
 				{#each credentials as credential (credential.host)}
@@ -30,9 +36,9 @@
 							<ConfirmButton
 								size="sm"
 								{busy}
-								question="Remove the credential for {credential.host}?"
-								confirmLabel="Remove"
-								onConfirm={() => onRemove(credential)}>Remove</ConfirmButton
+								question={t('shell.registryRemoveQuestion', { host: credential.host })}
+								confirmLabel={t('common.remove')}
+								onConfirm={() => onRemove(credential)}>{t('common.remove')}</ConfirmButton
 							>
 						</td>
 					</tr>

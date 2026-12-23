@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import Button from '../atoms/Button.svelte';
 	import Notice from './Notice.svelte';
 
@@ -24,11 +25,11 @@
 
 <Notice tone="warning" title={label}>
 	<div class="stack once">
-		<p class="small">Copy it now: it is shown only once and cannot be retrieved later.</p>
+		<p class="small">{t('shell.secretOnceHelp')}</p>
 		<code class="value break">{value}</code>
 		<div class="row">
-			<Button size="sm" onclick={copy}>{copied ? 'Copied' : 'Copy'}</Button>
-			<Button size="sm" variant="ghost" onclick={onDone}>I saved it, hide it</Button>
+			<Button size="sm" onclick={copy}>{copied ? t('common.copied') : t('common.copy')}</Button>
+			<Button size="sm" variant="ghost" onclick={onDone}>{t('shell.secretOnceDone')}</Button>
 		</div>
 	</div>
 </Notice>

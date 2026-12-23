@@ -5,6 +5,7 @@
 // current value") unless the user typed a new value.
 
 import type { Service, ServiceBody, Tier, Volume } from './api/types.ts';
+import { t } from './i18n/i18n.svelte.ts';
 import { parseSlugList } from './nodes.ts';
 import { validateEnvKey, validateSlug } from './validation.ts';
 
@@ -35,7 +36,7 @@ export function placementValue(draft: PlacementDraft): { value: string | null; e
 	if (draft.kind === 'tags') {
 		const { values, error } = parseSlugList(draft.tags);
 		if (error) return { value: null, error };
-		if (!values.length) return { value: null, error: 'Name at least one tag.' };
+		if (!values.length) return { value: null, error: t('workloads.nameOneTag') };
 		return { value: `tags:${values.join(',')}`, error: null };
 	}
 	return { value: null, error: null };
@@ -44,9 +45,9 @@ export function placementValue(draft: PlacementDraft): { value: string | null; e
 /** A placement for people: "default node", "node edge-1", "nodes tagged prod + arm64". */
 export function describePlacement(placement: string | null | undefined): string {
 	const draft = parsePlacement(placement);
-	if (draft.kind === 'node') return `node ${draft.node}`;
-	if (draft.kind === 'tags') return `nodes tagged ${draft.tags.split(', ').join(' + ')}`;
-	return 'default node';
+	if (draft.kind === 'node') return t('workloads.placementNode', { node: draft.node });
+	if (draft.kind === 'tags') return t('workloads.placementTags', { tags: draft.tags.split(', ').join(' + ') });
+	return t('workloads.placementDefault');
 }
 
 export interface EnvRow {
@@ -192,12 +193,12 @@ export function draftToBody(
 	} else {
 		body.name = draft.name;
 	}
-	if (!body.image) errors.image = 'The image is required.';
+	if (!body.image) errors.image = t('workloads.imageRequired');
 	body.tier = draft.tier;
 
 	if (draft.port.trim()) {
 		const port = int(draft.port, 1, 65535);
-		if (port === null) errors.port = 'Use a port between 1 and 65535.';
+		if (port === null) errors.port = t('workloads.portRange');
 		else body.port = port;
 	}
 
@@ -208,7 +209,7 @@ export function draftToBody(
 		if (!key && !row.value && !row.existing) return;
 		const keyError = validateEnvKey(key);
 		if (keyError) errors[`env.${i}`] = keyError;
-		else if (seen.has(key)) errors[`env.${i}`] = 'Duplicate variable.';
+		else if (seen.has(key)) errors[`env.${i}`] = t('workloads.duplicateVariable');
 		seen.add(key);
 		env[key] = row.existing && row.value === '' ? null : row.value;
 	});
@@ -223,14 +224,14 @@ export function draftToBody(
 
 	const domains = draft.domains.map((d) => d.trim().toLowerCase()).filter(Boolean);
 	if (domains.length && body.port === undefined && !errors.port)
-		errors.domains = 'Only public services (with a port) can have domains.';
+		errors.domains = t('workloads.domainsNeedPort');
 	body.domains = [...new Set(domains)];
 
 	if (draft.probeEnabled) {
 		const p = draft.probe;
 		const probe: NonNullable<ServiceBody['probe']> = { kind: p.kind };
 		if (p.kind === 'http') {
-			if (!p.path.startsWith('/')) errors['probe.path'] = "The path must start with '/'.";
+			if (!p.path.startsWith('/')) errors['probe.path'] = t('workloads.probePathSlash');
 			probe.path = p.path;
 		}
 		const fields = [
@@ -243,16 +244,16 @@ export function draftToBody(
 		for (const [field, value, min, max] of fields) {
 			if (!value.trim()) continue;
 			const n = int(value, min, max);
-			if (n === null) errors[`probe.${field}`] = `Use a whole number between ${min} and ${max}.`;
+			if (n === null) errors[`probe.${field}`] = t('workloads.wholeNumberRange', { min, max });
 			else probe[field] = n;
 		}
 		if (!p.port.trim() && body.port === undefined)
-			errors['probe.port'] = 'Internal services need a probe port.';
+			errors['probe.port'] = t('workloads.probePortRequired');
 		body.probe = probe;
 	}
 
 	const grace = int(draft.stopGraceSecs || '20', 0, 3600);
-	if (grace === null) errors.stopGraceSecs = 'Use a whole number of seconds (0-3600).';
+	if (grace === null) errors.stopGraceSecs = t('workloads.graceRange');
 	else body.stop_grace_secs = grace;
 
 	const cmd = draft.migrateCmd
@@ -270,7 +271,7 @@ export function draftToBody(
 		.forEach((line) => {
 			const volume = parseVolume(line);
 			if (volume) volumes.push(volume);
-			else errors.volumes = `Use source:/target or source:/target:ro, one per line (\`${line}\`).`;
+			else errors.volumes = t('workloads.volumeFormat', { line });
 		});
 	if (volumes.length || mode === 'update') body.volumes = volumes;
 

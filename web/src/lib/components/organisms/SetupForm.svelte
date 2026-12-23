@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import { PASSWORD_MAX, PASSWORD_MIN, validatePassword, validateUsername } from '../../validation.ts';
 	import Button from '../atoms/Button.svelte';
 	import Notice from '../molecules/Notice.svelte';
@@ -20,7 +21,7 @@
 
 	const usernameError = $derived(touched ? validateUsername(username) : null);
 	const passwordError = $derived(touched ? validatePassword(password) : null);
-	const confirmError = $derived(touched && confirm !== password ? 'The passwords do not match.' : null);
+	const confirmError = $derived(touched && confirm !== password ? t('shell.passwordsMismatch') : null);
 
 	function submit(event: SubmitEvent) {
 		event.preventDefault();
@@ -32,38 +33,38 @@
 
 <form class="stack" onsubmit={submit} novalidate>
 	<TextField
-		label="Setup token"
+		label={t('shell.setupToken')}
 		name="setup_token"
 		autocomplete="off"
 		spellcheck={false}
 		required
-		hint="Printed once in the server log: WARN … setup token: …"
-		error={touched && !setupToken.trim() ? 'The setup token is required.' : null}
+		hint={t('shell.setupTokenHint')}
+		error={touched && !setupToken.trim() ? t('shell.setupTokenRequired') : null}
 		bind:value={setupToken}
 	/>
 	<TextField
-		label="Admin username"
+		label={t('shell.adminUsername')}
 		name="username"
 		autocomplete="username"
 		required
-		hint="Letters, digits, dot, dash and underscore."
+		hint={t('shell.usernameHint')}
 		error={usernameError}
 		bind:value={username}
 	/>
 	<TextField
-		label="Password"
+		label={t('shell.password')}
 		name="password"
 		type="password"
 		autocomplete="new-password"
 		required
 		minlength={PASSWORD_MIN}
 		maxlength={PASSWORD_MAX}
-		hint="At least {PASSWORD_MIN} characters."
+		hint={t('shell.passwordHint', { min: PASSWORD_MIN })}
 		error={passwordError}
 		bind:value={password}
 	/>
 	<TextField
-		label="Confirm password"
+		label={t('shell.confirmPassword')}
 		name="confirm"
 		type="password"
 		autocomplete="new-password"
@@ -72,5 +73,5 @@
 		bind:value={confirm}
 	/>
 	{#if error}<Notice tone="danger">{error}</Notice>{/if}
-	<Button type="submit" variant="primary" {busy}>Create admin and sign in</Button>
+	<Button type="submit" variant="primary" {busy}>{t('shell.setupSubmit')}</Button>
 </form>

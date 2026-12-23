@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import { PASSWORD_MIN, validatePassword } from '../../validation.ts';
 	import Button from '../atoms/Button.svelte';
 	import Notice from '../molecules/Notice.svelte';
@@ -32,28 +33,28 @@
 <form class="stack" onsubmit={submit} novalidate>
 	<div class="grid">
 		<TextField
-			label="Current password"
+			label={t('shell.currentPassword')}
 			type="password"
 			autocomplete="current-password"
-			error={touched && !current ? 'Required.' : null}
+			error={touched && !current ? t('common.required') : null}
 			bind:value={current}
 		/>
 		<TextField
-			label="New password"
+			label={t('shell.newPassword')}
 			type="password"
 			autocomplete="new-password"
-			hint="At least {PASSWORD_MIN} characters."
+			hint={t('shell.passwordHint', { min: PASSWORD_MIN })}
 			error={touched ? validatePassword(next) : null}
 			bind:value={next}
 		/>
 		<TextField
-			label="Confirm new password"
+			label={t('shell.confirmNewPassword')}
 			type="password"
 			autocomplete="new-password"
-			error={touched && confirm !== next ? 'The passwords do not match.' : null}
+			error={touched && confirm !== next ? t('shell.passwordsMismatch') : null}
 			bind:value={confirm}
 		/>
 	</div>
 	{#if error}<Notice tone="danger">{error}</Notice>{/if}
-	<div><Button type="submit" variant="primary" {busy}>Change password</Button></div>
+	<div><Button type="submit" variant="primary" {busy}>{t('shell.changePassword')}</Button></div>
 </form>

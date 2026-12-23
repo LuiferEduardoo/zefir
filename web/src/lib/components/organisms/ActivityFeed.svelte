@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import type { ActivityItem } from '../../live-format.ts';
 	import StatusDot from '../atoms/StatusDot.svelte';
 	import Time from '../atoms/Time.svelte';
@@ -11,12 +12,12 @@
 </script>
 
 {#if items.length === 0}
-	<p class="muted small">No activity since this page was opened. Health changes, alerts and shedding appear here live.</p>
+	<p class="muted small">{t('ops.activity.empty')}</p>
 {:else}
 	<ol aria-live="polite">
 		{#each items as item, i (i)}
 			<li>
-				<StatusDot tone={item.tone === 'info' ? 'neutral' : item.tone} label={item.tone} />
+				<StatusDot tone={item.tone === 'info' ? 'neutral' : item.tone} label={t(`ops.tone.${item.tone}`)} />
 				<span class="text break">{item.text}</span>
 				<span class="small muted when"><Time at={item.at} /></span>
 			</li>

@@ -2,6 +2,7 @@
 	import type { Rollout } from '../../api/types.ts';
 	import { rolloutTone, statusTone } from '../../deployments.ts';
 	import { humanize, shortId } from '../../format.ts';
+	import { t, tn, tv } from '../../i18n/i18n.svelte.ts';
 	import Badge from '../atoms/Badge.svelte';
 
 	interface Props {
@@ -24,15 +25,19 @@
 
 <div class="stack">
 	<p class="row small">
-		<Badge tone={rolloutTone(rollout.status)}>{humanize(rollout.status)}</Badge>
+		<Badge tone={rolloutTone(rollout.status)}>{tv('status', rollout.status, humanize)}</Badge>
 		<span class="muted">
-			{counts.succeeded} of {counts.total} nodes succeeded{counts.failed ? `, ${counts.failed} failed` : ''}
+			{tn('workloads.rolloutSucceeded', counts.total, { succeeded: counts.succeeded })}{counts.failed
+				? t('workloads.rolloutFailed', { count: counts.failed })
+				: ''}
 		</span>
 	</p>
 	<div class="table-wrap">
 		<table>
 			<thead>
-				<tr><th>Node</th><th>Deployment</th><th>Status</th></tr>
+				<tr
+					><th>{t('workloads.node')}</th><th>{t('workloads.deployment')}</th><th>{t('workloads.status')}</th></tr
+				>
 			</thead>
 			<tbody>
 				{#each rollout.deployments as d (d.id)}
@@ -42,13 +47,13 @@
 						</td>
 						<td>
 							{#if d.id === current}
-								<span class="mono">{shortId(d.id)}</span> <span class="small muted">(this one)</span>
+								<span class="mono">{shortId(d.id)}</span> <span class="small muted">{t('workloads.thisOne')}</span>
 							{:else}
 								<a class="mono" href="/deployments/{d.id}?{query}">{shortId(d.id)}</a>
 							{/if}
 						</td>
 						<td>
-							<Badge tone={statusTone(d.status)}>{humanize(d.status)}</Badge>
+							<Badge tone={statusTone(d.status)}>{tv('status', d.status, humanize)}</Badge>
 							{#if d.error}<div class="small error break">{d.error}</div>{/if}
 						</td>
 					</tr>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import { goto } from '$app/navigation';
 	import { ApiError, errorMessage } from '#lib/api/client.ts';
 	import SetupForm from '#lib/components/organisms/SetupForm.svelte';
@@ -15,7 +16,7 @@
 			await goto('/', { replaceState: true });
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 401)
-				error = 'Invalid setup token. Copy the latest one from the server log (a restart logs a new one).';
+				error = t('shell.setupInvalidToken');
 			else if (e instanceof ApiError && e.status === 409) {
 				await goto('/login', { replaceState: true });
 				return;
@@ -26,10 +27,8 @@
 	}
 </script>
 
-<svelte:head><title>First-run setup · Zefir</title></svelte:head>
+<svelte:head><title>{t('shell.setupPageTitle')} · Zefir</title></svelte:head>
 
-<h1>Welcome</h1>
-<p class="muted">
-	Create the first administrator. The server printed a one-time setup token in its log when it started.
-</p>
+<h1>{t('shell.setupWelcome')}</h1>
+<p class="muted">{t('shell.setupIntro')}</p>
 <SetupForm {busy} {error} onSubmit={setup} />

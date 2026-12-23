@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t, tv } from '#lib/i18n/i18n.svelte.ts';
 	import type { ApiToken, Scope } from '#lib/api/types.ts';
 	import Badge from '#lib/components/atoms/Badge.svelte';
 	import Button from '#lib/components/atoms/Button.svelte';
@@ -14,7 +15,7 @@
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { api } from '#lib/stores/session.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
-	import { SCOPE_HELP, tokenBody } from '#lib/tokens.ts';
+	import { scopeHelp, tokenBody } from '#lib/tokens.ts';
 	import { onMount } from 'svelte';
 
 	let tokens = $state<ApiToken[]>([]);
@@ -62,39 +63,47 @@
 			return true;
 		});
 		if (ok) {
-			tokens = tokens.filter((t) => t.id !== token.id);
-			toasts.push(`Token ${token.name} revoked.`);
+			tokens = tokens.filter((x) => x.id !== token.id);
+			toasts.push(t('shell.tokenRevoked', { name: token.name }));
 		}
 	}
 </script>
 
-<PageHeader title="API tokens" subtitle="Bearer tokens for the zefir CLI, CI and scripts." />
+<PageHeader title={t('nav.tokens')} subtitle={t('shell.tokensSubtitle')} />
 
 {#if created}
-	<SecretOnce label="Token {created.name}" value={created.token} onDone={() => (created = null)} />
+	<SecretOnce label={t('shell.tokenLabel', { name: created.name })} value={created.token} onDone={() => (created = null)} />
 {/if}
 
 <AsyncState {loading} error={loadError}>
 	{#if revoke.error}<Notice tone="danger">{revoke.error}</Notice>{/if}
 	{#if tokens.length === 0}
-		<p class="muted small">No tokens.</p>
+		<p class="muted small">{t('shell.tokensEmpty')}</p>
 	{:else}
 		<div class="table-wrap">
 			<table>
 				<thead>
-					<tr><th>Name</th><th>Scopes</th><th>Created</th><th>Last used</th><th>Expires</th><th><span class="sr-only">Actions</span></th></tr>
+					<tr>
+						<th>{t('shell.name')}</th>
+						<th>{t('shell.colScopes')}</th>
+						<th>{t('shell.colCreated')}</th>
+						<th>{t('shell.colLastUsed')}</th>
+						<th>{t('shell.colExpires')}</th>
+						<th><span class="sr-only">{t('shell.colActions')}</span></th>
+					</tr>
 				</thead>
 				<tbody>
 					{#each tokens as token (token.id)}
 						<tr>
 							<td>{token.name}</td>
-							<td>{#each token.scopes as s (s)}<Badge>{s}</Badge> {/each}</td>
+							<td>{#each token.scopes as s (s)}<Badge>{tv('scope', s)}</Badge> {/each}</td>
 							<td class="small"><Time at={token.created_at} /></td>
-							<td class="small">{#if token.last_used_at}<Time at={token.last_used_at} />{:else}<span class="muted">never</span>{/if}</td>
-							<td class="small">{#if token.expires_at}<Time at={token.expires_at} />{:else}<span class="muted">never</span>{/if}</td>
+							<td class="small">{#if token.last_used_at}<Time at={token.last_used_at} />{:else}<span class="muted">{t('shell.never')}</span>{/if}</td>
+							<td class="small">{#if token.expires_at}<Time at={token.expires_at} />{:else}<span class="muted">{t('shell.never')}</span>{/if}</td>
 							<td class="actions">
-								<ConfirmButton size="sm" question="Revoke {token.name}?" confirmLabel="Revoke" onConfirm={() => revokeToken(token)}>
-									Revoke
+								<ConfirmButton size="sm" question={t('shell.tokenRevokeQuestion', { name: token.name })}
+									confirmLabel={t('shell.revoke')} onConfirm={() => revokeToken(token)}>
+									{t('shell.revoke')}
 								</ConfirmButton>
 							</td>
 						</tr>
@@ -105,21 +114,21 @@
 	{/if}
 </AsyncState>
 
-<Section title="New token">
+<Section title={t('shell.newToken')}>
 	<form class="stack" onsubmit={submit} novalidate>
 		<div class="grid">
-			<TextField label="Name" placeholder="ci" error={errors.name} bind:value={name} />
-			<Field label="Scope" for="scope-{uid}" hint={SCOPE_HELP[scope]}>
+			<TextField label={t('shell.name')} placeholder="ci" error={errors.name} bind:value={name} />
+			<Field label={t('shell.scope')} for="scope-{uid}" hint={scopeHelp(scope)}>
 				<select id="scope-{uid}" bind:value={scope}>
-					<option value="read">read</option>
-					<option value="deploy">deploy</option>
-					<option value="admin">admin</option>
+					<option value="read">{t('scope.read')}</option>
+					<option value="deploy">{t('scope.deploy')}</option>
+					<option value="admin">{t('scope.admin')}</option>
 				</select>
 			</Field>
-			<TextField label="Expires after (days)" inputmode="numeric" hint="Empty for no expiry." error={errors.ttl} bind:value={ttl} />
+			<TextField label={t('shell.tokenTtl')} inputmode="numeric" hint={t('shell.tokenTtlHint')} error={errors.ttl} bind:value={ttl} />
 		</div>
 		{#if create.error}<Notice tone="danger">{create.error}</Notice>{/if}
-		<div><Button type="submit" variant="primary" busy={create.busy}>Create token</Button></div>
+		<div><Button type="submit" variant="primary" busy={create.busy}>{t('shell.createToken')}</Button></div>
 	</form>
 </Section>
 

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { EnrollToken } from '../../api/types.ts';
 	import { isUsable } from '../../enroll.ts';
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import { shortId } from '../../format.ts';
 	import Badge from '../atoms/Badge.svelte';
 	import Time from '../atoms/Time.svelte';
@@ -17,34 +18,34 @@
 </script>
 
 {#if tokens.length === 0}
-	<p class="muted small">No enrollment token.</p>
+	<p class="muted small">{t('ops.enroll.empty')}</p>
 {:else}
 	<div class="table-wrap">
 		<table>
 			<thead>
 				<tr>
-					<th>Token</th>
-					<th>Node name</th>
-					<th>Tags</th>
-					<th>State</th>
-					<th>Created</th>
-					<th>Expires</th>
-					<th><span class="sr-only">Actions</span></th>
+					<th>{t('ops.enroll.token')}</th>
+					<th>{t('ops.enroll.nodeName')}</th>
+					<th>{t('ops.tags')}</th>
+					<th>{t('ops.state')}</th>
+					<th>{t('ops.enroll.created')}</th>
+					<th>{t('ops.enroll.expires')}</th>
+					<th><span class="sr-only">{t('ops.enroll.actions')}</span></th>
 				</tr>
 			</thead>
 			<tbody>
 				{#each tokens as token (token.id)}
 					<tr>
 						<td class="mono small">{shortId(token.id)}</td>
-						<td>{token.node_name ?? 'chosen by the agent'}</td>
+						<td>{token.node_name ?? t('ops.enroll.chosenByAgent')}</td>
 						<td>{#each token.tags as tag (tag)}<Badge>{tag}</Badge> {:else}<span class="muted">—</span>{/each}</td>
 						<td>
 							{#if token.used_at !== null}
-								<Badge tone="success">used</Badge>
+								<Badge tone="success">{t('ops.enroll.used')}</Badge>
 							{:else if isUsable(token, now)}
-								<Badge tone="info">unused</Badge>
+								<Badge tone="info">{t('ops.enroll.unused')}</Badge>
 							{:else}
-								<Badge>expired</Badge>
+								<Badge>{t('ops.enroll.expired')}</Badge>
 							{/if}
 						</td>
 						<td class="small"><Time at={token.created_at} /></td>
@@ -54,9 +55,9 @@
 								<ConfirmButton
 									size="sm"
 									{busy}
-									question="Delete this token? It can no longer enroll a node."
-									confirmLabel="Delete"
-									onConfirm={() => onDelete(token)}>Delete</ConfirmButton
+									question={t('ops.enroll.deleteQuestion')}
+									confirmLabel={t('common.delete')}
+									onConfirm={() => onDelete(token)}>{t('common.delete')}</ConfirmButton
 								>
 							{/if}
 						</td>

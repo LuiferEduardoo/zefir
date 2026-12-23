@@ -1,5 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
-import { ApiError, buildUrl, createClient, errorMessage, isUnavailable, parseRetryAfter } from './client.ts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { i18n } from '../i18n/i18n.svelte.ts';
+import {
+	ApiError,
+	buildUrl,
+	createClient,
+	errorFromResponse,
+	errorMessage,
+	isUnavailable,
+	parseRetryAfter
+} from './client.ts';
 
 interface Call {
 	url: string;
@@ -198,5 +207,20 @@ describe('endpoints', () => {
 		expect(streams.logs('/api/v1', 'shop', 'api', { follow: true, node: 'edge-1' })).toBe(
 			'/api/v1/projects/shop/services/api/logs?follow=true&node=edge-1'
 		);
+	});
+});
+
+describe('client-side error messages', () => {
+	afterEach(() => {
+		i18n.locale = 'en';
+	});
+
+	it('are in the current language; server messages are kept as sent', async () => {
+		expect((await errorFromResponse(new Response('', { status: 403 }))).message).toBe('Forbidden.');
+		i18n.locale = 'es';
+		expect((await errorFromResponse(new Response('', { status: 403 }))).message).toBe('Acceso denegado.');
+		expect((await errorFromResponse(new Response('', { status: 502 }))).message).toBe('La solicitud falló (HTTP 502).');
+		const fromServer = new Response(JSON.stringify({ error: 'project not found' }), { status: 404 });
+		expect((await errorFromResponse(fromServer)).message).toBe('project not found');
 	});
 });

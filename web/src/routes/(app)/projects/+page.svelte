@@ -8,6 +8,7 @@
 	import PageHeader from '#lib/components/molecules/PageHeader.svelte';
 	import Section from '#lib/components/molecules/Section.svelte';
 	import TextField from '#lib/components/molecules/TextField.svelte';
+	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { projectNames } from '#lib/stores/projects.svelte.ts';
 	import { api } from '#lib/stores/session.svelte.ts';
@@ -53,7 +54,7 @@
 		);
 		if (project) {
 			projectNames.remember(project);
-			toasts.push(`Project ${project.name} created.`);
+			toasts.push(t('workloads.projectCreated', { name: project.name }));
 			await goto(`/projects/${encodeURIComponent(project.name)}`);
 		}
 	}
@@ -61,15 +62,21 @@
 	onMount(() => void load());
 </script>
 
-<PageHeader title="Projects" subtitle="Projects group services that share secrets and, optionally, a private network." />
+<PageHeader title={t('nav.projects')} subtitle={t('workloads.projectsSubtitle')} />
 
 <AsyncState {loading} error={loadError}>
 	{#if projects.length === 0}
-		<Notice>No projects yet. Create one below, then add services to it.</Notice>
+		<Notice>{t('workloads.noProjects')}</Notice>
 	{:else}
 		<div class="table-wrap">
 			<table>
-				<thead><tr><th>Project</th><th>Services</th><th>Internal network</th><th>Created</th></tr></thead>
+				<thead
+				><tr
+					><th>{t('workloads.project')}</th><th>{t('workloads.services')}</th><th>{t('workloads.internalNetwork')}</th><th
+						>{t('workloads.created')}</th
+					></tr
+				></thead
+			>
 				<tbody>
 					{#each projects as project (project.id)}
 						<tr>
@@ -79,7 +86,7 @@
 								>
 							</td>
 							<td>{counts[project.name] ?? '—'}</td>
-							<td>{project.internal_network ? 'yes' : 'no'}</td>
+							<td>{project.internal_network ? t('common.yes') : t('common.no')}</td>
 							<td class="small"><Time at={project.created_at} /></td>
 						</tr>
 					{/each}
@@ -89,29 +96,29 @@
 	{/if}
 </AsyncState>
 
-<Section title="New project">
+<Section title={t('workloads.newProject')}>
 	<form class="stack" onsubmit={submit} novalidate>
 		<div class="grid">
 			<TextField
-				label="Name"
+				label={t('workloads.name')}
 				spellcheck={false}
-				hint="Lowercase letters, digits and '-', up to 20 characters."
+				hint={t('workloads.slugHint')}
 				error={nameError}
 				bind:value={name}
 			/>
 			<TextField
-				label="Display name (optional)"
+				label={t('workloads.displayNameOptional')}
 				maxlength={DISPLAY_NAME_MAX}
-				hint="A label shown instead of the name; it can be changed later."
+				hint={t('workloads.displayNameOptionalHint')}
 				error={displayNameError}
 				bind:value={displayName}
 			/>
 		</div>
 		<label class="row small">
 			<input type="checkbox" bind:checked={internalNetwork} />
-			Private network shared by the project's services
+			{t('workloads.privateNetworkCheckbox')}
 		</label>
 		{#if create.error}<Notice tone="danger">{create.error}</Notice>{/if}
-		<div><Button type="submit" variant="primary" busy={create.busy}>Create project</Button></div>
+		<div><Button type="submit" variant="primary" busy={create.busy}>{t('workloads.createProject')}</Button></div>
 	</form>
 </Section>

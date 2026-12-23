@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { i18n } from './i18n/i18n.svelte.ts';
 import {
 	validateDisplayName,
 	validateEnvKey,
@@ -56,5 +57,20 @@ describe('validateDisplayName', () => {
 		expect(validateDisplayName('x'.repeat(65))).not.toBeNull();
 		expect(validateDisplayName('a\nb')).not.toBeNull();
 		expect(validateDisplayName('a\u001bb')).not.toBeNull();
+	});
+});
+
+describe('validation messages', () => {
+	afterEach(() => {
+		i18n.locale = 'en';
+	});
+
+	it('follow the current language', () => {
+		expect(validatePassword('short')).toBe('Use at least 12 characters.');
+		expect(validateSlug('')).toBe('The name is required.');
+		i18n.locale = 'es';
+		expect(validatePassword('short')).toBe('Se requieren al menos 12 caracteres.');
+		expect(validateSlug('')).toBe('El nombre es obligatorio.');
+		expect(validateUsername('')).toBe('El nombre de usuario es obligatorio.');
 	});
 });

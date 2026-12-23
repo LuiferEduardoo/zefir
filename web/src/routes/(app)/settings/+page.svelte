@@ -3,7 +3,7 @@
 	import type { SessionInfo } from '#lib/api/types.ts';
 	import AsyncState from '#lib/components/molecules/AsyncState.svelte';
 	import LanguagePicker from '#lib/components/molecules/LanguagePicker.svelte';
-	import { i18n } from '#lib/i18n/i18n.svelte.ts';
+	import { i18n, t } from '#lib/i18n/i18n.svelte.ts';
 	import Notice from '#lib/components/molecules/Notice.svelte';
 	import PageHeader from '#lib/components/molecules/PageHeader.svelte';
 	import Section from '#lib/components/molecules/Section.svelte';
@@ -39,13 +39,13 @@
 		passwordError = null;
 		try {
 			await api.users.changePassword(body);
-			toasts.push('Password changed. Your other sessions were signed out.');
+			toasts.push(t('shell.passwordChanged'));
 			await loadSessions();
 			return true;
 		} catch (e) {
-			if (e instanceof ApiError && e.status === 400) passwordError = 'The current password is wrong.';
+			if (e instanceof ApiError && e.status === 400) passwordError = t('shell.currentPasswordWrong');
 			else if (e instanceof ApiError && e.status === 429)
-				passwordError = `Too many failed attempts. Try again in ${e.retryAfter ?? 1} s.`;
+				passwordError = t('shell.tooManyAttempts', { seconds: e.retryAfter ?? 1 });
 			else passwordError = e instanceof Error ? e.message : String(e);
 			return false;
 		} finally {
@@ -62,17 +62,17 @@
 	}
 </script>
 
-<PageHeader title="Account" subtitle="Signed in as {session.username}." />
+<PageHeader title={t('nav.account')} subtitle={t('shell.signedInAsSentence', { name: session.username })} />
 
-<Section title="Language">
+<Section title={t('language.label')}>
 	<LanguagePicker value={i18n.locale} onChange={(locale) => i18n.set(locale)} />
 </Section>
 
-<Section title="Password">
+<Section title={t('shell.password')}>
 	<PasswordForm busy={passwordBusy} error={passwordError} onSubmit={changePassword} />
 </Section>
 
-<Section title="Active sessions">
+<Section title={t('shell.activeSessions')}>
 	<AsyncState {loading} error={loadError}>
 		{#if revoke.error}<Notice tone="danger">{revoke.error}</Notice>{/if}
 		<SessionList {sessions} onRevoke={revokeSession} />

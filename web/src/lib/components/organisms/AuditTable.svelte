@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t, tv } from '../../i18n/i18n.svelte.ts';
 	import type { AuditEntry } from '../../api/types.ts';
 	import { formatTimestamp } from '../../format.ts';
 	import Badge from '../atoms/Badge.svelte';
@@ -15,16 +16,25 @@
 </script>
 
 {#if entries.length === 0}
-	<p class="muted small">No audit entries.</p>
+	<p class="muted small">{t('shell.auditEmpty')}</p>
 {:else}
 	<div class="table-wrap">
 		<table>
-			<thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Status</th><th>IP</th></tr></thead>
+			<thead>
+				<tr>
+					<th>{t('shell.colTime')}</th>
+					<th>{t('shell.colActor')}</th>
+					<th>{t('shell.colAction')}</th>
+					<th>{t('shell.colTarget')}</th>
+					<th>{t('shell.colStatus')}</th>
+					<th>{t('shell.colIp')}</th>
+				</tr>
+			</thead>
 			<tbody>
 				{#each entries as e (e.id)}
 					<tr>
 						<td class="small mono nowrap">{formatTimestamp(e.at)}</td>
-						<td class="small">{e.actor.name ?? e.actor.id ?? '—'} <span class="muted">({e.actor.kind})</span></td>
+						<td class="small">{e.actor.name ?? e.actor.id ?? '—'} <span class="muted">({tv('shell.actorKind', e.actor.kind)})</span></td>
 						<td class="mono small">
 							{e.action}
 							{#if hasDetails(e)}<div class="muted break">{JSON.stringify(e.details)}</div>{/if}

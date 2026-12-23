@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { Service } from './api/types.ts';
+import { i18n } from './i18n/i18n.svelte.ts';
 import {
 	describePlacement,
 	draftFromService,
@@ -170,5 +171,20 @@ describe('placement', () => {
 		expect(describePlacement(null)).toBe('default node');
 		expect(describePlacement('node:edge-1')).toBe('node edge-1');
 		expect(describePlacement('tags:arm64,prod')).toBe('nodes tagged arm64 + prod');
+	});
+});
+
+describe('service form in Spanish', () => {
+	afterEach(() => {
+		i18n.locale = 'en';
+	});
+
+	it('describes placements and reports errors in Spanish', () => {
+		i18n.locale = 'es';
+		expect(describePlacement(null)).toBe('nodo predeterminado');
+		expect(describePlacement('node:edge-1')).toBe('nodo edge-1');
+		const { errors } = draftToBody({ ...emptyDraft(), name: 'api', port: '70000' }, 'create');
+		expect(errors.image).toBe('La imagen es obligatoria.');
+		expect(errors.port).toBe('Se requiere un puerto entre 1 y 65535.');
 	});
 });

@@ -1,7 +1,12 @@
 import { render } from 'svelte/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { Deployment } from '../../api/types.ts';
+import { i18n } from '../../i18n/i18n.svelte.ts';
 import DeploymentTable from './DeploymentTable.svelte';
+
+afterEach(() => {
+	i18n.locale = 'en';
+});
 
 const deployment: Deployment = {
 	id: 'dep-123456789',
@@ -39,5 +44,17 @@ describe('DeploymentTable', () => {
 	it('renders the empty state', () => {
 		const { body } = render(DeploymentTable, { props: { deployments: [], empty: 'Nothing here.' } });
 		expect(body).toContain('Nothing here.');
+	});
+});
+
+describe('DeploymentTable in Spanish', () => {
+	it('translates the headers, the status, the trigger and the default empty state', () => {
+		i18n.locale = 'es';
+		const { body } = render(DeploymentTable, { props: { deployments: [deployment] } });
+		expect(body).toContain('>Despliegue<');
+		expect(body).toContain('>Estado<');
+		expect(body).toContain('Fallido');
+		expect(body).toContain('>webhook<');
+		expect(render(DeploymentTable, { props: { deployments: [] } }).body).toContain('Aún no hay despliegues.');
 	});
 });

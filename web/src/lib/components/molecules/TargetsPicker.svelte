@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import Field from './Field.svelte';
 
 	interface Props {
@@ -23,13 +24,13 @@
 
 <details class="targets" open={narrowed || !!error}>
 	<summary class="small">
-		Targets: {narrowed ? 'narrowed' : 'every node of the service'}
+		{narrowed ? t('shell.targetsNarrowed') : t('shell.targetsAll')}
 	</summary>
 	<div class="stack body">
-		<p class="small muted">Deploy and roll back only on some of the service's nodes. Never adds a node.</p>
+		<p class="small muted">{t('shell.targetsHelp')}</p>
 		{#if nodes.length}
 			<fieldset>
-				<legend class="small">Nodes</legend>
+				<legend class="small">{t('shell.targetsNodes')}</legend>
 				{#each nodes as node (node)}
 					<label class="check small">
 						<input
@@ -42,7 +43,7 @@
 				{/each}
 			</fieldset>
 		{/if}
-		<Field label="With all tags" for="targets-tags-{uid}" hint="Separated by commas or spaces." {error}>
+		<Field label={t('shell.targetsTags')} for="targets-tags-{uid}" hint={t('shell.targetsTagsHint')} {error}>
 			<input id="targets-tags-{uid}" spellcheck="false" placeholder="prod" bind:value={tags} />
 		</Field>
 	</div>

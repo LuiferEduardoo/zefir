@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import type { Snippet } from 'svelte';
 	import type { NavItem } from '../../nav.ts';
 	import { isActive } from '../../nav.ts';
@@ -21,7 +22,11 @@
 	let { nav, pathname, username, live, theme, onToggleTheme, onLogout, children }: Props = $props();
 
 	let menuOpen = $state(false);
-	const themeLabel = $derived(theme === 'system' ? 'Theme: system' : theme === 'light' ? 'Theme: light' : 'Theme: dark');
+	const themeLabel = $derived(
+		theme === 'system' ? t('shell.themeSystem') : theme === 'light' ? t('shell.themeLight') : t('shell.themeDark')
+	);
+	// "Signed in as {name}" around the bold username, in the current language.
+	const signedIn = $derived(t('shell.signedInAs').split('{name}'));
 
 	// Close the mobile menu after navigating.
 	$effect(() => {
@@ -30,7 +35,7 @@
 	});
 </script>
 
-<a class="skip" href="#main">Skip to content</a>
+<a class="skip" href="#main">{t('shell.skipToContent')}</a>
 <div class="shell">
 	<header class="topbar">
 		<a class="brand" href="/">
@@ -54,7 +59,7 @@
 			aria-controls="sidebar"
 			onclick={() => (menuOpen = !menuOpen)}
 		>
-			<span class="sr-only">Menu</span>
+			<span class="sr-only">{t('shell.menu')}</span>
 			<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
 				<path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
 			</svg>
@@ -62,7 +67,7 @@
 	</header>
 
 	<aside id="sidebar" class={{ open: menuOpen }}>
-		<nav aria-label="Main">
+		<nav aria-label={t('shell.mainNav')}>
 			<ul>
 				{#each nav as item (item.href)}
 					<li>
@@ -72,10 +77,12 @@
 			</ul>
 		</nav>
 		<div class="account">
-			<span class="small muted truncate" title="Signed in as {username}">Signed in as <strong>{username}</strong></span>
+			<span class="small muted truncate" title={t('shell.signedInAs', { name: username })}
+				>{signedIn[0]}<strong>{username}</strong>{signedIn[1] ?? ''}</span
+			>
 			<div class="row">
-				<Button size="sm" variant="ghost" onclick={onToggleTheme} title="Switch theme">{themeLabel}</Button>
-				<Button size="sm" onclick={onLogout}>Sign out</Button>
+				<Button size="sm" variant="ghost" onclick={onToggleTheme} title={t('shell.switchTheme')}>{themeLabel}</Button>
+				<Button size="sm" onclick={onLogout}>{t('shell.signOut')}</Button>
 			</div>
 		</div>
 	</aside>

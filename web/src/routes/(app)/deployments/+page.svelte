@@ -4,6 +4,7 @@
 	import PageHeader from '#lib/components/molecules/PageHeader.svelte';
 	import DeploymentTable from '#lib/components/organisms/DeploymentTable.svelte';
 	import { isTerminal } from '#lib/deployments.ts';
+	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import { poll } from '#lib/poll.ts';
 	import { api } from '#lib/stores/session.svelte.ts';
 	import { onMount } from 'svelte';
@@ -35,10 +36,10 @@
 </script>
 
 <PageHeader
-	title="Deployments"
-	subtitle={active ? `${active} in progress` : 'The most recent deployments of every service.'}
+	title={t('nav.deployments')}
+	subtitle={active ? t('workloads.inProgress', { count: active }) : t('workloads.deploymentsSubtitle')}
 />
 
 <AsyncState {loading} error={loadError}>
-	<DeploymentTable {deployments} showService empty="No deployments yet. Deploy a service from its page." />
+	<DeploymentTable {deployments} showService empty={t('workloads.noDeploymentsHint')} />
 </AsyncState>

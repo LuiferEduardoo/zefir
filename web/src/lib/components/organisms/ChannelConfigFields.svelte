@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { ChannelKind } from '../../api/types.ts';
 	import type { ChannelFields } from '../../channel-form.ts';
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import TextField from '../molecules/TextField.svelte';
 
 	interface Props {
@@ -14,16 +15,16 @@
 
 {#if kind === 'telegram'}
 	<TextField
-		label="Bot token"
+		label={t('ops.channel.botToken')}
 		type="password"
 		autocomplete="off"
 		error={errors.botToken}
 		bind:value={fields.botToken}
 	/>
-	<TextField label="Chat id" placeholder="-1001234567890" error={errors.chatId} bind:value={fields.chatId} />
+	<TextField label={t('ops.channel.chatId')} placeholder="-1001234567890" error={errors.chatId} bind:value={fields.chatId} />
 {:else}
 	<TextField
-		label="Webhook URL"
+		label={t('ops.channel.webhookUrl')}
 		type="password"
 		autocomplete="off"
 		placeholder="https://…"

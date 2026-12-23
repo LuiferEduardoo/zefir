@@ -9,6 +9,7 @@
 	import Section from '#lib/components/molecules/Section.svelte';
 	import SheddingPolicyForm from '#lib/components/organisms/SheddingPolicyForm.svelte';
 	import SheddingStatusCard from '#lib/components/organisms/SheddingStatusCard.svelte';
+	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import { draftToPolicy, policyToDraft, type PolicyDraft } from '#lib/shedding-form.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
@@ -49,11 +50,17 @@
 		});
 	});
 
-	async function act(kind: 'pause' | 'resume' | 'releaseAll', message: string) {
+	const ACTION_TOASTS = {
+		pause: 'ops.shedding.pausedToast',
+		resume: 'ops.shedding.resumed',
+		releaseAll: 'ops.shedding.releasing'
+	} as const;
+
+	async function act(kind: 'pause' | 'resume' | 'releaseAll') {
 		const next = await control.run(() => api.shedding[kind]());
 		if (next) {
 			status = next;
-			toasts.push(message);
+			toasts.push(t(ACTION_TOASTS[kind]));
 		}
 	}
 
@@ -73,7 +80,7 @@
 		const next = await save.run(() => api.shedding.setPolicy(body));
 		if (next) {
 			applyPolicy(next);
-			toasts.push('Shedding policy saved.');
+			toasts.push(t('ops.shedding.policySaved'));
 		}
 	}
 
@@ -81,51 +88,48 @@
 		const next = await save.run(() => api.shedding.resetPolicy());
 		if (next) {
 			applyPolicy(next);
-			toasts.push('The configuration file policy applies again.');
+			toasts.push(t('ops.shedding.policyReset'));
 		}
 	}
 </script>
 
-<PageHeader
-	title="Priority Shedding"
-	subtitle="Stops lower-tier services under memory or CPU pressure and restores them when the node is calm."
-/>
+<PageHeader title={t('ops.shedding.title')} subtitle={t('ops.shedding.subtitle')} />
 
 <AsyncState
 	{loading}
 	error={loadError}
-	unavailable="Priority Shedding is unavailable: no agent (or no shedder) is attached to this Control Plane."
+	unavailable={t('ops.shedding.unavailable')}
 >
 	{#if status}
-		<Section title="Status">
+		<Section title={t('ops.status')}>
 			{#snippet actions()}
 				{#if status?.paused}
-					<Button busy={control.busy} onclick={() => act('resume', 'Shedding resumed.')}>Resume</Button>
+					<Button busy={control.busy} onclick={() => act('resume')}>{t('ops.shedding.resume')}</Button>
 				{:else}
-					<Button busy={control.busy} onclick={() => act('pause', 'Shedding paused.')}>Pause</Button>
+					<Button busy={control.busy} onclick={() => act('pause')}>{t('ops.shedding.pause')}</Button>
 				{/if}
 				<ConfirmButton
 					variant="secondary"
 					busy={control.busy}
 					disabled={!status?.shed.length}
-					question="Restore every shed service now?"
-					confirmLabel="Release all"
-					onConfirm={() => act('releaseAll', 'Every shed service is being restored.')}>Release all</ConfirmButton
+					question={t('ops.shedding.releaseQuestion')}
+					confirmLabel={t('ops.shedding.releaseAll')}
+					onConfirm={() => act('releaseAll')}>{t('ops.shedding.releaseAll')}</ConfirmButton
 				>
 			{/snippet}
 			{#if control.error}<Notice tone="danger">{control.error}</Notice>{/if}
 			{#if status.paused}
-				<Notice tone="warning">Paused: no automatic action until resumed. Shed services stay shed.</Notice>
+				<Notice tone="warning">{t('ops.shedding.pausedNotice')}</Notice>
 			{/if}
 			<SheddingStatusCard {status} />
 		</Section>
 	{/if}
 
 	{#if draft && policy}
-		<Section title="Policy">
+		<Section title={t('ops.shedding.policy')}>
 			{#snippet actions()}
 				<Badge tone={policy?.source === 'api' ? 'info' : 'neutral'}>
-					{policy?.source === 'api' ? 'override set from the dashboard/API' : 'from the configuration file'}
+					{policy?.source === 'api' ? t('ops.shedding.sourceApi') : t('ops.shedding.sourceConfig')}
 				</Badge>
 			{/snippet}
 			<SheddingPolicyForm

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import type { Snippet } from 'svelte';
 	import Button from '../atoms/Button.svelte';
 
@@ -16,7 +17,7 @@
 
 	let {
 		question,
-		confirmLabel = 'Confirm',
+		confirmLabel,
 		variant = 'danger',
 		size = 'md',
 		busy = false,
@@ -38,9 +39,9 @@
 			onclick={() => {
 				asking = false;
 				onConfirm();
-			}}>{confirmLabel}</Button
+			}}>{confirmLabel ?? t('common.confirm')}</Button
 		>
-		<Button {size} variant="ghost" onclick={() => (asking = false)}>Cancel</Button>
+		<Button {size} variant="ghost" onclick={() => (asking = false)}>{t('common.cancel')}</Button>
 	</span>
 {:else}
 	<Button {variant} {size} {busy} {disabled} onclick={() => (asking = true)}>{@render children()}</Button>

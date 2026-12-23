@@ -14,6 +14,7 @@
 	import SecretsPanel from '#lib/components/organisms/SecretsPanel.svelte';
 	import ServiceForm from '#lib/components/organisms/ServiceForm.svelte';
 	import { draftToBody, emptyDraft, type DraftErrors } from '#lib/service-form.ts';
+	import { t, tv } from '#lib/i18n/i18n.svelte.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { projectNames } from '#lib/stores/projects.svelte.ts';
 	import { api } from '#lib/stores/session.svelte.ts';
@@ -64,7 +65,7 @@
 		const body = result.body;
 		const service = await create.run(() => api.services.create(name, body));
 		if (service) {
-			toasts.push(`Service ${service.name} created. Deploy it to start it.`);
+			toasts.push(t('workloads.serviceCreated', { name: service.name }));
 			await goto(servicePath(name, service.name));
 		}
 	}
@@ -73,7 +74,7 @@
 		const saved = await secretAction.run(() => api.secrets.setProject(name, key, value));
 		if (!saved) return false;
 		secrets = [...secrets.filter((s) => s.key !== key), saved].sort((a, b) => a.key.localeCompare(b.key));
-		toasts.push(`Secret ${key} saved.`);
+		toasts.push(t('workloads.secretSaved', { key }));
 		return true;
 	}
 
@@ -91,7 +92,11 @@
 		project = saved;
 		projectNames.remember(saved);
 		renaming = false;
-		toasts.push(saved.display_name ? `Project ${name} renamed to ${saved.display_name}.` : `Display name of ${name} removed.`);
+		toasts.push(
+			saved.display_name
+				? t('workloads.projectRenamed', { name, displayName: saved.display_name })
+				: t('workloads.displayNameRemoved', { name })
+		);
 	}
 
 	async function deleteProject() {
@@ -100,7 +105,7 @@
 			return true;
 		});
 		if (ok) {
-			toasts.push(`Project ${name} deleted.`);
+			toasts.push(t('workloads.projectDeleted', { name }));
 			await goto('/projects');
 		}
 	}
@@ -111,21 +116,21 @@
 <PageHeader
 	title={project?.display_name || name}
 	titleNote={project?.display_name ? name : undefined}
-	breadcrumbs={[{ href: '/projects', label: 'Projects' }]}
+	breadcrumbs={[{ href: '/projects', label: t('nav.projects') }]}
 >
 	{#snippet actions()}
-		{#if project && !renaming}<Button onclick={() => (renaming = true)}>Rename</Button>{/if}
+		{#if project && !renaming}<Button onclick={() => (renaming = true)}>{t('workloads.rename')}</Button>{/if}
 		<ConfirmButton
-			question="Delete project {name} and every service in it?"
-			confirmLabel="Delete project"
+			question={t('workloads.deleteProjectQuestion', { name })}
+			confirmLabel={t('workloads.deleteProject')}
 			busy={remove.busy}
-			onConfirm={deleteProject}>Delete project</ConfirmButton
+			onConfirm={deleteProject}>{t('workloads.deleteProject')}</ConfirmButton
 		>
 	{/snippet}
 </PageHeader>
 {#if remove.error}<Notice tone="danger">{remove.error}</Notice>{/if}
 {#if project && renaming}
-	<Section title="Display name">
+	<Section title={t('workloads.displayName')}>
 		<DisplayNameForm
 			{name}
 			value={project.display_name}
@@ -140,13 +145,13 @@
 <AsyncState {loading} error={loadError}>
 	{#if project}
 		<p class="muted small">
-			{project.internal_network ? 'Services share a private network.' : 'No private project network.'}
+			{project.internal_network ? t('workloads.sharedPrivateNetwork') : t('workloads.noPrivateNetwork')}
 		</p>
 	{/if}
 
-	<Section title="Services">
+	<Section title={t('workloads.services')}>
 		{#snippet actions()}
-			{#if !creating}<Button variant="primary" onclick={() => (creating = true)}>New service</Button>{/if}
+			{#if !creating}<Button variant="primary" onclick={() => (creating = true)}>{t('workloads.newService')}</Button>{/if}
 		{/snippet}
 		{#if creating}
 			<ServiceForm
@@ -163,21 +168,27 @@
 				}}
 			/>
 		{:else if services.length === 0}
-			<p class="muted small">No services yet.</p>
+			<p class="muted small">{t('workloads.noServices')}</p>
 		{:else}
 			<div class="table-wrap">
 				<table>
-					<thead><tr><th>Service</th><th>Image</th><th>Tier</th><th>State</th><th>Domains</th></tr></thead>
+					<thead
+					><tr
+						><th>{t('workloads.service')}</th><th>{t('workloads.image')}</th><th>{t('workloads.tier')}</th><th
+							>{t('workloads.state')}</th
+						><th>{t('workloads.domains')}</th></tr
+					></thead
+				>
 					<tbody>
 						{#each services as service (service.id)}
 							<tr>
 								<td><a href={servicePath(name, service.name)}>{service.name}</a></td>
 								<td class="mono small break">{service.image}</td>
-								<td>{service.tier}</td>
+								<td>{tv('tier', service.tier)}</td>
 								<td>
-									<Badge tone={stateTone(service)}>{service.shed ? 'shed' : service.desired_state}</Badge>
+									<Badge tone={stateTone(service)}>{service.shed ? t('state.shed') : tv('state', service.desired_state)}</Badge>
 								</td>
-								<td class="small break">{service.domains.join(', ') || (service.port ? '—' : 'internal')}</td>
+								<td class="small break">{service.domains.join(', ') || (service.port ? '—' : t('workloads.internal'))}</td>
 							</tr>
 						{/each}
 					</tbody>
@@ -186,7 +197,7 @@
 		{/if}
 	</Section>
 
-	<Section title="Project secrets">
+	<Section title={t('workloads.projectSecrets')}>
 		<SecretsPanel
 			{secrets}
 			scope="project"

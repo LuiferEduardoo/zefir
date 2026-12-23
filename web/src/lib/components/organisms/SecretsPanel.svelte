@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { MaskedSecret } from '../../api/types.ts';
+	import { t, tv } from '../../i18n/i18n.svelte.ts';
 	import { validateEnvKey } from '../../validation.ts';
 	import Badge from '../atoms/Badge.svelte';
 	import Button from '../atoms/Button.svelte';
@@ -40,27 +41,34 @@
 
 <div class="stack">
 	<p class="small muted">
-		Values are encrypted at rest and never shown again after saving.
-		{scope === 'service'
-			? 'Service secrets override project secrets with the same key.'
-			: 'Every service of the project can reference them.'}
-		New values take effect at the next deployment.
+		{t('workloads.secretsEncrypted')}
+		{scope === 'service' ? t('workloads.secretsServiceOverride') : t('workloads.secretsProjectShared')}
+		{t('workloads.secretsNextDeployment')}
 	</p>
 	{#if secrets.length === 0}
-		<p class="small muted">No {scope} secrets.</p>
+		<p class="small muted">{scope === 'service' ? t('workloads.noServiceSecrets') : t('workloads.noProjectSecrets')}</p>
 	{:else}
 		<div class="table-wrap">
 			<table>
-				<thead><tr><th>Key</th><th>Value</th><th>Updated</th><th><span class="sr-only">Actions</span></th></tr></thead>
+				<thead
+					><tr
+						><th>{t('workloads.key')}</th><th>{t('workloads.value')}</th><th>{t('workloads.updated')}</th><th
+							><span class="sr-only">{t('workloads.actions')}</span></th
+						></tr
+					></thead
+				>
 				<tbody>
 					{#each secrets as secret (secret.key)}
 						<tr>
-							<td class="mono break">{secret.key} {#if secret.scope !== scope}<Badge>{secret.scope}</Badge>{/if}</td>
+							<td class="mono break">{secret.key} {#if secret.scope !== scope}<Badge>{tv('workloads.secretScope', secret.scope)}</Badge>{/if}</td>
 							<td class="mono muted">{secret.value}</td>
 							<td class="small"><Time at={secret.updated_at} /></td>
 							<td class="actions">
-								<ConfirmButton size="sm" question="Delete {secret.key}?" confirmLabel="Delete" onConfirm={() => onDelete(secret.key)}>
-									Delete
+								<ConfirmButton size="sm" question={t('workloads.deleteKeyQuestion', { key: secret.key })}
+									confirmLabel={t('common.delete')}
+									onConfirm={() => onDelete(secret.key)}
+								>
+									{t('common.delete')}
 								</ConfirmButton>
 							</td>
 						</tr>
@@ -71,15 +79,15 @@
 	{/if}
 	<form class="set" onsubmit={submit} novalidate autocomplete="off">
 		<div class="field">
-			<label for="secret-key-{uid}">Key</label>
+			<label for="secret-key-{uid}">{t('workloads.key')}</label>
 			<input id="secret-key-{uid}" class="mono" placeholder="DATABASE_URL" spellcheck="false" bind:value={key} aria-invalid={keyError ? true : undefined} />
 		</div>
 		<div class="field">
-			<label for="secret-value-{uid}">Value</label>
-			<input id="secret-value-{uid}" type="password" autocomplete="new-password" placeholder="write-only" bind:value />
+			<label for="secret-value-{uid}">{t('workloads.value')}</label>
+			<input id="secret-value-{uid}" type="password" autocomplete="new-password" placeholder={t('workloads.writeOnly')} bind:value />
 		</div>
 		<Button type="submit" variant="primary" {busy} disabled={!key.trim() || !value}>
-			{exists ? 'Replace secret' : 'Set secret'}
+			{exists ? t('workloads.replaceSecret') : t('workloads.setSecret')}
 		</Button>
 	</form>
 	{#if keyError}<Notice tone="danger">{keyError}</Notice>{/if}

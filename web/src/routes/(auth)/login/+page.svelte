@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import { goto } from '$app/navigation';
 	import { ApiError, errorMessage } from '#lib/api/client.ts';
 	import LoginForm from '#lib/components/organisms/LoginForm.svelte';
@@ -37,7 +38,7 @@
 			session.set(await api.auth.login(credentials));
 			await goto(data.next, { replaceState: true });
 		} catch (e) {
-			if (e instanceof ApiError && e.status === 401) error = 'Invalid username or password.';
+			if (e instanceof ApiError && e.status === 401) error = t('shell.loginInvalid');
 			else if (e instanceof ApiError && e.status === 429) countdown(e.retryAfter ?? 1);
 			else error = errorMessage(e);
 		} finally {
@@ -46,13 +47,13 @@
 	}
 </script>
 
-<svelte:head><title>Sign in · Zefir</title></svelte:head>
+<svelte:head><title>{t('shell.signIn')} · Zefir</title></svelte:head>
 
-<h1>Sign in</h1>
+<h1>{t('shell.signIn')}</h1>
 <LoginForm
 	{busy}
 	{error}
 	{retryIn}
-	notice={expired ? 'Your session ended. Sign in again to continue.' : null}
+	notice={expired ? t('shell.sessionEnded') : null}
 	onSubmit={login}
 />

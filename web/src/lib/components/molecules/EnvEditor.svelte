@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import type { EnvRow } from '../../service-form.ts';
 	import Button from '../atoms/Button.svelte';
 
@@ -11,15 +12,12 @@
 </script>
 
 <fieldset>
-	<legend>Environment variables</legend>
-	<p class="help">
-		Values are write-only: existing variables show no value. Leave one blank to keep its current value, or type a new
-		one to replace it. Use secrets for credentials.
-	</p>
+	<legend>{t('shell.envTitle')}</legend>
+	<p class="help">{t('shell.envHelp')}</p>
 	{#each rows as row, i (i)}
 		<div class="item">
 			<input
-				aria-label="Variable name {i + 1}"
+				aria-label={t('shell.envNameLabel', { n: i + 1 })}
 				placeholder="NAME"
 				class="mono"
 				spellcheck={false}
@@ -27,19 +25,19 @@
 				readonly={row.existing}
 			/>
 			<input
-				aria-label="Value of {row.key || `variable ${i + 1}`}"
-				placeholder={row.existing ? '(unchanged)' : 'value'}
+				aria-label={t('shell.envValueLabel', { name: row.key || t('shell.envVariableN', { n: i + 1 }) })}
+				placeholder={row.existing ? t('shell.envUnchanged') : t('shell.envValuePlaceholder')}
 				spellcheck={false}
 				autocomplete="off"
 				bind:value={row.value}
 			/>
-			<Button size="sm" variant="ghost" aria-label="Remove {row.key || 'variable'}" onclick={() => rows.splice(i, 1)}>
-				Remove
+			<Button size="sm" variant="ghost" aria-label={t('shell.removeItem', { name: row.key || t('shell.envVariable') })} onclick={() => rows.splice(i, 1)}>
+				{t('common.remove')}
 			</Button>
 		</div>
 		{#if errorFor(i)}<span class="help error">{errorFor(i)}</span>{/if}
 	{/each}
-	<div><Button size="sm" onclick={() => rows.push({ key: '', value: '', existing: false })}>Add variable</Button></div>
+	<div><Button size="sm" onclick={() => rows.push({ key: '', value: '', existing: false })}>{t('shell.envAdd')}</Button></div>
 </fieldset>
 
 <style>

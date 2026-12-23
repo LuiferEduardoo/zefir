@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import type { PolicyDraft } from '../../shedding-form.ts';
 	import Button from '../atoms/Button.svelte';
 	import Notice from '../molecules/Notice.svelte';
@@ -16,10 +17,11 @@
 
 	let { draft = $bindable(), errors, source, busy, error, onSave, onReset }: Props = $props();
 
+	// Message keys only: the labels are translated in the markup.
 	const groups = [
-		{ key: 'expendable', title: 'Stop expendable services (tier 3) when', verb: 'above' },
-		{ key: 'normal', title: 'Also stop normal services (tier 2) when', verb: 'above' },
-		{ key: 'recovery', title: 'Restore services when', verb: 'below' }
+		{ key: 'expendable', title: 'ops.policy.expendable', memory: 'ops.policy.memoryAbove', cpu: 'ops.policy.cpuAbove' },
+		{ key: 'normal', title: 'ops.policy.normal', memory: 'ops.policy.memoryAbove', cpu: 'ops.policy.cpuAbove' },
+		{ key: 'recovery', title: 'ops.policy.recovery', memory: 'ops.policy.memoryBelow', cpu: 'ops.policy.cpuBelow' }
 	] as const;
 </script>
 
@@ -33,27 +35,27 @@
 >
 	<label class="row small">
 		<input type="checkbox" bind:checked={draft.enabled} />
-		Enabled (when disabled, shedding only measures and never stops services)
+		{t('ops.policy.enabled')}
 	</label>
 	{#each groups as group (group.key)}
 		<fieldset>
-			<legend>{group.title}</legend>
+			<legend>{t(group.title)}</legend>
 			<div class="grid">
 				<TextField
-					label="Memory {group.verb} (%)"
+					label={t(group.memory)}
 					inputmode="decimal"
 					error={errors[`${group.key}.memory`]}
 					bind:value={draft[group.key].memory}
 				/>
 				<TextField
-					label="CPU {group.verb} (%)"
+					label={t(group.cpu)}
 					inputmode="decimal"
-					hint={group.key === 'recovery' ? undefined : '100 disables the CPU trigger.'}
+					hint={group.key === 'recovery' ? undefined : t('ops.policy.cpuHint')}
 					error={errors[`${group.key}.cpu`]}
 					bind:value={draft[group.key].cpu}
 				/>
 				<TextField
-					label="For at least (s)"
+					label={t('ops.policy.sustain')}
 					inputmode="numeric"
 					error={errors[`${group.key}.sustain`]}
 					bind:value={draft[group.key].sustain}
@@ -63,25 +65,25 @@
 	{/each}
 	<div class="grid">
 		<TextField
-			label="Cooldown (s)"
+			label={t('ops.policy.cooldown')}
 			inputmode="numeric"
-			hint="Minimum time between two state changes."
+			hint={t('ops.policy.cooldownHint')}
 			error={errors.cooldown}
 			bind:value={draft.cooldown}
 		/>
 		<TextField
-			label="Stagger (s)"
+			label={t('ops.policy.stagger')}
 			inputmode="numeric"
-			hint="Minimum time between two restores."
+			hint={t('ops.policy.staggerHint')}
 			error={errors.stagger}
 			bind:value={draft.stagger}
 		/>
 	</div>
 	{#if error}<Notice tone="danger">{error}</Notice>{/if}
 	<div class="row">
-		<Button type="submit" variant="primary" {busy}>Save policy</Button>
+		<Button type="submit" variant="primary" {busy}>{t('ops.policy.save')}</Button>
 		{#if source === 'api'}
-			<Button {busy} onclick={onReset}>Revert to the configuration file</Button>
+			<Button {busy} onclick={onReset}>{t('ops.policy.revert')}</Button>
 		{/if}
 	</div>
 </form>

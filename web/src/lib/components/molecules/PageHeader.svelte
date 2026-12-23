@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import type { Snippet } from 'svelte';
 
 	interface Props {
@@ -18,7 +19,7 @@
 <header>
 	<div class="titles">
 		{#if breadcrumbs.length}
-			<nav aria-label="Breadcrumb" class="crumbs small">
+			<nav aria-label={t('shell.breadcrumb')} class="crumbs small">
 				{#each breadcrumbs as crumb (crumb.href)}
 					<a href={crumb.href}>{crumb.label}</a><span aria-hidden="true">/</span>
 				{/each}

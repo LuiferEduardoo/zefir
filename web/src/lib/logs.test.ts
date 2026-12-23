@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api/client.ts';
 import type { SseMessage, StreamOptions } from './api/sse-stream.ts';
+import { i18n } from './i18n/i18n.svelte.ts';
 import { LogSession, isTruncated, logErrorMessage } from './logs.svelte.ts';
 
 type Emit = (m: SseMessage) => void;
@@ -107,5 +108,17 @@ describe('log helpers', () => {
 		);
 		expect(logErrorMessage(new ApiError(500, 'boom'))).toBe('boom');
 		expect(logErrorMessage(new ApiError(503, 'no agent is attached'))).toBe('no agent is attached');
+	});
+});
+
+describe('log helpers in Spanish', () => {
+	afterEach(() => {
+		i18n.locale = 'en';
+	});
+
+	it('explains common statuses in Spanish', () => {
+		i18n.locale = 'es';
+		expect(logErrorMessage(new ApiError(409, 'conflict'))).toMatch(/nunca se ha desplegado/);
+		expect(logErrorMessage(new ApiError(404, 'not found'))).toBe('Servicio desconocido.');
 	});
 });

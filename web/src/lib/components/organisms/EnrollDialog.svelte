@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { CreatedEnrollToken } from '../../api/types.ts';
 	import { installCommand, TTL_MAX_MINUTES, type EnrollDraft } from '../../enroll.ts';
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import Button from '../atoms/Button.svelte';
 	import Time from '../atoms/Time.svelte';
 	import Notice from '../molecules/Notice.svelte';
@@ -31,6 +32,9 @@
 
 	const install = $derived(created ? installCommand(created) : null);
 
+	/** A message split around its `{placeholders}`, which the markup fills with elements. */
+	const parts = (message: string): string[] => message.split(/(\{\w+\})/).filter(Boolean);
+
 	function submit(event: SubmitEvent) {
 		event.preventDefault();
 		onSubmit();
@@ -40,50 +44,53 @@
 <!-- Escape closes a modal dialog natively: report it so the token is dropped. -->
 <dialog bind:this={dialog} aria-labelledby="enroll-title" onclose={() => open && onClose()}>
 	<div class="stack">
-		<h2 id="enroll-title">Enroll a node</h2>
+		<h2 id="enroll-title">{t('ops.fleet.enrollNode')}</h2>
 		{#if created && install}
 			<SecretOnce
-				label="Install command{created.node_name ? ` for ${created.node_name}` : ''}"
+				label={created.node_name
+					? t('ops.enroll.installCommandFor', { name: created.node_name })
+					: t('ops.enroll.installCommand')}
 				value={install.command}
 				onDone={onClose}
 			/>
 			{#if !install.complete}
 				<Notice tone="warning">
-					The server does not know its public gRPC address (<code>grpc.server_names</code> is not set): replace
-					<code>--cp</code> with the address nodes reach, for example <code>https://cp.example.com:8444</code>.
+					{#each parts(t('ops.enroll.noGrpcAddress')) as part, i (i)}{#if part === '{setting}'}<code
+								>grpc.server_names</code
+							>{:else if part === '{flag}'}<code>--cp</code>{:else if part === '{example}'}<code
+								>https://cp.example.com:8444</code
+							>{:else}{part}{/if}{/each}
 				</Notice>
 			{/if}
 			<p class="small muted">
-				Run it on the new node, where <code>zefir-agent</code> is installed. The token enrolls one node and expires
-				<Time at={created.expires_at} />. The agent pins the Control Plane's CA
-				(<code class="break">{created.ca_sha256}</code>).
+				{#each parts(t('ops.enroll.runIt')) as part, i (i)}{#if part === '{agent}'}<code>zefir-agent</code
+						>{:else if part === '{expires}'}<Time at={created.expires_at} />{:else if part === '{ca}'}<code
+							class="break">{created.ca_sha256}</code
+						>{:else}{part}{/if}{/each}
 			</p>
 		{:else}
-			<p class="small muted">
-				Creates a one-time token and the command that enrolls a node with it. Leave the name and tags empty to let
-				the agent choose them.
-			</p>
+			<p class="small muted">{t('ops.enroll.intro')}</p>
 			<form class="stack" onsubmit={submit} novalidate>
-				<TextField label="Node name" spellcheck={false} placeholder="edge-1" error={errors.name} bind:value={draft.name} />
+				<TextField label={t('ops.enroll.nodeName')} spellcheck={false} placeholder="edge-1" error={errors.name} bind:value={draft.name} />
 				<TextField
-					label="Tags"
+					label={t('ops.tags')}
 					spellcheck={false}
 					placeholder="prod, arm64"
-					hint="Separated by commas or spaces."
+					hint={t('ops.enroll.tagsHint')}
 					error={errors.tags}
 					bind:value={draft.tags}
 				/>
 				<TextField
-					label="Expires after (minutes)"
+					label={t('ops.enroll.ttl')}
 					inputmode="numeric"
-					hint="At most {TTL_MAX_MINUTES} (24 hours)."
+					hint={t('ops.enroll.ttlHint', { max: TTL_MAX_MINUTES })}
 					error={errors.ttlMinutes}
 					bind:value={draft.ttlMinutes}
 				/>
 				{#if error}<Notice tone="danger">{error}</Notice>{/if}
 				<div class="row">
-					<Button type="submit" variant="primary" {busy}>Create token</Button>
-					<Button variant="ghost" onclick={onClose}>Cancel</Button>
+					<Button type="submit" variant="primary" {busy}>{t('ops.enroll.createToken')}</Button>
+					<Button variant="ghost" onclick={onClose}>{t('common.cancel')}</Button>
 				</div>
 			</form>
 		{/if}

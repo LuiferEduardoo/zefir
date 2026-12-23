@@ -2,6 +2,7 @@
 	import type { Deployment, ServiceRef } from '../../api/types.ts';
 	import { deploymentDuration, statusTone } from '../../deployments.ts';
 	import { formatDurationMs, humanize, shortId } from '../../format.ts';
+	import { t, tv } from '../../i18n/i18n.svelte.ts';
 	import { clock } from '../../stores/clock.svelte.ts';
 	import Badge from '../atoms/Badge.svelte';
 	import ServiceRefLink from '../molecules/ServiceRefLink.svelte';
@@ -18,7 +19,7 @@
 		showNode?: boolean;
 	}
 
-	let { deployments, showService = false, service, empty = 'No deployments yet.', showNode }: Props = $props();
+	let { deployments, showService = false, service, empty, showNode }: Props = $props();
 
 	const nodeColumn = $derived(showNode ?? deployments.some((d) => d.node));
 
@@ -32,19 +33,19 @@
 </script>
 
 {#if deployments.length === 0}
-	<p class="muted small">{empty}</p>
+	<p class="muted small">{empty ?? t('workloads.noDeployments')}</p>
 {:else}
 	<div class="table-wrap">
 		<table>
 			<thead>
 				<tr>
-					<th>Deployment</th>
-					{#if showService}<th>Service</th>{/if}
-					{#if nodeColumn}<th>Node</th>{/if}
-					<th>Status</th>
-					<th>Trigger</th>
-					<th>Started</th>
-					<th>Duration</th>
+					<th>{t('workloads.deployment')}</th>
+					{#if showService}<th>{t('workloads.service')}</th>{/if}
+					{#if nodeColumn}<th>{t('workloads.node')}</th>{/if}
+					<th>{t('workloads.status')}</th>
+					<th>{t('workloads.trigger')}</th>
+					<th>{t('workloads.started')}</th>
+					<th>{t('workloads.duration')}</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -67,10 +68,10 @@
 							</td>
 						{/if}
 						<td>
-							<Badge tone={statusTone(d.status)}>{humanize(d.status)}</Badge>
+							<Badge tone={statusTone(d.status)}>{tv('status', d.status, humanize)}</Badge>
 							{#if d.error}<div class="small error break">{d.error}</div>{/if}
 						</td>
-						<td class="small">{d.trigger}</td>
+						<td class="small">{tv('trigger', d.trigger)}</td>
 						<td class="small"><Time at={d.started_at} /></td>
 						<td class="small">{formatDurationMs(deploymentDuration(d, clock.now))}</td>
 					</tr>

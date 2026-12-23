@@ -2,6 +2,7 @@
 
 import type { DeploymentStatus, DeploymentTargets, RolloutStatus } from './api/types.ts';
 import type { Tone } from './components/atoms/tone.ts';
+import { t } from './i18n/i18n.svelte.ts';
 import { parseSlugList } from './nodes.ts';
 
 const TERMINAL: readonly DeploymentStatus[] = ['succeeded', 'failed'];
@@ -49,5 +50,9 @@ export function targetsBody(
 export function rolloutSummary(nodes: readonly (string | null)[]): string {
 	const named = nodes.filter((n): n is string => !!n);
 	if (named.length === 0) return '';
-	return named.length === 1 ? ` on ${named[0]}` : ` on ${named.length} nodes (${named.join(', ')})`;
+	const text =
+		named.length === 1
+			? t('workloads.onNode', { node: named[0] })
+			: t('workloads.onNodes', { count: named.length, nodes: named.join(', ') });
+	return ` ${text}`;
 }

@@ -13,6 +13,7 @@
 	import HealthTable from '#lib/components/organisms/HealthTable.svelte';
 	import MetricsGrid from '#lib/components/organisms/MetricsGrid.svelte';
 	import NodeSummary from '#lib/components/organisms/NodeSummary.svelte';
+	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import { hostCharts } from '#lib/metric-charts.ts';
 	import { MetricsLoader } from '#lib/metrics-loader.svelte.ts';
 	import { applyLiveness, parseSlugList } from '#lib/nodes.ts';
@@ -22,8 +23,6 @@
 	import { api } from '#lib/stores/session.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import { onMount, untrack } from 'svelte';
-
-	const UNAVAILABLE = 'The node does not answer now (offline, or monitoring is disabled).';
 
 	const name = $derived(page.params.node ?? '');
 
@@ -109,7 +108,7 @@
 		if (updated) {
 			node = { ...current, ...updated };
 			editingTags = false;
-			toasts.push(`Tags of ${current.name} saved. Services placed by tag follow at once.`);
+			toasts.push(t('ops.node.tagsSaved', { name: current.name }));
 		}
 	}
 
@@ -119,20 +118,20 @@
 		const updated = await revokeAction.run(() => api.nodes.revoke(current.name));
 		if (updated) {
 			// A revoked node runs nothing: reload to drop its services.
-			toasts.push(`Node ${current.name} revoked.`);
+			toasts.push(t('ops.node.revoked', { name: current.name }));
 			await load(current.name);
 		}
 	}
 </script>
 
-<PageHeader title={name} breadcrumbs={[{ href: '/fleet', label: 'Fleet' }]}>
+<PageHeader title={name} breadcrumbs={[{ href: '/fleet', label: t('nav.fleet') }]}>
 	{#snippet actions()}
 		{#if node && !node.local && !revoked}
 			<ConfirmButton
 				busy={revokeAction.busy}
-				question="Revoke {name}? It leaves the fleet for good: its session is closed and its certificates are refused."
-				confirmLabel="Revoke node"
-				onConfirm={revoke}>Revoke</ConfirmButton
+				question={t('ops.node.revokeQuestion', { name })}
+				confirmLabel={t('ops.node.revokeNode')}
+				onConfirm={revoke}>{t('ops.node.revoke')}</ConfirmButton
 			>
 		{/if}
 	{/snippet}
@@ -142,40 +141,40 @@
 <AsyncState {loading} error={loadError}>
 	{#if node}
 		{#if revoked}
-			<Notice tone="warning" title="Revoked">This node left the fleet; its certificates are refused. Enroll a new node to replace it.</Notice>
+			<Notice tone="warning" title={t('ops.node.revokedTitle')}>{t('ops.node.revokedNotice')}</Notice>
 		{/if}
-		<Section title="Node">
+		<Section title={t('ops.node')}>
 			<NodeSummary {node} now={clock.now} />
 		</Section>
 
-		<Section title="Tags">
+		<Section title={t('ops.tags')}>
 			{#snippet actions()}
-				{#if !editingTags && !revoked}<Button onclick={startEditingTags}>Edit</Button>{/if}
+				{#if !editingTags && !revoked}<Button onclick={startEditingTags}>{t('common.edit')}</Button>{/if}
 			{/snippet}
 			{#if editingTags}
 				<form class="stack" onsubmit={saveTags} novalidate>
 					<TextField
-						label="Tags"
+						label={t('ops.tags')}
 						spellcheck={false}
 						placeholder="prod, arm64"
-						hint="Replaces every tag. Services placed by tag move at once."
+						hint={t('ops.node.tagsHint')}
 						error={tagsError}
 						bind:value={tagsText}
 					/>
 					{#if tagAction.error}<Notice tone="danger">{tagAction.error}</Notice>{/if}
 					<div class="row">
-						<Button type="submit" variant="primary" busy={tagAction.busy}>Save tags</Button>
-						<Button variant="ghost" onclick={() => (editingTags = false)}>Cancel</Button>
+						<Button type="submit" variant="primary" busy={tagAction.busy}>{t('ops.node.saveTags')}</Button>
+						<Button variant="ghost" onclick={() => (editingTags = false)}>{t('common.cancel')}</Button>
 					</div>
 				</form>
 			{:else}
 				<p class="row">
-					{#each node.tags as tag (tag)}<Badge>{tag}</Badge>{:else}<span class="muted small">No tags.</span>{/each}
+					{#each node.tags as tag (tag)}<Badge>{tag}</Badge>{:else}<span class="muted small">{t('ops.node.noTags')}</span>{/each}
 				</p>
 			{/if}
 		</Section>
 
-		<Section title="Services ({node.services.length})">
+		<Section title={t('ops.node.services', { count: node.services.length })}>
 			{#if node.services.length}
 				<ul class="services">
 					{#each node.services as s (s.id)}
@@ -183,19 +182,23 @@
 					{/each}
 				</ul>
 			{:else}
-				<p class="muted small">No service is placed on this node.</p>
+				<p class="muted small">{t('ops.node.noServices')}</p>
 			{/if}
 		</Section>
 
 		{#if !revoked}
-			<Section title="Service health">
-				<AsyncState loading={false} error={healthError} unavailable={UNAVAILABLE}>
+			<Section title={t('ops.serviceHealth')}>
+				<AsyncState loading={false} error={healthError} unavailable={t('ops.node.unavailable')}>
 					<HealthTable {health} />
 				</AsyncState>
 			</Section>
 
-			<Section title="Host metrics">
-				<AsyncState loading={loader.loading && !loader.series} error={loader.error} unavailable={UNAVAILABLE}>
+			<Section title={t('ops.node.hostMetrics')}>
+				<AsyncState
+					loading={loader.loading && !loader.series}
+					error={loader.error}
+					unavailable={t('ops.node.unavailable')}
+				>
 					<MetricsGrid
 						{charts}
 						series={loader.series}

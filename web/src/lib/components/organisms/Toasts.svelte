@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import type { Toast } from '../../stores/toasts.svelte.ts';
 
 	interface Props {
@@ -13,7 +14,7 @@
 	{#each items as toast (toast.id)}
 		<div class="toast {toast.tone}">
 			<span class="break">{toast.text}</span>
-			<button aria-label="Dismiss" onclick={() => onDismiss(toast.id)}>×</button>
+			<button aria-label={t('common.dismiss')} onclick={() => onDismiss(toast.id)}>×</button>
 		</div>
 	{/each}
 </div>

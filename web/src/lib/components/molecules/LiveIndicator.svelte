@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import type { LiveStatus } from '../../stores/live.svelte.ts';
 	import StatusDot from '../atoms/StatusDot.svelte';
 
@@ -10,17 +11,17 @@
 
 	const view = $derived(
 		status === 'open'
-			? { tone: 'success' as const, text: 'Live' }
+			? { tone: 'success' as const, text: t('shell.liveOpen') }
 			: status === 'closed'
-				? { tone: 'danger' as const, text: 'Disconnected' }
+				? { tone: 'danger' as const, text: t('shell.liveClosed') }
 				: status === 'connecting'
-					? { tone: 'warning' as const, text: 'Connecting…' }
-					: { tone: 'neutral' as const, text: 'Offline' }
+					? { tone: 'warning' as const, text: t('shell.liveConnecting') }
+					: { tone: 'neutral' as const, text: t('shell.liveOffline') }
 	);
 </script>
 
-<span class="live" title="Live event stream: {view.text}">
-	<StatusDot tone={view.tone} label="Live events: {view.text}" pulse={status === 'connecting'} />
+<span class="live" title={t('shell.liveStreamTitle', { status: view.text })}>
+	<StatusDot tone={view.tone} label={t('shell.liveEventsLabel', { status: view.text })} pulse={status === 'connecting'} />
 	<span class="small">{view.text}</span>
 </span>
 

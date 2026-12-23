@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { SEVERITIES, type AlertChannel, type ChannelConfig, type Severity } from '../../api/types.ts';
 	import { buildChannelConfig, emptyChannelFields } from '../../channel-form.ts';
+	import { t, tv } from '../../i18n/i18n.svelte.ts';
 	import Badge from '../atoms/Badge.svelte';
 	import Button from '../atoms/Button.svelte';
 	import ConfirmButton from '../molecules/ConfirmButton.svelte';
@@ -34,7 +35,7 @@
 </script>
 
 {#if channels.length === 0}
-	<p class="muted small">No channels: alerts are recorded but not delivered anywhere.</p>
+	<p class="muted small">{t('ops.channel.empty')}</p>
 {:else}
 	<ul>
 		{#each channels as channel (channel.id)}
@@ -43,23 +44,23 @@
 					<div class="row">
 						<strong>{channel.name}</strong>
 						<Badge>{channel.kind}</Badge>
-						<Badge tone={channel.enabled ? 'success' : 'neutral'}>{channel.enabled ? 'enabled' : 'disabled'}</Badge>
+						<Badge tone={channel.enabled ? 'success' : 'neutral'}>{channel.enabled ? t('ops.channel.enabled') : t('ops.channel.disabled')}</Badge>
 						<span class="small muted break">{channel.target}</span>
 					</div>
 					<div class="row">
 						<label class="small row">
-							Min. severity
+							{t('ops.channel.minSeverityShort')}
 							<select
 								value={channel.min_severity}
 								disabled={busyId === channel.id}
 								onchange={(e) => onSeverity(channel, e.currentTarget.value as Severity)}
 							>
-								{#each SEVERITIES as severity (severity)}<option value={severity}>{severity}</option>{/each}
+								{#each SEVERITIES as severity (severity)}<option value={severity}>{tv('severity', severity)}</option>{/each}
 							</select>
 						</label>
-						<Button size="sm" busy={busyId === channel.id} onclick={() => onTest(channel)}>Send test</Button>
+						<Button size="sm" busy={busyId === channel.id} onclick={() => onTest(channel)}>{t('ops.channel.sendTest')}</Button>
 						<Button size="sm" onclick={() => onToggle(channel)} disabled={busyId === channel.id}>
-							{channel.enabled ? 'Disable' : 'Enable'}
+							{channel.enabled ? t('ops.channel.disable') : t('ops.channel.enable')}
 						</Button>
 						<Button
 							size="sm"
@@ -68,10 +69,15 @@
 								replacing = replacing === channel.id ? null : channel.id;
 								fields = emptyChannelFields();
 								errors = {};
-							}}>Replace credentials</Button
+							}}>{t('ops.channel.replaceCredentials')}</Button
 						>
-						<ConfirmButton size="sm" question="Delete {channel.name}?" confirmLabel="Delete" onConfirm={() => onDelete(channel)}>
-							Delete
+						<ConfirmButton
+							size="sm"
+							question={t('ops.channel.deleteQuestion', { name: channel.name })}
+							confirmLabel={t('common.delete')}
+							onConfirm={() => onDelete(channel)}
+						>
+							{t('common.delete')}
 						</ConfirmButton>
 					</div>
 				</div>
@@ -85,7 +91,7 @@
 						}}
 					>
 						<ChannelConfigFields kind={channel.kind} bind:fields {errors} />
-						<div class="row end"><Button type="submit" variant="primary" busy={busyId === channel.id}>Save credentials</Button></div>
+						<div class="row end"><Button type="submit" variant="primary" busy={busyId === channel.id}>{t('ops.channel.saveCredentials')}</Button></div>
 					</form>
 				{/if}
 			</li>

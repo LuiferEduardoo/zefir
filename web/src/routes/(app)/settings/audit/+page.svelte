@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import type { AuditEntry } from '#lib/api/types.ts';
 	import Button from '#lib/components/atoms/Button.svelte';
 	import AsyncState from '#lib/components/molecules/AsyncState.svelte';
@@ -43,12 +44,12 @@
 	onMount(() => void load());
 </script>
 
-<PageHeader title="Audit log" subtitle="Every change and sign-in, newest first. Bodies and secret values are never recorded.">
-	{#snippet actions()}<Button busy={loading} onclick={load}>Refresh</Button>{/snippet}
+<PageHeader title={t('nav.audit')} subtitle={t('shell.auditSubtitle')}>
+	{#snippet actions()}<Button busy={loading} onclick={load}>{t('shell.refresh')}</Button>{/snippet}
 </PageHeader>
 
 <AsyncState loading={loading && entries.length === 0} error={loadError}>
 	<AuditTable {entries} />
-	{#if hasMore}<div><Button busy={more.busy} onclick={loadMore}>Load older entries</Button></div>{/if}
+	{#if hasMore}<div><Button busy={more.busy} onclick={loadMore}>{t('shell.auditLoadMore')}</Button></div>{/if}
 	{#if more.error}<Notice tone="danger">{more.error}</Notice>{/if}
 </AsyncState>

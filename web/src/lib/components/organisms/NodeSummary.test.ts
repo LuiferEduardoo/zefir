@@ -1,6 +1,7 @@
 import { render } from 'svelte/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { NodeInfo } from '../../api/types.ts';
+import { i18n } from '../../i18n/i18n.svelte.ts';
 import { DAY } from '../../nodes.ts';
 import NodeSummary from './NodeSummary.svelte';
 
@@ -19,7 +20,21 @@ const node: NodeInfo = {
 	heartbeat: { status: 'lost', last_seen: 9 }
 };
 
+afterEach(() => {
+	i18n.locale = 'en';
+});
+
 describe('NodeSummary', () => {
+	it('speaks Spanish', () => {
+		i18n.locale = 'es';
+		const { body } = render(NodeSummary, { props: { node, now: 2 * DAY } });
+		expect(body).toContain('>Versión del agente<');
+		expect(body).toContain('sin conexión');
+		expect(body).toContain('caducado');
+		expect(body).toContain('perdido');
+		expect(body).toContain('>no<');
+	});
+
 	it('shows the session, version and certificate', () => {
 		const { body } = render(NodeSummary, { props: { node, now: 2 * DAY } });
 		expect(body).toContain('offline');

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { LogEnd } from '../../api/types.ts';
 	import { formatClock } from '../../format.ts';
+	import { formatInteger, t, tn } from '../../i18n/i18n.svelte.ts';
 	import type { LogEntry, LogStatus } from '../../logs.svelte.ts';
 	import Badge from '../atoms/Badge.svelte';
 	import Notice from '../molecules/Notice.svelte';
@@ -51,12 +52,16 @@
 <div class="viewer">
 	<div class="bar small">
 		<span>
-			{#if status === 'connecting'}Connecting…{:else if status === 'streaming'}<Badge tone="success">streaming</Badge>{:else if status === 'ended'}<Badge>ended</Badge>{:else if status === 'failed'}<Badge tone="danger">failed</Badge>{:else}<Badge>stopped</Badge>{/if}
+			{#if status === 'connecting'}{t('workloads.connecting')}{:else if status === 'streaming'}<Badge tone="success"
+					>{t('workloads.streaming')}</Badge
+				>{:else if status === 'ended'}<Badge>{t('workloads.ended')}</Badge>{:else if status === 'failed'}<Badge tone="danger"
+					>{t('workloads.logFailed')}</Badge
+				>{:else}<Badge>{t('workloads.stopped')}</Badge>{/if}
 		</span>
 		<span class="muted">
-			{visible.length}{visible.length !== lines.length ? ` of ${lines.length}` : ''} lines{dropped
-				? ` · ${dropped} older lines dropped`
-				: ''}
+			{visible.length !== lines.length
+				? tn('workloads.lineCountFiltered', lines.length, { visible: formatInteger(visible.length) })
+				: tn('workloads.lineCount', lines.length)}{dropped ? tn('workloads.droppedLines', dropped) : ''}
 		</span>
 	</div>
 	<!-- The scrollable log must be focusable to scroll it with the keyboard. -->
@@ -67,10 +72,10 @@
 				{#if showTimestamps}<span class="ts">{formatClock(entry.at, true)}</span>{/if}
 				{#if showNode && entry.node}<span class="node">[{entry.node}]</span>{/if}
 				<span class="text">{entry.line}</span>
-				{#if entry.truncated}<span class="cut" title="Line longer than 16 KiB, truncated by the server">truncated</span>{/if}
+				{#if entry.truncated}<span class="cut" title={t('workloads.truncatedTitle')}>{t('workloads.truncated')}</span>{/if}
 			</div>
 		{:else}
-			<div class="empty">{status === 'connecting' ? 'Waiting for output…' : 'No log lines.'}</div>
+			<div class="empty">{status === 'connecting' ? t('workloads.waitingOutput') : t('workloads.noLogLines')}</div>
 		{/each}
 	</div>
 	{#if error}
@@ -78,8 +83,10 @@
 	{:else if end}
 		<Notice tone={end.reason === 'eof' ? 'info' : 'danger'}>
 			{end.reason === 'eof'
-				? 'The stream ended: the container stopped or all requested output was sent.'
-				: `The stream ended with an error${end.error ? `: ${end.error}` : '.'}`}
+				? t('workloads.streamEnded')
+				: end.error
+					? t('workloads.streamEndedErrorDetail', { error: end.error })
+					: t('workloads.streamEndedError')}
 		</Notice>
 	{/if}
 </div>

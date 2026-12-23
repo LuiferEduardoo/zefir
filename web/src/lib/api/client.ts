@@ -5,6 +5,8 @@
 // - Errors become `ApiError { status, message, retryAfter }`.
 // - A 401 calls `onUnauthorized` (the app clears the session and goes to /login).
 
+import { t } from '../i18n/i18n.svelte.ts';
+
 export const API_BASE = '/api/v1';
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -82,21 +84,21 @@ export function parseRetryAfter(value: string | null, now: number = Date.now()):
 function defaultMessage(status: number): string {
 	switch (status) {
 		case 0:
-			return 'Network error: the server could not be reached.';
+			return t('shell.apiNetworkError');
 		case 401:
-			return 'Not authenticated.';
+			return t('shell.apiNotAuthenticated');
 		case 403:
-			return 'Forbidden.';
+			return t('shell.apiForbidden');
 		case 404:
-			return 'Not found.';
+			return t('shell.apiNotFound');
 		case 409:
-			return 'Conflict.';
+			return t('shell.apiConflict');
 		case 429:
-			return 'Too many attempts.';
+			return t('shell.apiTooManyAttempts');
 		case 503:
-			return 'Not available: no agent attached or monitoring disabled.';
+			return t('shell.apiUnavailable');
 		default:
-			return `Request failed (HTTP ${status}).`;
+			return t('shell.apiRequestFailed', { status });
 	}
 }
 
@@ -163,7 +165,7 @@ export function createClient(options: ClientOptions = {}): ApiClient {
 		try {
 			return JSON.parse(text) as T;
 		} catch {
-			throw new ApiError(response.status, 'The server sent an invalid JSON response.');
+			throw new ApiError(response.status, t('shell.apiInvalidJson'));
 		}
 	}
 

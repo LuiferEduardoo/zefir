@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { i18n } from './i18n/i18n.svelte.ts';
 import { deploymentDuration, isTerminal, rolloutSummary, rolloutTone, statusTone, targetsBody } from './deployments.ts';
 
 describe('deployments', () => {
@@ -38,5 +39,17 @@ describe('deployments', () => {
 		expect(rolloutSummary([null])).toBe('');
 		expect(rolloutSummary(['edge-1'])).toBe(' on edge-1');
 		expect(rolloutSummary(['edge-1', 'edge-2'])).toBe(' on 2 nodes (edge-1, edge-2)');
+	});
+});
+
+describe('deployments in Spanish', () => {
+	afterEach(() => {
+		i18n.locale = 'en';
+	});
+
+	it('summarizes rollout targets in Spanish', () => {
+		i18n.locale = 'es';
+		expect(rolloutSummary(['edge-1'])).toBe(' en edge-1');
+		expect(rolloutSummary(['edge-1', 'edge-2'])).toBe(' en 2 nodos (edge-1, edge-2)');
 	});
 });

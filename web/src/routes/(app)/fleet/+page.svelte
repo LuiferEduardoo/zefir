@@ -9,6 +9,7 @@
 	import EnrollDialog from '#lib/components/organisms/EnrollDialog.svelte';
 	import EnrollTokenList from '#lib/components/organisms/EnrollTokenList.svelte';
 	import FleetTable from '#lib/components/organisms/FleetTable.svelte';
+	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import { emptyEnrollDraft, enrollBody, tokenMetadata } from '#lib/enroll.ts';
 	import { MINUTE } from '#lib/metrics.ts';
 	import { activeNodes, applyLiveness, hostUsage, lastUsage, type HostUsage } from '#lib/nodes.ts';
@@ -26,8 +27,11 @@
 	let loadError = $state<unknown>(null);
 
 	let tokens = $state<EnrollToken[]>([]);
-	/** Why tokens cannot be listed (`403` without admin, `503` without `[grpc]`). */
-	let tokensError = $state<string | null>(null);
+	/**
+	 * Why tokens cannot be listed: `403` without admin, `503` without `[grpc]`
+	 * (translated in the markup), or another error's message.
+	 */
+	let tokensError = $state<{ status: 403 | 503 } | { message: string } | null>(null);
 	const tokenAction = new Action();
 
 	let enrolling = $state(false);
@@ -69,13 +73,9 @@
 			tokensError = null;
 		} catch (e) {
 			tokensError =
-				e instanceof ApiError && e.status === 403
-					? 'Enrollment tokens need an admin session.'
-					: e instanceof ApiError && e.status === 503
-						? 'Enrollment needs the gRPC listener: add a [grpc] section to the configuration.'
-						: e instanceof Error
-							? e.message
-							: String(e);
+				e instanceof ApiError && (e.status === 403 || e.status === 503)
+					? { status: e.status }
+					: { message: e instanceof Error ? e.message : String(e) };
 		}
 	}
 
@@ -130,32 +130,37 @@
 		});
 		if (ok) {
 			tokens = tokens.filter((t) => t.id !== token.id);
-			toasts.push('Enrollment token deleted.');
+			toasts.push(t('ops.fleet.tokenDeleted'));
 		}
 	}
 
 	const online = $derived(nodes.filter((n) => n.connected).length);
 	const active = $derived(activeNodes(nodes).length);
+
+	function tokensErrorText(error: NonNullable<typeof tokensError>): string {
+		if ('message' in error) return error.message;
+		return error.status === 403 ? t('ops.fleet.tokensForbidden') : t('ops.fleet.tokensNoGrpc');
+	}
 </script>
 
 <PageHeader
-	title="Fleet"
-	subtitle={loading ? 'The nodes of this Control Plane.' : `${online} of ${active} nodes connected.`}
+	title={t('nav.fleet')}
+	subtitle={loading ? t('ops.fleet.subtitleLoading') : t('ops.fleet.subtitle', { online, active })}
 >
 	{#snippet actions()}
-		<Button variant="primary" onclick={openEnroll}>Enroll a node</Button>
+		<Button variant="primary" onclick={openEnroll}>{t('ops.fleet.enrollNode')}</Button>
 	{/snippet}
 </PageHeader>
 
 <AsyncState {loading} error={loadError}>
-	<Section title="Nodes">
+	<Section title={t('ops.nodes')}>
 		<FleetTable {nodes} {usage} now={clock.now} />
 	</Section>
 </AsyncState>
 
-<Section title="Enrollment tokens">
+<Section title={t('ops.fleet.enrollmentTokens')}>
 	{#if tokensError}
-		<Notice>{tokensError}</Notice>
+		<Notice>{tokensErrorText(tokensError)}</Notice>
 	{:else}
 		{#if tokenAction.error}<Notice tone="danger">{tokenAction.error}</Notice>{/if}
 		<EnrollTokenList {tokens} now={clock.now} busy={tokenAction.busy} onDelete={deleteToken} />

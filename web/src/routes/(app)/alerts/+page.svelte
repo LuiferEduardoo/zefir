@@ -8,6 +8,7 @@
 	import AlertList from '#lib/components/organisms/AlertList.svelte';
 	import ChannelCreateForm from '#lib/components/organisms/ChannelCreateForm.svelte';
 	import ChannelList from '#lib/components/organisms/ChannelList.svelte';
+	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
 	import { api } from '#lib/stores/session.svelte.ts';
@@ -105,7 +106,7 @@
 		const updated = await channelAction(channel, () => api.channels.update(channel.id, { config }));
 		if (!updated) return false;
 		replaceChannel(updated);
-		toasts.push(`${channel.name}: credentials replaced.`);
+		toasts.push(t('ops.alerts.credentialsReplaced', { name: channel.name }));
 		return true;
 	}
 
@@ -114,7 +115,7 @@
 			await api.channels.test(channel.id);
 			return true;
 		});
-		if (ok) toasts.push(`${channel.name}: test notification delivered.`);
+		if (ok) toasts.push(t('ops.alerts.testDelivered', { name: channel.name }));
 	}
 
 	async function remove(channel: AlertChannel) {
@@ -129,34 +130,34 @@
 		const channel = await create.run(() => api.channels.create(body));
 		if (!channel) return false;
 		channels = [...channels, channel].sort((a, b) => a.name.localeCompare(b.name));
-		toasts.push(`Channel ${channel.name} added. Send a test to check it.`);
+		toasts.push(t('ops.alerts.channelAdded', { name: channel.name }));
 		return true;
 	}
 </script>
 
-<PageHeader title="Alerts" subtitle="Alert history and where notifications are delivered." />
+<PageHeader title={t('nav.alerts')} subtitle={t('ops.alerts.subtitle')} />
 
-<Section title="History">
+<Section title={t('ops.alerts.history')}>
 	{#snippet actions()}
 		<label class="row small">
 			<input type="checkbox" bind:checked={openOnly} onchange={() => loadAlerts()} />
-			Firing only
+			{t('ops.alerts.firingOnly')}
 		</label>
 	{/snippet}
 	<AsyncState
 		loading={loading && alerts.length === 0}
 		error={loadError}
-		unavailable="Monitoring is disabled or no agent is attached to this Control Plane."
+		unavailable={t('ops.unavailable')}
 	>
-		<AlertList {alerts} empty={openOnly ? 'Nothing is firing.' : 'No alerts yet.'} />
+		<AlertList {alerts} empty={openOnly ? t('ops.overview.nothingFiring') : t('ops.alerts.noAlertsYet')} />
 		{#if hasMore}
-			<div><Button busy={more.busy} onclick={loadMore}>Load older alerts</Button></div>
+			<div><Button busy={more.busy} onclick={loadMore}>{t('ops.alerts.loadOlder')}</Button></div>
 		{/if}
 		{#if more.error}<Notice tone="danger">{more.error}</Notice>{/if}
 	</AsyncState>
 </Section>
 
-<Section title="Notification channels">
+<Section title={t('ops.alerts.channels')}>
 	<AsyncState loading={channelsLoading} error={channelsError}>
 		{#if channelError}<Notice tone="danger">{channelError}</Notice>{/if}
 		<ChannelList
@@ -171,6 +172,6 @@
 	</AsyncState>
 </Section>
 
-<Section title="New channel">
+<Section title={t('ops.alerts.newChannel')}>
 	<ChannelCreateForm busy={create.busy} error={create.error} onCreate={createChannel} />
 </Section>

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { SheddingStatus } from '../../api/types.ts';
 	import { servicePath } from '../../api/endpoints.ts';
+	import { t, tn, tv } from '../../i18n/i18n.svelte.ts';
 	import { phaseLabel } from '../../shedding-form.ts';
 	import Badge from '../atoms/Badge.svelte';
 	import ServiceRefLink from '../molecules/ServiceRefLink.svelte';
@@ -21,35 +22,45 @@
 <div class="stack">
 	<div class="row">
 		<Badge tone={phaseTone}>{phaseLabel(status.phase)}</Badge>
-		{#if !status.enabled}<Badge>disabled (measuring only)</Badge>{/if}
-		{#if status.paused}<Badge tone="warning">paused</Badge>{/if}
-		<span class="small muted">since <Time at={status.since} /> · policy from {status.policy_source}</span>
+		{#if !status.enabled}<Badge>{t('ops.shedding.disabled')}</Badge>{/if}
+		{#if status.paused}<Badge tone="warning">{t('ops.shedding.paused')}</Badge>{/if}
+		<span class="small muted">
+			{t('ops.shedding.since')} <Time at={status.since} /> ·
+			{t('ops.shedding.policyFrom', { source: tv('ops.shedding.source', status.policy_source) })}
+		</span>
 	</div>
 
 	{#if status.last_action}
 		<p class="small">
-			Last action: <strong>{status.last_action.kind}</strong>
+			{t('ops.shedding.lastAction')} <strong>{tv('ops.shedding.action', status.last_action.kind)}</strong>
 			{status.last_action.services.map((s) => `${projectNames.label(s.project)}/${s.name}`).join(', ') || '—'},
 			<Time at={status.last_action.at} />
 		</p>
 	{/if}
 
-	<h3>Shed services</h3>
+	<h3>{t('ops.shedding.shedServices')}</h3>
 	{#if status.shed.length === 0}
-		<p class="small muted">None: every service runs.</p>
+		<p class="small muted">{t('ops.shedding.noneShed')}</p>
 	{:else}
 		<div class="table-wrap">
 			<table>
-				<thead><tr><th>Order</th><th>Service</th><th>Tier</th><th>Shed</th></tr></thead>
+				<thead>
+					<tr>
+						<th>{t('ops.shedding.order')}</th>
+						<th>{t('ops.service')}</th>
+						<th>{t('ops.shedding.tier')}</th>
+						<th>{t('ops.shedding.shed')}</th>
+					</tr>
+				</thead>
 				<tbody>
 					{#each status.shed as s, i (s.id)}
 						<tr>
 							<td>{i + 1}</td>
 							<td>
 								<ServiceRefLink project={s.project} name={s.name} />
-								{#if status.pinned.includes(s.id)}<Badge tone="info">pinned</Badge>{/if}
+								{#if status.pinned.includes(s.id)}<Badge tone="info">{t('ops.shedding.pinned')}</Badge>{/if}
 							</td>
-							<td>{s.tier}</td>
+							<td>{tv('tier', s.tier)}</td>
 							<td class="small"><Time at={s.since} /></td>
 						</tr>
 					{/each}
@@ -60,7 +71,7 @@
 
 	{#if status.restored.length}
 		<p class="small">
-			Restored this cycle: {#each status.restored as s, i (s.id)}{#if i > 0}, {/if}<ServiceRefLink
+			{t('ops.shedding.restoredThisCycle')} {#each status.restored as s, i (s.id)}{#if i > 0}, {/if}<ServiceRefLink
 					project={s.project}
 					name={s.name}
 				/>{/each}
@@ -68,8 +79,7 @@
 	{/if}
 	{#if status.pinned.length}
 		<p class="small muted">
-			{status.pinned.length} pinned service{status.pinned.length === 1 ? '' : 's'} (started by an operator while shed) will
-			not be shed again until shedding ends.
+			{tn('ops.shedding.pinnedNote', status.pinned.length)}
 		</p>
 	{/if}
 </div>

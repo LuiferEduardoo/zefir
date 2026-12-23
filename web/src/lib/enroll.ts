@@ -4,6 +4,7 @@
 // (never in a store or browser storage) and drop it once the dialog closes.
 
 import type { CreatedEnrollToken, EnrollToken, EnrollTokenBody } from './api/types.ts';
+import { t } from './i18n/i18n.svelte.ts';
 import { parseSlugList } from './nodes.ts';
 import { validateSlug } from './validation.ts';
 
@@ -39,7 +40,7 @@ export function enrollBody(draft: EnrollDraft): { body: EnrollTokenBody | null; 
 	const ttl = draft.ttlMinutes.trim();
 	const minutes = /^\d+$/.test(ttl) ? Number(ttl) : NaN;
 	if (!(minutes >= TTL_MIN_MINUTES && minutes <= TTL_MAX_MINUTES))
-		errors.ttlMinutes = `Use a whole number of minutes between ${TTL_MIN_MINUTES} and ${TTL_MAX_MINUTES}.`;
+		errors.ttlMinutes = t('ops.enroll.ttlError', { min: TTL_MIN_MINUTES, max: TTL_MAX_MINUTES });
 	else body.ttl_secs = minutes * 60;
 	return { body: Object.keys(errors).length ? null : body, errors };
 }

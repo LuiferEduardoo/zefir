@@ -2,6 +2,7 @@
 
 import type { LiveEvent, ServiceRef } from './api/types.ts';
 import { formatDuration, formatPercent } from './format.ts';
+import { t, tn, tv } from './i18n/i18n.svelte.ts';
 
 export interface ActivityItem {
 	at: number;
@@ -11,7 +12,10 @@ export interface ActivityItem {
 
 const name = (s: ServiceRef) => `${s.project}/${s.name}`;
 
-/** Describes an event; `null` for events not shown in the feed (metrics samples). */
+/**
+ * Describes an event in the current language; `null` for events not shown in
+ * the feed (metrics samples).
+ */
 export function describeEvent(event: LiveEvent, now: number = Date.now()): ActivityItem | null {
 	switch (event.type) {
 		case 'metrics':
@@ -19,42 +23,50 @@ export function describeEvent(event: LiveEvent, now: number = Date.now()): Activ
 		case 'health_changed': {
 			const d = event.data;
 			const tone = d.to === 'healthy' ? 'success' : d.to === 'unhealthy' ? 'danger' : 'neutral';
-			const reason = d.reason ? `: ${d.reason}` : '';
-			return { at: d.at, tone, text: `${name(d.service)} is ${d.to} (was ${d.from})${reason}` };
+			const params = { service: name(d.service), to: tv('state', d.to), from: tv('state', d.from) };
+			const text = d.reason
+				? t('ops.event.healthChangedReason', { ...params, reason: d.reason })
+				: t('ops.event.healthChanged', params);
+			return { at: d.at, tone, text };
 		}
 		case 'crash_loop':
 			return {
 				at: event.data.at,
 				tone: 'danger',
-				text: `${name(event.data.service)} is crash looping (${event.data.crashes} crashes in ${formatDuration(event.data.window_secs)})`
+				text: t('ops.event.crashLoop', {
+					service: name(event.data.service),
+					crashes: event.data.crashes,
+					window: formatDuration(event.data.window_secs)
+				})
 			};
 		case 'crash_loop_recovered':
-			return { at: event.data.at, tone: 'success', text: `${name(event.data.service)} stopped crash looping` };
+			return { at: event.data.at, tone: 'success', text: t('ops.event.crashLoopRecovered', { service: name(event.data.service) }) };
 		case 'disk_usage': {
 			const d = event.data;
+			const params = { mount: d.mount, used: formatPercent(d.used_percent), threshold: formatPercent(d.threshold, 0) };
 			return {
 				at: d.at,
 				tone: d.raised ? 'warning' : 'success',
-				text: d.raised
-					? `Disk ${d.mount} at ${formatPercent(d.used_percent)} (threshold ${formatPercent(d.threshold, 0)})`
-					: `Disk ${d.mount} back under ${formatPercent(d.threshold, 0)} (${formatPercent(d.used_percent)})`
+				text: d.raised ? t('ops.event.diskRaised', params) : t('ops.event.diskCleared', params)
 			};
 		}
 		case 'auto_restarted': {
 			const d = event.data;
-			const error = d.error ? ` (failed: ${d.error})` : '';
+			const params = { service: name(d.service), attempt: d.attempt };
 			return {
 				at: d.at,
 				tone: d.error ? 'danger' : 'warning',
-				text: `${name(d.service)} was restarted automatically, attempt ${d.attempt}${error}`
+				text: d.error
+					? t('ops.event.autoRestartFailed', { ...params, error: d.error })
+					: t('ops.event.autoRestarted', params)
 			};
 		}
 		case 'shedding': {
 			const d = event.data;
-			const list = d.services.map(name).join(', ') || 'no services';
+			const services = d.services.map(name).join(', ') || t('ops.event.noServices');
 			return d.active
-				? { at: d.at, tone: 'warning', text: `Shedding stopped ${list} to protect node ${d.node}` }
-				: { at: d.at, tone: 'success', text: `Shedding ended on ${d.node}; restored ${list}` };
+				? { at: d.at, tone: 'warning', text: t('ops.event.sheddingStarted', { services, node: d.node }) }
+				: { at: d.at, tone: 'success', text: t('ops.event.sheddingEnded', { services, node: d.node }) };
 		}
 		case 'alert': {
 			const d = event.data;
@@ -62,20 +74,20 @@ export function describeEvent(event: LiveEvent, now: number = Date.now()): Activ
 			return {
 				at: firing ? d.created_at : (d.resolved_at ?? d.created_at),
 				tone: firing ? (d.severity === 'critical' ? 'danger' : d.severity === 'warning' ? 'warning' : 'info') : 'success',
-				text: `${firing ? 'Alert' : 'Resolved'}: ${d.title}`
+				text: t(firing ? 'ops.event.alertFiring' : 'ops.event.alertResolved', { title: d.title })
 			};
 		}
 		case 'node_liveness':
 			return {
 				at: event.data.at,
 				tone: event.data.status === 'online' ? 'success' : 'danger',
-				text: `Node ${event.data.node} is ${event.data.status}`
+				text: t('ops.event.nodeLiveness', { node: event.data.node, status: tv('state', event.data.status) })
 			};
 		case 'lagged':
 			return {
 				at: now,
 				tone: 'warning',
-				text: `Missed ${event.data.skipped} live event${event.data.skipped === 1 ? '' : 's'} (the connection fell behind)`
+				text: tn('ops.event.lagged', event.data.skipped)
 			};
 	}
 }

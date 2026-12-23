@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { SheddingPolicy } from './api/types.ts';
+import { i18n } from './i18n/i18n.svelte.ts';
 import { draftToPolicy, phaseLabel, policyToDraft } from './shedding-form.ts';
+
+afterEach(() => {
+	i18n.locale = 'en';
+});
 
 const policy: SheddingPolicy = {
 	enabled: true,
@@ -30,5 +35,12 @@ describe('shedding form', () => {
 	it('labels phases', () => {
 		expect(phaseLabel('shedding_t3')).toBe('Shedding expendable services');
 		expect(phaseLabel('other')).toBe('other');
+	});
+
+	it('translates phases and validation messages', () => {
+		i18n.locale = 'es';
+		expect(phaseLabel('shedding_t3')).toBe('Descargando servicios prescindibles');
+		const { errors } = draftToPolicy({ ...policyToDraft(policy), cooldown: 'x' });
+		expect(errors.cooldown).toBe('Usar segundos enteros.');
 	});
 });

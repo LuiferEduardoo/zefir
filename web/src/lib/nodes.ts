@@ -1,4 +1,5 @@
 import type { MetricSeries, NodeInfo } from './api/types.ts';
+import { t, tv } from './i18n/i18n.svelte.ts';
 import { validateSlug } from './validation.ts';
 
 export type NodeTone = 'success' | 'warning' | 'danger' | 'neutral';
@@ -16,7 +17,8 @@ export function nodeTone(node: NodeInfo): NodeTone {
 
 /** The label next to the dot: the session status, plus a lost heartbeat. */
 export function nodeLabel(node: NodeInfo): string {
-	return node.connected && node.heartbeat?.status === 'lost' ? `${node.status}, heartbeats lost` : node.status;
+	const status = tv('state', node.status);
+	return node.connected && node.heartbeat?.status === 'lost' ? t('ops.node.heartbeatsLost', { status }) : status;
 }
 
 /** When the node was last heard from: its latest heartbeat or session activity. */
@@ -50,11 +52,12 @@ export interface CertificateState {
  */
 export function certificateState(node: Pick<NodeInfo, 'cert_not_after'>, now: number): CertificateState {
 	const notAfter = node.cert_not_after;
-	if (notAfter === null) return { tone: 'neutral', label: 'none' };
-	if (notAfter <= now) return { tone: 'danger', label: 'expired' };
+	if (notAfter === null) return { tone: 'neutral', label: t('ops.cert.none') };
+	if (notAfter <= now) return { tone: 'danger', label: t('ops.cert.expired') };
 	const days = Math.floor((notAfter - now) / DAY);
-	if (days < CERT_WARN_DAYS) return { tone: 'warning', label: days < 1 ? 'expires today' : `expires in ${days}d` };
-	return { tone: 'success', label: `valid for ${days}d` };
+	if (days < CERT_WARN_DAYS)
+		return { tone: 'warning', label: days < 1 ? t('ops.cert.expiresToday') : t('ops.cert.expiresIn', { days }) };
+	return { tone: 'success', label: t('ops.cert.validFor', { days }) };
 }
 
 /** The latest host usage of a node, in percent. */

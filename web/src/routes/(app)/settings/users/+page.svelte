@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import type { User } from '#lib/api/types.ts';
 	import Badge from '#lib/components/atoms/Badge.svelte';
 	import Button from '#lib/components/atoms/Button.svelte';
@@ -46,7 +47,7 @@
 			users = [...users, user];
 			username = password = '';
 			touched = false;
-			toasts.push(`User ${user.username} created.`);
+			toasts.push(t('shell.userCreated', { name: user.username }));
 		}
 	}
 
@@ -57,31 +58,38 @@
 		});
 		if (ok) {
 			users = users.filter((u) => u.id !== user.id);
-			toasts.push(`User ${user.username} deleted; their sessions and tokens were revoked.`);
+			toasts.push(t('shell.userDeleted', { name: user.username }));
 		}
 	}
 </script>
 
-<PageHeader title="Users" subtitle="Every user is an administrator." />
+<PageHeader title={t('nav.users')} subtitle={t('shell.usersSubtitle')} />
 
 <AsyncState {loading} error={loadError}>
 	{#if remove.error}<Notice tone="danger">{remove.error}</Notice>{/if}
 	<div class="table-wrap">
 		<table>
-			<thead><tr><th>Username</th><th>Created</th><th>Updated</th><th><span class="sr-only">Actions</span></th></tr></thead>
+			<thead>
+				<tr>
+					<th>{t('shell.username')}</th>
+					<th>{t('shell.colCreated')}</th>
+					<th>{t('shell.colUpdated')}</th>
+					<th><span class="sr-only">{t('shell.colActions')}</span></th>
+				</tr>
+			</thead>
 			<tbody>
 				{#each users as user (user.id)}
 					<tr>
-						<td>{user.username} {#if user.id === me}<Badge tone="accent">you</Badge>{/if}</td>
+						<td>{user.username} {#if user.id === me}<Badge tone="accent">{t('shell.you')}</Badge>{/if}</td>
 						<td class="small"><Time at={user.created_at} /></td>
 						<td class="small"><Time at={user.updated_at} /></td>
 						<td class="actions">
 							{#if user.id !== me}
 								<ConfirmButton
 									size="sm"
-									question="Delete {user.username} and revoke their sessions and tokens?"
-									confirmLabel="Delete"
-									onConfirm={() => deleteUser(user)}>Delete</ConfirmButton
+									question={t('shell.userDeleteQuestion', { name: user.username })}
+									confirmLabel={t('common.delete')}
+									onConfirm={() => deleteUser(user)}>{t('common.delete')}</ConfirmButton
 								>
 							{/if}
 						</td>
@@ -92,21 +100,21 @@
 	</div>
 </AsyncState>
 
-<Section title="New user">
+<Section title={t('shell.newUser')}>
 	<form class="stack" onsubmit={submit} novalidate autocomplete="off">
 		<div class="grid">
-			<TextField label="Username" error={touched ? validateUsername(username) : null} bind:value={username} />
+			<TextField label={t('shell.username')} error={touched ? validateUsername(username) : null} bind:value={username} />
 			<TextField
-				label="Password"
+				label={t('shell.password')}
 				type="password"
 				autocomplete="new-password"
-				hint="At least {PASSWORD_MIN} characters."
+				hint={t('shell.passwordHint', { min: PASSWORD_MIN })}
 				error={touched ? validatePassword(password) : null}
 				bind:value={password}
 			/>
 		</div>
 		{#if create.error}<Notice tone="danger">{create.error}</Notice>{/if}
-		<div><Button type="submit" variant="primary" busy={create.busy}>Create user</Button></div>
+		<div><Button type="submit" variant="primary" busy={create.busy}>{t('shell.createUser')}</Button></div>
 	</form>
 </Section>
 

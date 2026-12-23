@@ -2,6 +2,7 @@
 // credentials (bot tokens, webhook URLs): the API never returns it.
 
 import type { ChannelConfig, ChannelKind } from './api/types.ts';
+import { t } from './i18n/i18n.svelte.ts';
 
 export interface ChannelFields {
 	botToken: string;
@@ -19,11 +20,11 @@ export function buildChannelConfig(
 	if (kind === 'telegram') {
 		const bot_token = fields.botToken.trim();
 		const chat_id = fields.chatId.trim();
-		if (!bot_token) errors.botToken = 'The bot token is required.';
-		if (!chat_id) errors.chatId = 'The chat id is required.';
+		if (!bot_token) errors.botToken = t('ops.channel.botTokenRequired');
+		if (!chat_id) errors.chatId = t('ops.channel.chatIdRequired');
 		return { config: Object.keys(errors).length ? null : { kind, bot_token, chat_id }, errors };
 	}
 	const webhook_url = fields.webhookUrl.trim();
-	if (!/^https:\/\/\S+$/.test(webhook_url)) errors.webhookUrl = 'Use the https:// webhook URL.';
+	if (!/^https:\/\/\S+$/.test(webhook_url)) errors.webhookUrl = t('ops.channel.webhookUrlInvalid');
 	return { config: Object.keys(errors).length ? null : { kind, webhook_url }, errors };
 }

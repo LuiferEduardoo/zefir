@@ -2,6 +2,7 @@
 // builds. The Control Plane normalizes the host itself; the preview here mirrors
 // its rules so the form can say which registry a credential applies to.
 
+import { t } from './i18n/i18n.svelte.ts';
 import type { RegistryCredential, RegistryCredentialBody } from './api/types.ts';
 
 export interface RegistryFields {
@@ -43,12 +44,12 @@ export function registryRequest(fields: RegistryFields): {
 } {
 	const errors: Record<string, string> = {};
 	const host = normalizeRegistryHost(fields.host);
-	if (!host) errors.host = 'The registry host is required.';
-	else if (!HOST_PATTERN.test(host)) errors.host = 'Use a registry host such as ghcr.io or registry.example.com:5000.';
+	if (!host) errors.host = t('shell.registryHostRequired');
+	else if (!HOST_PATTERN.test(host)) errors.host = t('shell.registryHostInvalid');
 	const username = fields.username.trim();
-	if (!username) errors.username = 'The username is required.';
+	if (!username) errors.username = t('shell.usernameRequired');
 	// The password is sent as typed: tokens are opaque.
-	if (!fields.password) errors.password = 'The password or token is required.';
+	if (!fields.password) errors.password = t('shell.registryPasswordRequired');
 	return {
 		request: Object.keys(errors).length ? null : { host, body: { username, password: fields.password } },
 		errors

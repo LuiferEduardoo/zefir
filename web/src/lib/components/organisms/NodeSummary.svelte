@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { NodeInfo } from '../../api/types.ts';
+	import { t, tv } from '../../i18n/i18n.svelte.ts';
 	import { certificateState, nodeLabel, nodeTone } from '../../nodes.ts';
 	import Badge from '../atoms/Badge.svelte';
 	import StatusDot from '../atoms/StatusDot.svelte';
@@ -17,47 +18,47 @@
 
 <dl class="summary">
 	<div>
-		<dt>Status</dt>
+		<dt>{t('ops.status')}</dt>
 		<dd class="row">
 			<StatusDot tone={nodeTone(node)} label={nodeLabel(node)} />
 			<span>{nodeLabel(node)}</span>
-			{#if node.local}<Badge tone="accent">local</Badge>{/if}
+			{#if node.local}<Badge tone="accent">{t('ops.node.local')}</Badge>{/if}
 		</dd>
 	</div>
 	<div>
-		<dt>Connected</dt>
-		<dd>{node.connected ? 'yes' : 'no'}</dd>
+		<dt>{t('ops.node.connected')}</dt>
+		<dd>{node.connected ? t('common.yes') : t('common.no')}</dd>
 	</div>
 	<div>
-		<dt>Agent version</dt>
+		<dt>{t('ops.node.agentVersion')}</dt>
 		<dd class="mono">{node.agent_version ?? '—'}</dd>
 	</div>
 	<div>
-		<dt>Last seen</dt>
+		<dt>{t('ops.lastSeen')}</dt>
 		<dd><Time at={node.heartbeat?.last_seen ?? node.last_seen_at} /></dd>
 	</div>
 	<div>
-		<dt>Heartbeats</dt>
-		<dd>{node.heartbeat ? node.heartbeat.status : 'not monitored'}</dd>
+		<dt>{t('ops.node.heartbeats')}</dt>
+		<dd>{node.heartbeat ? tv('state', node.heartbeat.status) : t('ops.node.notMonitored')}</dd>
 	</div>
 	<div>
-		<dt>Registered</dt>
+		<dt>{t('ops.node.registered')}</dt>
 		<dd><Time at={node.created_at} absolute /></dd>
 	</div>
 	<div>
-		<dt>Certificate</dt>
+		<dt>{t('ops.certificate')}</dt>
 		<dd class="row">
 			{#if node.cert_not_after === null}
-				<span class="muted">{node.local ? 'not needed (local node)' : 'none'}</span>
+				<span class="muted">{node.local ? t('ops.cert.notNeededLocal') : t('ops.cert.none')}</span>
 			{:else}
 				<Badge tone={cert.tone}>{cert.label}</Badge>
-				<span class="small muted">until <Time at={node.cert_not_after} absolute /></span>
+				<span class="small muted">{t('ops.node.until')} <Time at={node.cert_not_after} absolute /></span>
 			{/if}
 		</dd>
 	</div>
 	{#if node.cert_fingerprint}
 		<div class="wide">
-			<dt>Certificate fingerprint (SHA-256)</dt>
+			<dt>{t('ops.node.fingerprint')}</dt>
 			<dd class="mono small break">{node.cert_fingerprint}</dd>
 		</div>
 	{/if}

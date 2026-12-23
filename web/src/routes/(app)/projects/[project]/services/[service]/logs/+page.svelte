@@ -7,6 +7,7 @@
 	import Field from '#lib/components/molecules/Field.svelte';
 	import PageHeader from '#lib/components/molecules/PageHeader.svelte';
 	import LogViewer from '#lib/components/organisms/LogViewer.svelte';
+	import { t, type MessageKey } from '#lib/i18n/i18n.svelte.ts';
 	import { LogSession } from '#lib/logs.svelte.ts';
 	import { api, session } from '#lib/stores/session.svelte.ts';
 	import { onDestroy, untrack } from 'svelte';
@@ -14,11 +15,11 @@
 	const projectName = $derived(page.params.project ?? '');
 	const serviceName = $derived(page.params.service ?? '');
 
-	const SINCE: { id: string; label: string; ms: number | null }[] = [
-		{ id: '', label: 'Any time', ms: null },
-		{ id: '5m', label: 'Last 5 minutes', ms: 5 * 60_000 },
-		{ id: '1h', label: 'Last hour', ms: 3_600_000 },
-		{ id: '24h', label: 'Last 24 hours', ms: 86_400_000 }
+	const SINCE: { id: string; label: MessageKey; ms: number | null }[] = [
+		{ id: '', label: 'workloads.anyTime', ms: null },
+		{ id: '5m', label: 'workloads.last5Minutes', ms: 5 * 60_000 },
+		{ id: '1h', label: 'workloads.lastHour', ms: 3_600_000 },
+		{ id: '24h', label: 'workloads.last24Hours', ms: 86_400_000 }
 	];
 
 	let follow = $state(true);
@@ -35,7 +36,7 @@
 
 	const logs = new LogSession({ onUnauthorized: () => session.expire() });
 
-	const tailError = $derived(/^\d+$/.test(tail) && Number(tail) <= 10_000 ? null : 'Use 0-10000.');
+	const tailError = $derived(/^\d+$/.test(tail) && Number(tail) <= 10_000 ? null : t('workloads.tailRange'));
 
 	function open() {
 		if (tailError) return;
@@ -77,10 +78,12 @@
 </script>
 
 <PageHeader
-	title="Logs"
-	subtitle="Output of the live containers of {projectNames.label(projectName)}/{serviceName}{node ? ` on ${node}` : ''}."
+	title={t('workloads.logs')}
+	subtitle={node
+		? t('workloads.logsSubtitleNode', { service: `${projectNames.label(projectName)}/${serviceName}`, node })
+		: t('workloads.logsSubtitle', { service: `${projectNames.label(projectName)}/${serviceName}` })}
 	breadcrumbs={[
-		{ href: '/projects', label: 'Projects' },
+		{ href: '/projects', label: t('nav.projects') },
 		{ href: `/projects/${encodeURIComponent(projectName)}`, label: projectNames.label(projectName) },
 		{ href: base, label: serviceName }
 	]}
@@ -93,39 +96,39 @@
 		open();
 	}}
 >
-	<Field label="Last lines" for="tail-{uid}" error={tailError}>
+	<Field label={t('workloads.lastLines')} for="tail-{uid}" error={tailError}>
 		<input id="tail-{uid}" inputmode="numeric" bind:value={tail} />
 	</Field>
-	<Field label="Since" for="since-{uid}">
+	<Field label={t('workloads.since')} for="since-{uid}">
 		<select id="since-{uid}" bind:value={since}>
-			{#each SINCE as option (option.id)}<option value={option.id}>{option.label}</option>{/each}
+			{#each SINCE as option (option.id)}<option value={option.id}>{t(option.label)}</option>{/each}
 		</select>
 	</Field>
 	{#if nodes.length > 1}
-		<Field label="Node" for="node-{uid}">
+		<Field label={t('workloads.node')} for="node-{uid}">
 			<select id="node-{uid}" bind:value={node}>
-				<option value="">All nodes (merged)</option>
+				<option value="">{t('workloads.allNodesMerged')}</option>
 				{#each nodes as name (name)}<option value={name}>{name}</option>{/each}
 			</select>
 		</Field>
 	{/if}
-	<label class="check small"><input type="checkbox" bind:checked={follow} /> Follow new output</label>
+	<label class="check small"><input type="checkbox" bind:checked={follow} /> {t('workloads.followOutput')}</label>
 	<div class="row">
-		<Button type="submit" variant="primary">{logs.active ? 'Restart' : 'Open'}</Button>
-		<Button disabled={!logs.active} onclick={() => logs.stop()}>Stop</Button>
-		<Button variant="ghost" onclick={() => logs.clear()}>Clear</Button>
+		<Button type="submit" variant="primary">{logs.active ? t('workloads.restart') : t('workloads.open')}</Button>
+		<Button disabled={!logs.active} onclick={() => logs.stop()}>{t('workloads.stop')}</Button>
+		<Button variant="ghost" onclick={() => logs.clear()}>{t('workloads.clear')}</Button>
 	</div>
 </form>
 
 <div class="filters">
-	<input aria-label="Filter lines" placeholder="Filter lines…" bind:value={filter} />
-	<select aria-label="Stream" bind:value={streamFilter}>
+	<input aria-label={t('workloads.filterLines')} placeholder={t('workloads.filterLinesPlaceholder')} bind:value={filter} />
+	<select aria-label={t('workloads.stream')} bind:value={streamFilter}>
 		<option value="all">stdout + stderr</option>
 		<option value="stdout">stdout</option>
 		<option value="stderr">stderr</option>
 	</select>
-	<label class="check small"><input type="checkbox" bind:checked={showTimestamps} /> Timestamps</label>
-	<label class="check small"><input type="checkbox" bind:checked={autoscroll} /> Scroll to newest</label>
+	<label class="check small"><input type="checkbox" bind:checked={showTimestamps} /> {t('workloads.timestamps')}</label>
+	<label class="check small"><input type="checkbox" bind:checked={autoscroll} /> {t('workloads.scrollToNewest')}</label>
 </div>
 
 <LogViewer

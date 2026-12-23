@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	import { normalizeRegistryHost, submitRegistryForm, type RegistryRequest } from '../../registry-form.ts';
 	import Button from '../atoms/Button.svelte';
 	import Notice from '../molecules/Notice.svelte';
@@ -23,7 +24,9 @@
 	const normalized = $derived(normalizeRegistryHost(host));
 	const exists = $derived(normalized !== '' && hosts.includes(normalized));
 	const hostHint = $derived(
-		normalized && normalized !== host.trim() ? `Saved as ${normalized}.` : 'Images without a registry use docker.io.'
+		normalized && normalized !== host.trim()
+			? t('shell.registryHostSavedAs', { host: normalized })
+			: t('shell.registryHostDefault')
 	);
 
 	async function submit(event: SubmitEvent) {
@@ -37,7 +40,7 @@
 <form class="stack" onsubmit={submit} novalidate autocomplete="off">
 	<div class="grid">
 		<TextField
-			label="Registry host"
+			label={t('shell.registryHost')}
 			class="mono"
 			placeholder="ghcr.io"
 			spellcheck="false"
@@ -46,18 +49,18 @@
 			error={errors.host}
 			bind:value={host}
 		/>
-		<TextField label="Username" autocomplete="off" spellcheck="false" error={errors.username} bind:value={username} />
+		<TextField label={t('shell.username')} autocomplete="off" spellcheck="false" error={errors.username} bind:value={username} />
 		<TextField
-			label="Password or token"
+			label={t('shell.registryPassword')}
 			type="password"
 			autocomplete="new-password"
-			placeholder="write-only"
+			placeholder={t('shell.writeOnly')}
 			error={errors.password}
 			bind:value={password}
 		/>
 	</div>
 	{#if error}<Notice tone="danger">{error}</Notice>{/if}
 	<div>
-		<Button type="submit" variant="primary" {busy}>{exists ? 'Replace credential' : 'Save credential'}</Button>
+		<Button type="submit" variant="primary" {busy}>{exists ? t('shell.registryReplace') : t('shell.registrySave')}</Button>
 	</div>
 </form>

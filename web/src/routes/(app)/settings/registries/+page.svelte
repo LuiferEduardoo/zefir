@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import type { RegistryCredential } from '#lib/api/types.ts';
 	import AsyncState from '#lib/components/molecules/AsyncState.svelte';
 	import Notice from '#lib/components/molecules/Notice.svelte';
@@ -18,6 +19,8 @@
 	const save = new Action();
 	const remove = new Action();
 
+	// The note around its inline code, in the current language.
+	const note = $derived(t('shell.registriesNote').split('{scope}'));
 	const hosts = $derived(credentials.map((c) => c.host));
 
 	onMount(async () => {
@@ -34,7 +37,7 @@
 		const saved = await save.run(() => api.registries.set(request.host, request.body));
 		if (!saved) return false;
 		credentials = upsertCredential(credentials, saved);
-		toasts.push(`Credential for ${saved.host} saved.`);
+		toasts.push(t('shell.registrySaved', { host: saved.host }));
 		return true;
 	}
 
@@ -45,23 +48,20 @@
 		});
 		if (ok) {
 			credentials = credentials.filter((c) => c.host !== credential.host);
-			toasts.push(`Credential for ${credential.host} removed.`);
+			toasts.push(t('shell.registryRemoved', { host: credential.host }));
 		}
 	}
 </script>
 
-<PageHeader title="Registries" subtitle="Credentials the agents use to pull private images, for every project." />
+<PageHeader title={t('nav.registries')} subtitle={t('shell.registriesSubtitle')} />
 
-<p class="small muted">
-	The token needs read access to packages (for ghcr.io, a classic PAT with <code>read:packages</code>); changes apply
-	at the next deployment.
-</p>
+<p class="small muted">{note[0]}<code>read:packages</code>{note[1] ?? ''}</p>
 
 <AsyncState {loading} error={loadError}>
 	{#if remove.error}<Notice tone="danger">{remove.error}</Notice>{/if}
 	<RegistryList {credentials} busy={remove.busy} onRemove={removeCredential} />
 </AsyncState>
 
-<Section title="Add or replace a credential">
+<Section title={t('shell.registryFormTitle')}>
 	<RegistryForm {hosts} busy={save.busy} error={save.error} onSubmit={saveCredential} />
 </Section>

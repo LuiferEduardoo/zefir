@@ -1,14 +1,15 @@
 <script lang="ts">
+	import { t } from '../../i18n/i18n.svelte.ts';
 	interface Props {
 		label?: string;
 	}
 
-	let { label = 'Loading…' }: Props = $props();
+	let { label }: Props = $props();
 </script>
 
 <span class="wrap" role="status">
 	<span class="spinner" aria-hidden="true"></span>
-	<span class="muted small">{label}</span>
+	<span class="muted small">{label ?? t('common.loading')}</span>
 </span>
 
 <style>

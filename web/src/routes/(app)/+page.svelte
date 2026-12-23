@@ -8,13 +8,12 @@
 	import AlertList from '#lib/components/organisms/AlertList.svelte';
 	import HealthTable from '#lib/components/organisms/HealthTable.svelte';
 	import NodeList from '#lib/components/organisms/NodeList.svelte';
+	import { t, tn } from '#lib/i18n/i18n.svelte.ts';
 	import { applyLiveness } from '#lib/nodes.ts';
 	import { activity } from '#lib/stores/activity.svelte.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
 	import { api } from '#lib/stores/session.svelte.ts';
 	import { onMount } from 'svelte';
-
-	const UNAVAILABLE = 'Monitoring is disabled or no agent is attached to this Control Plane.';
 
 	let nodes = $state<NodeInfo[]>([]);
 	let health = $state<ServiceHealth[]>([]);
@@ -66,27 +65,27 @@
 	const unhealthy = $derived(health.filter((h) => h.state === 'unhealthy').length);
 </script>
 
-<PageHeader title="Overview" subtitle="Nodes, service health, open alerts and live activity." />
+<PageHeader title={t('nav.overview')} subtitle={t('ops.overview.subtitle')} />
 
-<AsyncState {loading} error={monitoringError} unavailable={UNAVAILABLE}>
+<AsyncState {loading} error={monitoringError} unavailable={t('ops.unavailable')}>
 	<div class="grid">
-		<Section title="Nodes"><NodeList {nodes} /></Section>
-		<Section title="Open alerts ({alerts.length})">
-			<AlertList {alerts} empty="Nothing is firing." />
+		<Section title={t('ops.nodes')}><NodeList {nodes} /></Section>
+		<Section title={t('ops.overview.openAlerts', { count: alerts.length })}>
+			<AlertList {alerts} empty={t('ops.overview.nothingFiring')} />
 		</Section>
 	</div>
-	<Section title="Service health{unhealthy ? ` · ${unhealthy} unhealthy` : ''}">
+	<Section title={unhealthy ? tn('ops.overview.unhealthy', unhealthy) : t('ops.serviceHealth')}>
 		<HealthTable {health} />
 	</Section>
 </AsyncState>
 
-<Section title="Recent deployments">
-	{#snippet actions()}<a class="small" href="/deployments">All deployments</a>{/snippet}
+<Section title={t('ops.overview.recentDeployments')}>
+	{#snippet actions()}<a class="small" href="/deployments">{t('ops.overview.allDeployments')}</a>{/snippet}
 	<AsyncState loading={false} error={deploymentsError}>
 		<DeploymentTable {deployments} showService />
 	</AsyncState>
 </Section>
 
-<Section title="Live activity">
+<Section title={t('ops.overview.liveActivity')}>
 	<ActivityFeed items={activity.items} />
 </Section>

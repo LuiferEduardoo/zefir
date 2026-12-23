@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { TIERS } from '../../api/types.ts';
+	import { t, tv } from '../../i18n/i18n.svelte.ts';
 	import type { DraftErrors, ServiceDraft } from '../../service-form.ts';
 	import Button from '../atoms/Button.svelte';
 	import EnvEditor from '../molecules/EnvEditor.svelte';
@@ -34,11 +35,6 @@
 	}: Props = $props();
 
 	const uid = $props.id();
-	const tierHelp: Record<string, string> = {
-		critical: 'Tier 1: never shed.',
-		normal: 'Tier 2: shed under heavy pressure.',
-		expendable: 'Tier 3: shed first.'
-	};
 
 	function submit(event: SubmitEvent) {
 		event.preventDefault();
@@ -50,50 +46,50 @@
 	<div class="grid two">
 		{#if mode === 'create'}
 			<TextField
-				label="Name"
+				label={t('workloads.name')}
 				required
 				spellcheck={false}
-				hint="Lowercase letters, digits and '-', up to 20 characters."
+				hint={t('workloads.slugHint')}
 				error={errors.name}
 				bind:value={draft.name}
 			/>
 		{/if}
 		<TextField
-			label="Image"
+			label={t('workloads.image')}
 			required
 			spellcheck={false}
 			placeholder="ghcr.io/acme/api:1.4.0"
-			hint="Default image for deployments."
+			hint={t('workloads.imageHint')}
 			error={errors.image}
 			bind:value={draft.image}
 		/>
-		<Field label="Tier" for="tier-{uid}" hint={tierHelp[draft.tier]}>
+		<Field label={t('workloads.tier')} for="tier-{uid}" hint={tv('workloads.tierHelp', draft.tier)}>
 			<select id="tier-{uid}" bind:value={draft.tier}>
-				{#each TIERS as tier (tier)}<option value={tier}>{tier}</option>{/each}
+				{#each TIERS as tier (tier)}<option value={tier}>{tv('tier', tier)}</option>{/each}
 			</select>
 		</Field>
 		<TextField
-			label="Public port"
+			label={t('workloads.publicPort')}
 			inputmode="numeric"
-			placeholder="none (internal)"
-			hint="Reached through Caddy. Leave empty for internal services (databases, workers)."
+			placeholder={t('workloads.publicPortPlaceholder')}
+			hint={t('workloads.publicPortHint')}
 			error={errors.port}
 			bind:value={draft.port}
 		/>
 		<TextField
-			label="Stop grace period (s)"
+			label={t('workloads.stopGracePeriod')}
 			inputmode="numeric"
-			hint="Between SIGTERM and SIGKILL."
+			hint={t('workloads.stopGraceHint')}
 			error={errors.stopGraceSecs}
 			bind:value={draft.stopGraceSecs}
 		/>
 	</div>
 
 	<ListEditor
-		label="Domains"
+		label={t('workloads.domains')}
 		placeholder="api.example.com"
-		addLabel="Add domain"
-		hint="Served with automatic HTTPS. Requires a public port."
+		addLabel={t('workloads.addDomain')}
+		hint={t('workloads.domainsHint')}
 		error={errors.domains}
 		bind:items={draft.domains}
 	/>
@@ -101,48 +97,48 @@
 	<EnvEditor bind:rows={draft.env} errorFor={(i) => errors[`env.${i}`]} />
 
 	<ListEditor
-		label="Secrets"
+		label={t('workloads.secrets')}
 		placeholder="DATABASE_URL"
-		addLabel="Add secret reference"
-		hint="Keys of project or service secrets injected as variables. Each must be set before deploying."
+		addLabel={t('workloads.addSecretReference')}
+		hint={t('workloads.secretsHint')}
 		itemErrors={(i) => errors[`secrets.${i}`]}
 		bind:items={draft.secrets}
 	/>
 
 	<fieldset class="stack probe">
-		<legend>Readiness probe</legend>
+		<legend>{t('workloads.readinessProbe')}</legend>
 		<label class="row small">
 			<input type="checkbox" bind:checked={draft.probeEnabled} />
-			Custom probe (otherwise a TCP check on the public port)
+			{t('workloads.customProbe')}
 		</label>
 		{#if draft.probeEnabled}
 			<div class="grid two">
-				<Field label="Kind" for="probe-kind-{uid}">
+				<Field label={t('workloads.kind')} for="probe-kind-{uid}">
 					<select id="probe-kind-{uid}" bind:value={draft.probe.kind}>
 						<option value="http">HTTP (2xx/3xx)</option>
 						<option value="tcp">TCP</option>
 					</select>
 				</Field>
 				{#if draft.probe.kind === 'http'}
-					<TextField label="Path" error={errors['probe.path']} bind:value={draft.probe.path} />
+					<TextField label={t('workloads.path')} error={errors['probe.path']} bind:value={draft.probe.path} />
 				{/if}
 				<TextField
-					label="Port"
+					label={t('workloads.port')}
 					inputmode="numeric"
-					placeholder="public port"
+					placeholder={t('workloads.probePortPlaceholder')}
 					error={errors['probe.port']}
 					bind:value={draft.probe.port}
 				/>
-				<TextField label="Interval (ms)" inputmode="numeric" error={errors['probe.interval_ms']} bind:value={draft.probe.intervalMs} />
-				<TextField label="Timeout (ms)" inputmode="numeric" error={errors['probe.timeout_ms']} bind:value={draft.probe.timeoutMs} />
+				<TextField label={t('workloads.interval')} inputmode="numeric" error={errors['probe.interval_ms']} bind:value={draft.probe.intervalMs} />
+				<TextField label={t('workloads.timeout')} inputmode="numeric" error={errors['probe.timeout_ms']} bind:value={draft.probe.timeoutMs} />
 				<TextField
-					label="Healthy threshold"
+					label={t('workloads.healthyThreshold')}
 					inputmode="numeric"
 					error={errors['probe.healthy_threshold']}
 					bind:value={draft.probe.healthyThreshold}
 				/>
 				<TextField
-					label="Unhealthy threshold"
+					label={t('workloads.unhealthyThreshold')}
 					inputmode="numeric"
 					error={errors['probe.unhealthy_threshold']}
 					bind:value={draft.probe.unhealthyThreshold}
@@ -152,25 +148,25 @@
 	</fieldset>
 
 	<fieldset class="stack probe">
-		<legend>Placement</legend>
+		<legend>{t('workloads.placement')}</legend>
 		<Field
-			label="Runs on"
+			label={t('workloads.runsOn')}
 			for="placement-{uid}"
 			hint={draft.placement.kind === 'default'
-				? 'The local node with serve --with-agent, otherwise the only node.'
+				? t('workloads.placementDefaultHint')
 				: draft.placement.kind === 'tags'
-					? 'Every node carrying all of these tags.'
+					? t('workloads.placementTagsHint')
 					: undefined}
 		>
 			<select id="placement-{uid}" bind:value={draft.placement.kind}>
-				<option value="default">Default node</option>
-				<option value="node">One node</option>
-				<option value="tags">Nodes with tags</option>
+				<option value="default">{t('workloads.defaultNode')}</option>
+				<option value="node">{t('workloads.oneNode')}</option>
+				<option value="tags">{t('workloads.nodesWithTags')}</option>
 			</select>
 		</Field>
 		{#if draft.placement.kind === 'node'}
 			<TextField
-				label="Node"
+				label={t('workloads.node')}
 				spellcheck={false}
 				placeholder="edge-1"
 				list="placement-nodes-{uid}"
@@ -182,27 +178,27 @@
 			</datalist>
 		{:else if draft.placement.kind === 'tags'}
 			<TextField
-				label="Tags"
+				label={t('workloads.tags')}
 				spellcheck={false}
 				placeholder="prod, arm64"
-				hint={nodeTags.length ? `Known tags: ${nodeTags.join(', ')}` : 'Separated by commas or spaces.'}
+				hint={nodeTags.length ? t('workloads.knownTags', { tags: nodeTags.join(', ') }) : t('workloads.tagsSeparated')}
 				error={errors.placement}
 				bind:value={draft.placement.tags}
 			/>
 		{/if}
 		{#if mode === 'update'}
-			<span class="small muted">Nodes that no longer match stop running the service; new ones run it after the next deploy.</span>
+			<span class="small muted">{t('workloads.placementUpdateNote')}</span>
 		{/if}
 	</fieldset>
 
-	<Field label="Migration command" for="migrate-{uid}" hint="One argument per line; runs in the new image before each deployment.">
+	<Field label={t('workloads.migrationCommand')} for="migrate-{uid}" hint={t('workloads.migrationHint')}>
 		<textarea id="migrate-{uid}" class="mono" rows="3" spellcheck="false" bind:value={draft.migrateCmd}></textarea>
 	</Field>
 
 	<Field
-		label="Volumes"
+		label={t('workloads.volumes')}
 		for="volumes-{uid}"
-		hint="One per line: volume-name:/path or /host/path:/path, :ro for read-only. Takes effect at the next deployment; volumes are never deleted."
+		hint={t('workloads.volumesHint')}
 		error={errors.volumes}
 	>
 		<textarea
@@ -215,11 +211,11 @@
 		></textarea>
 	</Field>
 
-	{#if Object.keys(errors).length}<Notice tone="danger">Fix the highlighted fields.</Notice>{/if}
+	{#if Object.keys(errors).length}<Notice tone="danger">{t('workloads.fixFields')}</Notice>{/if}
 	{#if error}<Notice tone="danger">{error}</Notice>{/if}
 	<div class="row">
-		<Button type="submit" variant="primary" {busy}>{mode === 'create' ? 'Create service' : 'Save changes'}</Button>
-		{#if onCancel}<Button variant="ghost" onclick={onCancel}>Cancel</Button>{/if}
+		<Button type="submit" variant="primary" {busy}>{mode === 'create' ? t('workloads.createService') : t('workloads.saveChanges')}</Button>
+		{#if onCancel}<Button variant="ghost" onclick={onCancel}>{t('common.cancel')}</Button>{/if}
 	</div>
 </form>
 

@@ -1,7 +1,12 @@
 import { render } from 'svelte/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { Service } from '../../api/types.ts';
+import { i18n } from '../../i18n/i18n.svelte.ts';
 import ServiceSummary from './ServiceSummary.svelte';
+
+afterEach(() => {
+	i18n.locale = 'en';
+});
 
 const service: Service = {
 	id: 's1',
@@ -43,5 +48,20 @@ describe('ServiceSummary', () => {
 		});
 		expect(body).toContain('default node');
 		expect(body).not.toContain('/fleet/');
+	});
+});
+
+describe('ServiceSummary in Spanish', () => {
+	it('translates the labels, states, tier and placement', () => {
+		i18n.locale = 'es';
+		const { body } = render(ServiceSummary, { props: { service: { ...service, shed: true }, health: null } });
+		expect(body).toContain('Estado de salud');
+		expect(body).toContain('en ejecución');
+		expect(body).toContain('descargado');
+		expect(body).toContain('saludable');
+		expect(body).toContain('sin conexión');
+		expect(body).toContain('>normal<');
+		expect(body).toContain('nodos con las etiquetas prod');
+		expect(body).toContain('sin monitorizar');
 	});
 });
