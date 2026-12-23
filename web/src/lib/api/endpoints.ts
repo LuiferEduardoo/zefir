@@ -15,6 +15,8 @@ import type {
 	DeploymentAccepted,
 	DeploymentEvent,
 	DeploymentTargets,
+	Instantiation,
+	InstantiateBody,
 	EnrollToken,
 	EnrollTokenBody,
 	MaskedSecret,
@@ -35,6 +37,7 @@ import type {
 	SheddingPolicy,
 	SheddingPolicyResponse,
 	SheddingStatus,
+	Template,
 	User
 } from './types.ts';
 
@@ -175,6 +178,13 @@ export function makeApi(client: ApiClient) {
 			/** Creates or replaces the credential of `host`. */
 			set: (host: string, body: RegistryCredentialBody) => put<RegistryCredential>(`/registries/${seg(host)}`, body),
 			remove: (host: string) => del(`/registries/${seg(host)}`)
+		},
+		templates: {
+			list: () => get<Template[]>('/templates'),
+			get: (id: string) => get<Template>(`/templates/${seg(id)}`),
+			/** Creates a new project from the template; the generated secrets appear only in this answer. */
+			instantiate: (id: string, body: InstantiateBody) =>
+				post<Instantiation>(`/templates/${seg(id)}/instantiate`, body)
 		},
 		shedding: {
 			status: () => get<SheddingStatus>('/shedding/status'),

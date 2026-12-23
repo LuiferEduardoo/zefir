@@ -13,6 +13,7 @@
 	import DisplayNameForm from '#lib/components/organisms/DisplayNameForm.svelte';
 	import SecretsPanel from '#lib/components/organisms/SecretsPanel.svelte';
 	import ServiceForm from '#lib/components/organisms/ServiceForm.svelte';
+	import ServicePathChooser from '#lib/components/organisms/ServicePathChooser.svelte';
 	import { draftToBody, emptyDraft, type DraftErrors } from '#lib/service-form.ts';
 	import { t, tv } from '#lib/i18n/i18n.svelte.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
@@ -28,6 +29,8 @@
 	let loading = $state(true);
 	let loadError = $state<unknown>(null);
 
+	/** Picking how to add a service: from an image, a database or the catalog. */
+	let choosing = $state(false);
 	let creating = $state(false);
 	let draft = $state(emptyDraft());
 	let errors = $state<DraftErrors>({});
@@ -151,9 +154,17 @@
 
 	<Section title={t('workloads.services')}>
 		{#snippet actions()}
-			{#if !creating}<Button variant="primary" onclick={() => (creating = true)}>{t('workloads.newService')}</Button>{/if}
+			{#if !creating && !choosing}<Button variant="primary" onclick={() => (choosing = true)}>{t('workloads.newService')}</Button>{/if}
 		{/snippet}
-		{#if creating}
+		{#if choosing}
+			<ServicePathChooser
+				onFromImage={() => {
+					choosing = false;
+					creating = true;
+				}}
+				onCancel={() => (choosing = false)}
+			/>
+		{:else if creating}
 			<ServiceForm
 				bind:draft
 				mode="create"

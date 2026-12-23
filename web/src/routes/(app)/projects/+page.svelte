@@ -62,7 +62,11 @@
 	onMount(() => void load());
 </script>
 
-<PageHeader title={t('nav.projects')} subtitle={t('workloads.projectsSubtitle')} />
+<PageHeader title={t('nav.projects')} subtitle={t('workloads.projectsSubtitle')}>
+	{#snippet actions()}
+		<Button onclick={() => goto('/catalog')}>{t('catalog.newFromCatalog')}</Button>
+	{/snippet}
+</PageHeader>
 
 <AsyncState {loading} error={loadError}>
 	{#if projects.length === 0}

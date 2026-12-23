@@ -20,6 +20,7 @@
 	import SecretOnce from '#lib/components/molecules/SecretOnce.svelte';
 	import TargetsPicker from '#lib/components/molecules/TargetsPicker.svelte';
 	import Section from '#lib/components/molecules/Section.svelte';
+	import ConnectionCard from '#lib/components/organisms/ConnectionCard.svelte';
 	import DeploymentTable from '#lib/components/organisms/DeploymentTable.svelte';
 	import ReleaseList from '#lib/components/organisms/ReleaseList.svelte';
 	import SecretsPanel from '#lib/components/organisms/SecretsPanel.svelte';
@@ -278,6 +279,12 @@
 				<a href="{base}/metrics">{t('workloads.metrics')}</a>
 			</nav>
 		</Section>
+
+		{#if service.connection}
+			<Section title={t('catalog.connection')}>
+				<ConnectionCard connection={service.connection} />
+			</Section>
+		{/if}
 
 		<Section title={t('workloads.deploy')}>
 			<form class="deploy" onsubmit={triggerDeploy}>

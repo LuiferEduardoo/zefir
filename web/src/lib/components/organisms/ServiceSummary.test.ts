@@ -51,6 +51,17 @@ describe('ServiceSummary', () => {
 	});
 });
 
+describe('ServiceSummary command', () => {
+	it('shows the command only when it is set', () => {
+		expect(render(ServiceSummary, { props: { service, health: null } }).body).not.toContain('Command');
+		const { body } = render(ServiceSummary, {
+			props: { service: { ...service, command: ['sh', '-c', 'exec redis-server'] }, health: null }
+		});
+		expect(body).toContain('Command');
+		expect(body).toContain("sh -c 'exec redis-server'");
+	});
+});
+
 describe('ServiceSummary in Spanish', () => {
 	it('translates the labels, states, tier and placement', () => {
 		i18n.locale = 'es';

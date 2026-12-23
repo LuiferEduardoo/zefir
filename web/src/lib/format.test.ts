@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { i18n } from './i18n/i18n.svelte.ts';
 import {
 	formatBytes,
+	formatCommand,
 	formatDuration,
 	formatDurationMs,
 	formatNumber,
@@ -80,5 +81,15 @@ describe('format in Spanish', () => {
 		expect(formatTimestamp(at)).toMatch(/ene/);
 		i18n.locale = 'en';
 		expect(formatTimestamp(at)).toMatch(/Jan/);
+	});
+});
+
+describe('formatCommand', () => {
+	it('quotes arguments with spaces, quotes or nothing in them', () => {
+		expect(formatCommand(['redis-server', '--appendonly', 'yes'])).toBe('redis-server --appendonly yes');
+		expect(formatCommand(['sh', '-c', 'exec redis-server --requirepass "$REDIS_PASSWORD"'])).toBe(
+			`sh -c 'exec redis-server --requirepass "$REDIS_PASSWORD"'`
+		);
+		expect(formatCommand(["it's", ''])).toBe(`'it'\\''s' ''`);
 	});
 });

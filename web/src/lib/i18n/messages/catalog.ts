@@ -1,0 +1,213 @@
+// Messages of the service catalog pages and components (see catalog.ts).
+// Template names stay untranslated; descriptions, notes and input labels come
+// from the template itself in every language.
+
+import type { Translation } from '../types.ts';
+
+export const en = {
+	// Categories.
+	'catalog.category.database': 'Database',
+	'catalog.category.automation': 'Automation',
+	'catalog.category.cms': 'CMS',
+	'catalog.category.analytics': 'Analytics',
+	'catalog.category.monitoring': 'Monitoring',
+	'catalog.category.storage': 'Storage',
+	'catalog.category.devtools': 'Developer tools',
+	'catalog.category.security': 'Security',
+	'catalog.category.communication': 'Communication',
+	'catalog.category.productivity': 'Productivity',
+	'catalog.category.ai': 'AI',
+	'catalog.category.search': 'Search',
+	'catalog.category.messaging': 'Messaging',
+	'catalog.category.admin': 'Administration',
+
+	// New service chooser (project page).
+	'catalog.chooserTitle': 'How do you want to add a service?',
+	'catalog.fromImage': 'From image',
+	'catalog.fromImageHint': 'Any container image, in this project.',
+	'catalog.database': 'Database',
+	'catalog.databaseHint': 'PostgreSQL, MySQL, Redis… with generated passwords.',
+	'catalog.catalog': 'Catalog',
+	'catalog.catalogHint': 'Ready-made apps: WordPress, n8n, Gitea…',
+	'catalog.newProjectNote':
+		'Databases and catalog apps are created in a new project of their own. To use a database from your app, add the app to the database\'s project with "From image".',
+
+	// Grid.
+	'catalog.subtitle': 'One-click templates for databases and popular self-hosted apps. Each one creates a new project.',
+	'catalog.databasesTitle': 'Databases',
+	'catalog.newFromCatalog': 'New from catalog',
+	'catalog.search': 'Search',
+	'catalog.searchPlaceholder': 'Name, description or tag',
+	'catalog.categoryFilter': 'Category',
+	'catalog.allCategories': 'All categories',
+	'catalog.noMatch': 'No template matches this search.',
+	'catalog.needsDomain': 'Needs a domain',
+	'catalog.internalOnly': 'Internal only',
+	'catalog.templateCount.one': '{count} template',
+	'catalog.templateCount.other': '{count} templates',
+
+	// Detail.
+	'catalog.notes': 'Notes',
+	'catalog.website': 'Website',
+	'catalog.docs': 'Documentation',
+	'catalog.services': 'Services',
+	'catalog.colService': 'Service',
+	'catalog.colImage': 'Image',
+	'catalog.colPort': 'Port',
+	'catalog.colExposure': 'Exposure',
+	'catalog.colDependsOn': 'Depends on',
+	'catalog.public': 'public (the domain)',
+	'catalog.internal': 'internal',
+	'catalog.generatedSecrets': 'Generated secrets',
+	'catalog.generatedSecretsHint': 'Created at random when you deploy, and shown to you once.',
+
+	// Form.
+	'catalog.formTitle': 'Deploy',
+	'catalog.projectName': 'Project name',
+	'catalog.projectNameHint': "A new project: lowercase letters, digits and '-', up to 20 characters.",
+	'catalog.displayName': 'Display name',
+	'catalog.domain': 'Domain',
+	'catalog.domainHint': 'Point its DNS to this server: HTTPS is set up automatically.',
+	'catalog.domainRequired': 'This template needs a domain.',
+	'catalog.domainInvalid': 'Enter a host name such as app.example.com (no https:// or path).',
+	'catalog.node': 'Node',
+	'catalog.defaultNode': 'Default node',
+	'catalog.nodeHint': 'Every service of the template runs on this node.',
+	'catalog.inputRequired': 'Required.',
+	'catalog.emailInvalid': 'Enter an email address.',
+	'catalog.deploy': 'Create and deploy',
+
+	// Result.
+	'catalog.created': 'Project {name} created. Its services are deploying in dependency order.',
+	'catalog.secretsTitle': 'Generated secrets: shown only now',
+	'catalog.secretsHelp':
+		'Save the values you need (an admin password, an encryption key) in your password manager now: they are never shown again. Services of the project receive them without anyone seeing them.',
+	'catalog.secretsHide': 'I saved them, hide them',
+	'catalog.usedBy': 'Used by',
+	'catalog.connections': 'Connection URLs',
+	'catalog.progressTitle': 'Deployments',
+	'catalog.progress.waiting': 'waiting',
+	'catalog.progress.in_progress': 'in progress',
+	'catalog.progress.succeeded': 'succeeded',
+	'catalog.progress.failed': 'failed',
+	'catalog.progress.not_deployed': 'not deployed',
+	'catalog.allDeployed': 'Every service is deployed.',
+	'catalog.chainStopped':
+		'The deployment of {service} failed, so the services depending on it were not deployed. Fix the cause and deploy them from their pages.',
+	'catalog.openProject': 'Open project',
+	'catalog.viewDeployment': 'View deployment',
+
+	// Connection card (service page).
+	'catalog.connection': 'Connection',
+	'catalog.connectionUrl': 'URL',
+	'catalog.connectionUrlHint': '<password> stands for the password, which is never shown.',
+	'catalog.hostPort': 'Host and port',
+	'catalog.user': 'User',
+	'catalog.databaseName': 'Database',
+	'catalog.passwordSecret': 'Password',
+	'catalog.passwordSecretValue': 'service secret {key}',
+	'catalog.urlSecretNote':
+		'The project secret {key} holds the full URL with the password: other services of this project receive it by listing {key} in their secrets.',
+	'catalog.command': 'Command'
+} as const;
+
+export const es: Translation<typeof en> = {
+	'catalog.category.database': 'Base de datos',
+	'catalog.category.automation': 'Automatización',
+	'catalog.category.cms': 'CMS',
+	'catalog.category.analytics': 'Analítica',
+	'catalog.category.monitoring': 'Monitorización',
+	'catalog.category.storage': 'Almacenamiento',
+	'catalog.category.devtools': 'Herramientas de desarrollo',
+	'catalog.category.security': 'Seguridad',
+	'catalog.category.communication': 'Comunicación',
+	'catalog.category.productivity': 'Productividad',
+	'catalog.category.ai': 'IA',
+	'catalog.category.search': 'Búsqueda',
+	'catalog.category.messaging': 'Mensajería',
+	'catalog.category.admin': 'Administración',
+
+	'catalog.chooserTitle': '¿Cómo se quiere añadir el servicio?',
+	'catalog.fromImage': 'Desde una imagen',
+	'catalog.fromImageHint': 'Cualquier imagen de contenedor, en este proyecto.',
+	'catalog.database': 'Base de datos',
+	'catalog.databaseHint': 'PostgreSQL, MySQL, Redis… con contraseñas generadas.',
+	'catalog.catalog': 'Catálogo',
+	'catalog.catalogHint': 'Aplicaciones listas: WordPress, n8n, Gitea…',
+	'catalog.newProjectNote':
+		'Las bases de datos y las aplicaciones del catálogo se crean en un proyecto nuevo propio. Para usar una base de datos desde una aplicación, añadir la aplicación al proyecto de la base de datos con "Desde una imagen".',
+
+	'catalog.subtitle':
+		'Plantillas de un clic para bases de datos y aplicaciones autoalojadas populares. Cada una crea un proyecto nuevo.',
+	'catalog.databasesTitle': 'Bases de datos',
+	'catalog.newFromCatalog': 'Nuevo desde el catálogo',
+	'catalog.search': 'Buscar',
+	'catalog.searchPlaceholder': 'Nombre, descripción o etiqueta',
+	'catalog.categoryFilter': 'Categoría',
+	'catalog.allCategories': 'Todas las categorías',
+	'catalog.noMatch': 'Ninguna plantilla coincide con la búsqueda.',
+	'catalog.needsDomain': 'Requiere un dominio',
+	'catalog.internalOnly': 'Solo interno',
+	'catalog.templateCount.one': '{count} plantilla',
+	'catalog.templateCount.other': '{count} plantillas',
+
+	'catalog.notes': 'Notas',
+	'catalog.website': 'Sitio web',
+	'catalog.docs': 'Documentación',
+	'catalog.services': 'Servicios',
+	'catalog.colService': 'Servicio',
+	'catalog.colImage': 'Imagen',
+	'catalog.colPort': 'Puerto',
+	'catalog.colExposure': 'Exposición',
+	'catalog.colDependsOn': 'Depende de',
+	'catalog.public': 'público (el dominio)',
+	'catalog.internal': 'interno',
+	'catalog.generatedSecrets': 'Secretos generados',
+	'catalog.generatedSecretsHint': 'Se crean al azar al desplegar y se muestran una sola vez.',
+
+	'catalog.formTitle': 'Desplegar',
+	'catalog.projectName': 'Nombre del proyecto',
+	'catalog.projectNameHint': "Un proyecto nuevo: letras minúsculas, dígitos y '-', hasta 20 caracteres.",
+	'catalog.displayName': 'Nombre visible',
+	'catalog.domain': 'Dominio',
+	'catalog.domainHint': 'Apuntar su DNS a este servidor: HTTPS se configura automáticamente.',
+	'catalog.domainRequired': 'Esta plantilla requiere un dominio.',
+	'catalog.domainInvalid': 'Introducir un nombre de host como app.example.com (sin https:// ni ruta).',
+	'catalog.node': 'Nodo',
+	'catalog.defaultNode': 'Nodo predeterminado',
+	'catalog.nodeHint': 'Todos los servicios de la plantilla se ejecutan en este nodo.',
+	'catalog.inputRequired': 'Obligatorio.',
+	'catalog.emailInvalid': 'Introducir una dirección de correo.',
+	'catalog.deploy': 'Crear y desplegar',
+
+	'catalog.created': 'Proyecto {name} creado. Sus servicios se despliegan en orden de dependencias.',
+	'catalog.secretsTitle': 'Secretos generados: se muestran solo ahora',
+	'catalog.secretsHelp':
+		'Guardar ahora en el gestor de contraseñas los valores necesarios (una contraseña de administración, una clave de cifrado): no se vuelven a mostrar. Los servicios del proyecto los reciben sin que nadie los vea.',
+	'catalog.secretsHide': 'Ya están guardados, ocultar',
+	'catalog.usedBy': 'Usado por',
+	'catalog.connections': 'URL de conexión',
+	'catalog.progressTitle': 'Despliegues',
+	'catalog.progress.waiting': 'en espera',
+	'catalog.progress.in_progress': 'en curso',
+	'catalog.progress.succeeded': 'correcto',
+	'catalog.progress.failed': 'fallido',
+	'catalog.progress.not_deployed': 'sin desplegar',
+	'catalog.allDeployed': 'Todos los servicios están desplegados.',
+	'catalog.chainStopped':
+		'El despliegue de {service} falló, así que los servicios que dependen de él no se desplegaron. Corregir la causa y desplegarlos desde sus páginas.',
+	'catalog.openProject': 'Abrir proyecto',
+	'catalog.viewDeployment': 'Ver despliegue',
+
+	'catalog.connection': 'Conexión',
+	'catalog.connectionUrl': 'URL',
+	'catalog.connectionUrlHint': '<password> representa la contraseña, que nunca se muestra.',
+	'catalog.hostPort': 'Host y puerto',
+	'catalog.user': 'Usuario',
+	'catalog.databaseName': 'Base de datos',
+	'catalog.passwordSecret': 'Contraseña',
+	'catalog.passwordSecretValue': 'secreto de servicio {key}',
+	'catalog.urlSecretNote':
+		'El secreto de proyecto {key} contiene la URL completa con la contraseña: los demás servicios de este proyecto la reciben al incluir {key} en sus secretos.',
+	'catalog.command': 'Comando'
+};

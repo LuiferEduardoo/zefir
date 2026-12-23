@@ -13,8 +13,9 @@ does can be scripted with an [API token](api.md#api-tokens).
 | Overview | Nodes (from [`/nodes`](api.md#nodes): session status and heartbeats, updated live), service health, open alerts, recent deployments and a live activity feed from [`/events`](api.md#live-events-sse). |
 | Fleet | Every node: status, CPU, memory and fullest disk (updated live), agent version, certificate expiry, last contact. **Enroll a node** creates a one-time [enrollment token](multi-server.md#enrollment) and shows the install command once; unused tokens are listed and can be deleted. |
 | Node | One node: session, heartbeats, certificate, tags (edit), the services placed on it, its service health and host metric charts; revoke a remote node. |
-| Projects | Create and delete projects, list their services, manage project secrets. **Rename** on a project's page sets its display name (see below). |
-| Service | Start, stop, restart, deploy an image, roll back (to the previous or any release), optionally narrowed to some of its nodes or tags, edit the configuration (tier, port, domains, environment, secret references, probe, migration command, volumes as `source:/target[:ro]` lines, [placement](multi-server.md#placement)), service secrets, rotate the webhook secret, delete. Shows its placement and each node's instance. Links to its logs and metrics. |
+| Projects | Create and delete projects, list their services, manage project secrets. **Rename** on a project's page sets its display name (see below). **New service** offers **From image**, **Database** and **Catalog** (see [service catalog](#service-catalog)); **New from catalog** on the projects list opens the catalog. |
+| Catalog | One-click [templates](catalog.md) for databases and self-hosted apps: search, category filter, a template's services and the form that creates a new project from it, then its generated secrets (shown once) and the progress of its deployments. See [service catalog](#service-catalog). |
+| Service | A **Connection** card for databases created from the catalog (see [service catalog](#service-catalog)). Start, stop, restart, deploy an image, roll back (to the previous or any release), optionally narrowed to some of its nodes or tags, edit the configuration (tier, port, domains, environment, secret references, probe, migration command, volumes as `source:/target[:ro]` lines, [placement](multi-server.md#placement)), service secrets, rotate the webhook secret, delete. Shows its placement, each node's instance and its container command when set (read-only). Links to its logs and metrics. |
 | Deployments | Recent deployments of every service with their node; a deployment's page follows its progress until it finishes and, for a rollout on several nodes, shows every node's deployment and the rollout's status. |
 | Logs | Live output of a service's containers: every node merged (each line names its node) or one node, follow, last *n* lines, since, stream and text filters, truncated-line markers. |
 | Metrics | Host and service charts (CPU, memory, load, network, disk, block I/O, PIDs) for 15 minutes to 7 days; raw ranges keep updating live. The host charts are the [default node's](api.md#choosing-a-node); another node's are on its Fleet page. |
@@ -34,6 +35,60 @@ tables) the dashboard shows the display name with the slug muted next to it, or
 just the slug when there is none. Saving an empty display name removes it. Links
 keep using the slug, so bookmarks never break. See
 [`PATCH /projects/{project}`](api.md#projects) and `zefir projects rename`.
+
+### Service catalog
+
+**New service** on a project page offers three paths:
+
+- **From image**: the service form, in this project (any container image).
+- **Database**: the [catalog](catalog.md) filtered to the `database` category
+  (`/catalog?category=database`).
+- **Catalog**: every template (`/catalog`, also in the sidebar and as **New
+  from catalog** on the projects list).
+
+A template always creates a **new project** (see
+[catalog](catalog.md#using-the-catalog)); to use a database from your own app,
+add the app to the database's project with **From image**.
+
+**The grid** shows a card per template: its name (never translated), category,
+description in the dashboard's language (English when a template lacks the
+translation) and whether it needs a domain. The search box matches every typed
+word against the name, id, tags and the description in any language, ignoring
+case and accents; the category filter narrows it further.
+
+**A template's page** shows its description, notes, website and documentation
+links, the services it creates (image, port, public or internal, dependencies)
+and the names of the secrets it generates, then the form:
+
+- **Project name**: the new project's slug (it must not exist).
+- **Display name**: prefilled with the template's name.
+- **Domain**: only for templates with a public service, and then required.
+- **Node**: shown when there are several nodes; every service of the template
+  runs on the chosen node (the default node otherwise).
+- One field per template input, prefilled with its default (required when it
+  has none; an email field for email inputs).
+
+**After submitting**, the page shows:
+
+- The **generated secrets, once**: name, value with a copy button and where each
+  one is used (`db/POSTGRES_PASSWORD`). They exist only in that answer and in
+  the page's memory: **I saved them, hide them** (or leaving the page) forgets
+  them for good, and they are never written to browser storage. See
+  [generated secrets are shown once](catalog.md#generated-secrets-are-shown-once).
+- The **connection URLs** of database services, with `<password>` in place of
+  the password and the project secret (`DB_URL`) that holds the full URL.
+- The **progress** of each service in deploy order, from its latest deployment
+  (polled every 2 s): waiting, in progress, succeeded or failed. Polling stops
+  when every service succeeded, or when one failed and none is still deploying;
+  after a failure the services depending on it are shown as not deployed (fix
+  the cause and deploy them from their pages).
+- A link to the new project.
+
+**The Connection card** on the page of a catalog database shows its copyable
+URL (with `<password>`), host and port, user, database, the service secret
+holding the password, and the project secret (`<SERVICE>_URL`, for example
+`DB_URL`) holding the full URL, which any other service of the project receives
+by listing it in its secrets.
 
 ### Languages
 
@@ -135,6 +190,9 @@ credentials or token plaintexts, and neither does the dashboard:
   is never written to browser storage. When the server has no
   `grpc.server_names` the command carries a placeholder `--cp` address to
   replace.
+- The passwords and keys generated by a [catalog template](#service-catalog)
+  are shown **once**, right after creating the project, with copy buttons; they
+  are kept only in the open page, never in browser storage.
 - Channel credentials can only be replaced, never read back.
 - Registry passwords and tokens can only be replaced, never read back; the
   password field is cleared after every save.

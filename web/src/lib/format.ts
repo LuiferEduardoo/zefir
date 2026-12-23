@@ -122,3 +122,13 @@ export function humanize(value: string): string {
 	const text = value.replace(/[_-]+/g, ' ').trim();
 	return text.charAt(0).toUpperCase() + text.slice(1);
 }
+
+/**
+ * An argument vector as a shell-like line: arguments with spaces, quotes or
+ * nothing in them are single-quoted (`sh -c 'exec redis-server'`).
+ */
+export function formatCommand(argv: readonly string[]): string {
+	return argv
+		.map((arg) => (arg === '' || /[\s'"\\$`]/.test(arg) ? `'${arg.replace(/'/g, `'\\''`)}'` : arg))
+		.join(' ');
+}

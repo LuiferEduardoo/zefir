@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { InstanceState, Service, ServiceHealth } from '../../api/types.ts';
 	import { t, tv } from '../../i18n/i18n.svelte.ts';
+	import { formatCommand } from '../../format.ts';
 	import { describePlacement } from '../../service-form.ts';
 	import Badge from '../atoms/Badge.svelte';
 	import type { Tone } from '../atoms/tone.ts';
@@ -74,6 +75,12 @@
 			{/each}
 		</dd>
 	</div>
+	{#if service.command?.length}
+		<div class="wide">
+			<dt>{t('catalog.command')}</dt>
+			<dd class="mono small break">{formatCommand(service.command)}</dd>
+		</div>
+	{/if}
 	<div>
 		<dt>{t('workloads.placement')}</dt>
 		<dd>{describePlacement(service.placement)}</dd>

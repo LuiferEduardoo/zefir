@@ -2,6 +2,7 @@
 // from the area modules in `messages/`. Keys are `<area>.<name>`; plural
 // messages have `.one` and `.other` variants (see `tn`).
 
+import * as catalog from './messages/catalog.ts';
 import * as common from './messages/common.ts';
 import * as operations from './messages/operations.ts';
 import * as shell from './messages/shell.ts';
@@ -9,12 +10,13 @@ import * as workloads from './messages/workloads.ts';
 import type { Locale, Translation } from './types.ts';
 
 /** The area modules, for the catalog tests (duplicate keys). */
-export const AREAS = { common, shell, workloads, operations } as const;
+export const AREAS = { common, shell, workloads, catalog, operations } as const;
 
 export const en = {
 	...common.en,
 	...shell.en,
 	...workloads.en,
+	...catalog.en,
 	...operations.en
 } as const;
 
@@ -24,6 +26,7 @@ export const es: Translation<typeof en> = {
 	...common.es,
 	...shell.es,
 	...workloads.es,
+	...catalog.es,
 	...operations.es
 };
 

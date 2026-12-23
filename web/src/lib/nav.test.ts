@@ -12,6 +12,14 @@ describe('isActive', () => {
 	});
 });
 
+describe('NAV', () => {
+	it('links the service catalog next to the projects', () => {
+		const hrefs = NAV.map((item) => item.href);
+		expect(hrefs.indexOf('/catalog')).toBe(hrefs.indexOf('/projects') + 1);
+		expect(isActive('/catalog', '/catalog/postgresql')).toBe(true);
+	});
+});
+
 describe('SETTINGS_NAV', () => {
 	it('links every settings page once', () => {
 		const hrefs = SETTINGS_NAV.map((item) => item.href);

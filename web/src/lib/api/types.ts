@@ -138,12 +138,35 @@ export interface Service {
 	placement: string | null;
 	/** Mounted storage, in order. */
 	volumes: Volume[];
+	/** Argument vector replacing the image's `CMD`; `null` (or absent on older servers) keeps the image's. */
+	command?: string[] | null;
+	/** How other services of the project connect to it (catalog databases); `null` otherwise. */
+	connection?: ServiceConnection | null;
 	desired_state: string;
 	shed: boolean;
 	created_at: number;
 	updated_at: number;
 	/** Each placed node's view of the service (`GET` of one service only). */
 	instances?: ServiceInstance[];
+}
+
+/** How clients connect to a service (set by the catalog for databases). */
+export interface ServiceConnection {
+	/** URL scheme (`postgresql`, `mysql`, `redis`, …). */
+	scheme: string;
+	/** The service's host name on the project network. */
+	host: string;
+	port: number;
+	username: string | null;
+	database: string | null;
+	/** Query string without the `?`. */
+	params: string | null;
+	/** The full URL with `<password>` in place of the password. */
+	url: string;
+	/** The service secret holding the password. */
+	password_secret: string | null;
+	/** The project secret holding the full URL (with the password). */
+	url_secret: string | null;
 }
 
 export type InstanceState = 'running' | 'unmonitored' | 'shed' | 'offline' | 'unknown';
@@ -175,6 +198,96 @@ export interface RegistryCredential {
 export interface RegistryCredentialBody {
 	username: string;
 	password: string;
+}
+
+// ---- Service catalog -----------------------------------------------------
+
+/** A text in every dashboard language. */
+export interface LocalizedText {
+	en: string;
+	es: string;
+}
+
+export type TemplateCategory =
+	| 'database'
+	| 'automation'
+	| 'cms'
+	| 'analytics'
+	| 'monitoring'
+	| 'storage'
+	| 'devtools'
+	| 'security'
+	| 'communication'
+	| 'productivity'
+	| 'ai'
+	| 'search'
+	| 'messaging'
+	| 'admin';
+
+/** A value the user gives when instantiating a template. */
+export interface TemplateInput {
+	key: string;
+	kind: 'text' | 'email';
+	label: LocalizedText;
+	required: boolean;
+	default: string | null;
+}
+
+/** One service a template creates. */
+export interface TemplateService {
+	name: string;
+	image: string;
+	port: number | null;
+	/** Whether it gets the domain (HTTPS through Caddy). */
+	public: boolean;
+	depends_on: string[];
+	/** URL scheme of a service clients connect to (databases), else `null`. */
+	connection: string | null;
+}
+
+/** `GET /templates/{id}`. */
+export interface Template {
+	id: string;
+	name: string;
+	/** One of `TemplateCategory`; unknown values are shown as they are. */
+	category: string;
+	description: LocalizedText;
+	notes: LocalizedText | null;
+	website: string;
+	docs: string;
+	tags: string[];
+	/** True when a service is public: instantiating it requires a domain. */
+	needs_domain: boolean;
+	inputs: TemplateInput[];
+	/** Names of the secrets generated at instantiation (never values). */
+	secrets: string[];
+	services: TemplateService[];
+}
+
+/** Body of `POST /templates/{id}/instantiate`. */
+export interface InstantiateBody {
+	project: string;
+	display_name?: string;
+	domain?: string;
+	node?: string;
+	inputs?: Record<string, string>;
+}
+
+/** A generated secret: its value appears in this response only. */
+export interface GeneratedSecret {
+	name: string;
+	value: string;
+	/** Where it is used, as `service/VARIABLE`. */
+	used_by: string[];
+}
+
+/** `201` answer of `POST /templates/{id}/instantiate`. */
+export interface Instantiation {
+	project: Project;
+	services: Service[];
+	secrets: GeneratedSecret[];
+	/** Services grouped in levels, deployed one level after another. */
+	deploy_order: string[][];
 }
 
 export type DeploymentStatus =
