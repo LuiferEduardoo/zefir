@@ -12,9 +12,9 @@ use crate::{
     AlertChannel, AlertChannelId, AlertRecord, ApiToken, ApiTokenId, AuditEntry, Deployment,
     DeploymentEvent, DeploymentId, DomainId, EnrollToken, EnrollTokenId, EnvKey, Hostname,
     ImageRef, Node, NodeCertificate, NodeId, NodeName, NodeRecord, NodeStatus, NodeTag, Project,
-    ProjectId, ProjectName, Release, ReleaseId, RolloutId, SealedSecret, Secret, SecretScope,
-    Service, ServiceDomain, ServiceId, ServiceInstance, ServiceName, Session, SessionId, Timestamp,
-    User, UserId, Username,
+    ProjectId, ProjectName, RegistryCredential, RegistryHost, Release, ReleaseId, RolloutId,
+    SealedSecret, Secret, SecretScope, Service, ServiceDomain, ServiceId, ServiceInstance,
+    ServiceName, Session, SessionId, Timestamp, User, UserId, Username,
 };
 
 /// A persistence failure.
@@ -117,6 +117,22 @@ pub trait SecretRepository: Send + Sync {
     async fn list(&self, scope: SecretScope) -> Result<Vec<Secret>, RepositoryError>;
     /// Deletes a secret; returns `false` if it did not exist.
     async fn delete(&self, scope: SecretScope, key: &EnvKey) -> Result<bool, RepositoryError>;
+}
+
+/// Stores [`RegistryCredential`]s (sealed). Hosts are unique.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait RegistryCredentialRepository: Send + Sync {
+    /// Inserts a credential, or replaces the username and sealed password of
+    /// the credential with the same host (keeping its id and creation time).
+    async fn upsert(&self, credential: &RegistryCredential) -> Result<(), RepositoryError>;
+    /// Loads the credential of a host.
+    async fn get(&self, host: &RegistryHost)
+    -> Result<Option<RegistryCredential>, RepositoryError>;
+    /// Lists every credential, ordered by host.
+    async fn list(&self) -> Result<Vec<RegistryCredential>, RepositoryError>;
+    /// Deletes the credential of a host; returns `false` if there was none.
+    async fn delete(&self, host: &RegistryHost) -> Result<bool, RepositoryError>;
 }
 
 /// Stores [`Release`]s.

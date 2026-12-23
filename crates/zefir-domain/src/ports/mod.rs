@@ -49,9 +49,9 @@ pub use proxy::{
 pub use repository::{
     AlertChannelRepository, AlertQuery, AlertRepository, ApiTokenRepository, AuditRepository,
     DeploymentRepository, DomainRepository, EnrollTokenRepository, InstanceRepository,
-    MetricRollupRepository, NodeRepository, ProjectRepository, ReleaseRepository, RepositoryError,
-    SecretRepository, ServiceRepository, SessionRepository, ShedStateRepository, UserRepository,
-    WebhookRepository,
+    MetricRollupRepository, NodeRepository, ProjectRepository, RegistryCredentialRepository,
+    ReleaseRepository, RepositoryError, SecretRepository, ServiceRepository, SessionRepository,
+    ShedStateRepository, UserRepository, WebhookRepository,
 };
 pub use runtime::{
     BindMount, ContainerEvent, ContainerEventKind, ContainerId, ContainerInfo, ContainerRuntime,
@@ -75,9 +75,9 @@ pub use {
         MockAlertChannelRepository, MockAlertRepository, MockApiTokenRepository,
         MockAuditRepository, MockDeploymentRepository, MockDomainRepository,
         MockEnrollTokenRepository, MockInstanceRepository, MockMetricRollupRepository,
-        MockNodeRepository, MockProjectRepository, MockReleaseRepository, MockSecretRepository,
-        MockServiceRepository, MockSessionRepository, MockShedStateRepository, MockUserRepository,
-        MockWebhookRepository,
+        MockNodeRepository, MockProjectRepository, MockRegistryCredentialRepository,
+        MockReleaseRepository, MockSecretRepository, MockServiceRepository, MockSessionRepository,
+        MockShedStateRepository, MockUserRepository, MockWebhookRepository,
     },
     runtime::MockContainerRuntime,
     secrets::{MockPasswordHasher, MockSecretCipher},

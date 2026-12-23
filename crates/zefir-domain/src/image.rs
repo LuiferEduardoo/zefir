@@ -75,6 +75,13 @@ impl ImageRef {
         }
     }
 
+    /// The registry the image is pulled from (`docker.io` for references
+    /// without a registry host); see [`crate::RegistryHost::of_image`].
+    #[must_use]
+    pub fn registry_host(&self) -> Option<crate::RegistryHost> {
+        crate::RegistryHost::of_image(self)
+    }
+
     /// Returns `true` if the reference pins a content digest (`@sha256:...`).
     #[must_use]
     pub fn has_digest(&self) -> bool {

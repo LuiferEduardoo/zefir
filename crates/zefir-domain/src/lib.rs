@@ -30,6 +30,7 @@ mod outbox;
 mod placement;
 mod probe;
 mod project;
+mod registry;
 mod release;
 mod rollout;
 mod secret;
@@ -60,7 +61,7 @@ pub use error::ValidationError;
 pub use hostname::Hostname;
 pub use id::{
     AlertChannelId, AlertId, ApiTokenId, CommandId, DeploymentId, DomainId, EnrollTokenId, NodeId,
-    ProjectId, ReleaseId, RolloutId, SecretId, ServiceId, SessionId, UserId,
+    ProjectId, RegistryCredentialId, ReleaseId, RolloutId, SecretId, ServiceId, SessionId, UserId,
 };
 pub use image::ImageRef;
 pub use instance::ServiceInstance;
@@ -72,6 +73,10 @@ pub use outbox::{
 pub use placement::{NodeView, Placement, PlacementError, PlacementTargets, resolve};
 pub use probe::{ProbeKind, ProbeSpec};
 pub use project::Project;
+pub use registry::{
+    DOCKER_HUB, MAX_REGISTRY_PASSWORD_LEN, MAX_REGISTRY_USERNAME_LEN, RegistryAuth,
+    RegistryCredential, RegistryHost, validate_registry_password, validate_registry_username,
+};
 pub use release::{DeployTrigger, Deployment, DeploymentEvent, DeploymentStatus, Release};
 pub use rollout::RolloutStatus;
 pub use secret::{EnvKey, SealedSecret, Secret, SecretRef, SecretScope, SecretValue};

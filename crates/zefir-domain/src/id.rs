@@ -98,6 +98,11 @@ define_id!(
     "secret id"
 );
 define_id!(
+    /// Identifies a [`crate::RegistryCredential`].
+    RegistryCredentialId,
+    "registry credential id"
+);
+define_id!(
     /// Identifies an [`crate::ApiToken`].
     ApiTokenId,
     "api token id"
