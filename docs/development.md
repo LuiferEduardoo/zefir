@@ -101,6 +101,14 @@ by name, and check a new or changed template with
 `ZEFIR_CATALOG_TEMPLATE=<id> cargo test -p zefir-control --test catalog_e2e -- --ignored catalog_template_from_env`.
 On a machine short of disk space, remove the images they pulled afterwards.
 
+The build test (`crates/zefir-agent/tests/build_e2e.rs`, run it with
+`cargo test -p zefir-agent --test build_e2e -- --ignored`) builds a tiny
+Dockerfile from a local source fixture with BuildKit (no network: its base
+images `busybox` and `traefik/whoami` must be present or pullable once),
+deploys it behind the test Caddy, then removes the image and **only the build
+cache records it created** (BuildKit cache records carry no labels: the test
+compares the cache before and after and prunes the new records by id).
+
 To remove leftovers from an interrupted run:
 
 ```bash
