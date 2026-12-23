@@ -1,6 +1,6 @@
 # 0006 — One-click service catalog
 
-**Status: APPROVED (2026-12-22) by the owner ("a Coolify-style one-click service catalog, written from scratch"). Implementation in progress (see Delivery).**
+**Status: APPROVED (2026-12-22) by the owner ("a Coolify-style one-click service catalog, written from scratch"). Units 1–8 implemented. Nine templates ran against real Docker (see Verification); the others are verified against their official docs and registries only.**
 
 ## Context
 
@@ -118,7 +118,7 @@ Instantiation requires the `admin` scope (it creates projects and secrets, like 
 
 Verified on 2026-12-22 against each project's official docs and registry (tag existence checked through the registry APIs).
 
-Databases: PostgreSQL, MySQL, MariaDB, Redis, Valkey, MongoDB, ClickHouse. Plus: RabbitMQ, Meilisearch, Typesense, Adminer, pgAdmin, Ollama, Open WebUI, WordPress, Ghost, Directus, n8n, Activepieces, Plausible CE, Umami, Nextcloud, Mattermost, Keycloak, Metabase, Listmonk, NocoDB, Docmost, Wiki.js, Uptime Kuma, Grafana, Prometheus, Gitea, Forgejo, Vaultwarden, ntfy, Gotify, Memos, linkding, Stirling-PDF, IT-Tools, SearXNG, Baserow (the final list, with skips, is recorded below as it lands).
+42 templates. Databases: PostgreSQL, MySQL, MariaDB, Redis, Valkey, MongoDB, ClickHouse. Plus: RabbitMQ, Meilisearch, Typesense, Adminer, pgAdmin, Ollama, Open WebUI, WordPress, Ghost, Directus, n8n, Activepieces, Plausible CE, Nextcloud, Mattermost, Keycloak, Metabase, listmonk, NocoDB, Docmost, Wiki.js, Uptime Kuma, Grafana, Prometheus, Gitea, Forgejo, Vaultwarden, ntfy, Gotify, Memos, linkding, Stirling-PDF, IT-Tools, SearXNG, Baserow. Images and tags: `docs/catalog.md#templates`.
 
 Skipped (with reason):
 
@@ -126,6 +126,8 @@ Skipped (with reason):
 |---|---|
 | MinIO | No maintained official image: community images stopped in October 2025, `minio/minio` is gone from Docker Hub and the GitHub repository is archived. |
 | Strapi, PocketBase | No official Docker image (Strapi is a framework you build into your own image; PocketBase's docs say it has none). |
+| Outline | Needs an external sign-in provider (OIDC, Slack, Google, SAML): no local accounts. |
+| Umami | Fixed default login `admin` / `umami` that no variable changes (same rule as Mealie and Kanboard). |
 | Appwrite, Supabase | Many services, several public routes and (Appwrite) the Docker socket for functions. |
 | Portainer, Dozzle, Watchtower | Need the Docker socket, which Zefir never exposes. |
 | Mealie, Kanboard | Fixed default admin password that no env variable changes: a public admin with a known password until someone logs in. |
@@ -138,20 +140,21 @@ Skipped (with reason):
 
 Each line is one atomic commit that builds with `CARGO_BUILD_JOBS=4` and passes fmt, clippy and tests. Docs ship with the code they describe.
 
-1. `docs(plans)`: this plan.
-2. `feat(domain)`: `Service.command` end to end (domain validation, `cp.db` migration, agent desired state, protocol, container spec, API body/DTO, CLI model). Tests: validation, repository round-trip, wire round-trip, the service container runs the command (fake runtime), API keep/replace. Docs: `api.md`, `deployments.md`.
-3. `feat(control)`: `ServiceConnection` (domain + `cp.db` column + DTO).
-4. `feat(control)`: catalog format, loader, the templates, validation tests, `GET /templates[/{id}]`. Docs: `catalog.md`, `api.md`.
-5. `feat(control)`: instantiation (secrets, project secrets, dependency-ordered deploys, rollback on failure), `POST /templates/{id}/instantiate`, audit action. Tests: API and use case with the recording fake agent and the in-process agent with the fake runtime (ordering, secrets once, project secret URL, conflict, invalid input, failure stops the chain, non-admin `403`).
-6. `feat(cli)`: `zefir catalog`. Docs: `cli.md`.
-7. `feat(web)`: New service (three paths), catalog grid/detail/form/progress, connection card, i18n. Docs: `dashboard.md`.
-8. `test(control)`: Docker integration tests (`#[ignore]`): PostgreSQL, Redis, WordPress + MySQL, Uptime Kuma instantiated against the real agent, Docker and a test Caddy; healthy and reachable; cleanup. README features.
+1. ✅ `docs(plans)`: this plan.
+2. ✅ `feat(domain)`: `Service.command` end to end (domain validation, `cp.db` migration, agent desired state, protocol, container spec, API body/DTO, CLI model). Tests: validation, repository round-trip, wire round-trip, the service container runs the command (fake runtime), API keep/replace. Docs: `api.md`, `deployments.md`.
+3. ✅ `feat(control)`: `ServiceConnection` (domain + `cp.db` column + DTO).
+4. ✅ `feat(control)`: catalog format, loader, the templates, validation tests, `GET /templates[/{id}]`. Docs: `catalog.md`, `api.md`.
+5. ✅ `feat(control)`: instantiation (secrets, project secrets, dependency-ordered deploys, rollback on failure), `POST /templates/{id}/instantiate`, audit action. Tests: API and use case with the recording fake agent and the in-process agent with the fake runtime (ordering, secrets once, project secret URL, conflict, invalid input, failure stops the chain, non-admin `403`).
+6. ✅ `feat(cli)`: `zefir catalog`. Docs: `cli.md`.
+7. ✅ `feat(web)`: New service (three paths), catalog grid/detail/form/progress, connection card, i18n. Docs: `dashboard.md`.
+8. ✅ `test(control)`: Docker integration tests (`#[ignore]`): PostgreSQL, Redis, WordPress + MySQL, Uptime Kuma instantiated against the real agent, Docker and a test Caddy; healthy and reachable; cleanup. README features.
 
 ## Verification
 
 - fmt, clippy, workspace tests before every commit; `npm run check/test/build` for unit 7.
 - Integration tests by name with `-- --ignored`.
-- Not verifiable here: every template on a real server; only the integration subset runs real images.
+- Ran against real Docker and a test Caddy on 2026-12-23 (all passed): `catalog_postgresql_accepts_the_generated_password`, `catalog_redis_requires_the_generated_password`, `catalog_wordpress_reaches_its_database_behind_caddy`, `catalog_uptime_kuma_is_served_on_its_domain`, and `catalog_template_from_env` for Valkey, ntfy, Vaultwarden, Gitea and Memos. The images pulled were removed afterwards (the development machine's host disk is nearly full).
+- Not verified here: the other 33 templates on real Docker (checked against official docs and registry APIs only), a real server with Let's Encrypt, and the dashboard in a browser (vitest, `svelte-check` and the build only).
 
 ## Risks
 
@@ -161,7 +164,15 @@ Each line is one atomic commit that builds with `CARGO_BUILD_JOBS=4` and passes 
 
 ## Deviations
 
-(recorded as implementation proceeds)
+- **Umami and Outline skipped** (see the table): Umami ships a fixed `admin`/`umami` login, Outline has no local accounts.
+- **Redis**: the official image reads no password variable, so the template runs `sh -c 'exec docker-entrypoint.sh redis-server --requirepass "$REDIS_PASSWORD"'` with `REDIS_PASSWORD` a sealed secret: the password never appears in the (plain) command, and the image's entrypoint still drops root. The Redis caches inside app templates (Activepieces, Docmost, NocoDB, Nextcloud) have no password; they are reachable from their project only (documented).
+- **PostgreSQL 18.7** for the standalone template and the apps (19.0 was a month old and several apps document 18); Plausible keeps the Postgres 16 / ClickHouse 24.12 its official compose pins.
+- **`command` keeps on absent** in a `PUT` (like `volumes`), so the dashboard's service form never drops a catalog service's command; `[]` removes it.
+- **A service with a `connection` may be public** (RabbitMQ: management UI public, AMQP internal on `connection.port = 5672`); the rule "databases are `stop-first`" still applies.
+- **`notes`** (localized) was added to the format: what to do after deploying (first sign-up, default users, limits), shown in the dashboard and the CLI.
+- **Catalog reads need `admin`** like the rest of the catalog routes (the plan said so; recorded because listing templates reveals nothing sensitive and could be `read` later).
+- **`catalog_template_from_env`**: an extra ignored test deploys any template named by `ZEFIR_CATALOG_TEMPLATE`, for checking new or updated templates.
+- **Found while testing**: the official `postgres` image trusts loopback connections, so the integration test checks the password through the project network (`db:5432`), which also exercises service-name resolution.
 
 ## Follow-ups
 
