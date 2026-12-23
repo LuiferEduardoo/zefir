@@ -38,7 +38,7 @@ set -eu
 # The version this script installs by default: the workspace version, kept in
 # sync by a test in zefir-control (the Control Plane serves this script, so a
 # node gets the agent matching its Control Plane).
-DEFAULT_VERSION="0.1.0"
+DEFAULT_VERSION="0.2.0"
 DEFAULT_RELEASE_URL="https://github.com/LuiferEduardoo/zefir/releases/download"
 LATEST_SCRIPT_URL="https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh"
 DOCKER_SCRIPT_URL="https://get.docker.com"

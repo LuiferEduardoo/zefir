@@ -4317,7 +4317,7 @@ dependencies = [
 
 [[package]]
 name = "zefir-adapters"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -4348,7 +4348,7 @@ dependencies = [
 
 [[package]]
 name = "zefir-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4381,7 +4381,7 @@ dependencies = [
 
 [[package]]
 name = "zefir-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "assert_cmd",
  "async-trait",
@@ -4409,7 +4409,7 @@ dependencies = [
 
 [[package]]
 name = "zefir-control"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4450,7 +4450,7 @@ dependencies = [
 
 [[package]]
 name = "zefir-domain"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "futures-core",
@@ -4463,7 +4463,7 @@ dependencies = [
 
 [[package]]
 name = "zefir-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "prost",
  "protoc-bin-vendored",
