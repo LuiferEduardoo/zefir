@@ -1,6 +1,6 @@
 # 0007 — Self-update
 
-**Status: APPROVED (2026-12-23) by the owner ("Zefir updates itself when a new release is published, like Coolify"). Implementation in progress.**
+**Status: APPROVED (2026-12-23) by the owner ("Zefir updates itself when a new release is published, like Coolify"). Units 1–10 implemented. Not run on a real systemd host or against a real release yet (see Verification).**
 
 ## Context
 
@@ -129,26 +129,60 @@ A banner on every page when an update is available (links to Settings → Update
 - `deploy/systemd/zefir-updater.{path,service}` are installed by `zefir install` (both modes) and by `install.sh` (piped agent mode, which now also installs `zefir`, the updater's binary), with `/var/lib/zefir/update` (`0770 root:zefir`) and `/var/lib/zefir-updater` (`0750 root:zefir`); `systemctl enable --now zefir-updater.path`.
 - v0.1.0 has no updater: **one manual re-run of `install.sh`** (the same command as the first install, or `zefir install` after installing the new binaries) on every node installs the units; from then on updates are automatic or one click. Documented in `installation.md#upgrading`.
 
+## Verification level (decision)
+
+- **Implemented**: `SHA256SUMS` and binaries over HTTPS from `github.com` release assets, the same trust as `install.sh` (TLS + GitHub), plus the `--version` check.
+- **Not implemented: Sigstore attestation verification.** The maintained Rust implementation, `sigstore` 0.16, describes itself as experimental; verifying a GitHub attestation bundle needs its `bundle` feature, which pulls signing, Fulcio, OAuth/OpenID Connect (`openidconnect`, `webbrowser`) and the TUF client (`tough`) into a root process, or a hand-written verifier of DSSE envelopes, Fulcio chains, Rekor inclusion proofs and the trust root. Both are out of proportion for this plan. **Residual risk**: whoever can publish a release on `LuiferEduardoo/zefir` (a stolen maintainer session or a leaked token with `contents: write`) can publish binaries whose `SHA256SUMS` match; attestations would additionally require a run of the release workflow. Mitigations: `notify` is the default (a human looks at the release first), automatic mode is opt-in, operators can verify with `gh attestation verify` before applying. Recorded as open decision 1.
+
+### API (`docs/api.md`)
+
+- `GET /api/v1/update` (`read`): `{current_version, latest: {version, name, notes, url, published_at, installable}|null, available, major_upgrade, checked_at, check_error, settings: {mode, window: {start, end}}, next_window_at, updater_installed, request: {version, requested_at}|null, last_run: {id, from, to, phase, error, started_at, updated_at}|null, agents: [{node, version, state, error}]}`.
+- `POST /api/v1/update/check` (`admin`, audited `update.check`): checks now, answers the same object.
+- `PUT /api/v1/update/settings` (`admin`, audited `update.settings_set`): `{mode, window: {start, end}}`.
+- `POST /api/v1/update/apply` (`admin`, audited `update.apply`): applies the latest release (`202`), or starts the agent rollout when only agents lag; `409` when up to date, on a major upgrade, while a deployment runs or a request is pending; `503` when the updater is not installed on this host.
+
+### CLI (`docs/cli.md`)
+
+`zefir update status`, `zefir update check`, `zefir update apply [--yes]`, `zefir update settings [--mode automatic|notify|off] [--window HH:MM-HH:MM]`, and `zefir update apply-staged` (root only, run by `zefir-updater.service`; flags for tests: `--request`, `--state-dir`, `--bin-dir`, `--release-url`, `--control-config`).
+
+### Dashboard (`docs/dashboard.md`)
+
+A banner on every page when an update is available (links to Settings → Updates), and Settings → Updates: current and latest version, release notes (plain text, never rendered as HTML), "Check now", "Apply now" (confirmation), the last run, the agents, and the mode/window form. English and Spanish.
+
+### Installers and the upgrade path from v0.1.0
+
+- `deploy/systemd/zefir-updater.{path,service}` are installed by `zefir install` (both modes) and by `install.sh` (piped agent mode, which now also installs `zefir`, the updater's binary), with `/var/lib/zefir/update` (`0770 root:zefir`) and `/var/lib/zefir-updater` (`0750 root:zefir`); `systemctl enable --now zefir-updater.path`.
+- v0.1.0 has no updater: **one manual re-run of `install.sh`** (the same command as the first install, or `zefir install` after installing the new binaries) on every node installs the units; from then on updates are automatic or one click. Documented in `installation.md#upgrading`.
+
 ## Delivery
 
 Each line is one atomic commit that builds with `CARGO_BUILD_JOBS=4` and passes fmt, clippy and tests. Docs ship with the code they describe.
 
-1. `docs(plans)`: this plan.
-2. `feat(domain)`: `update` module: `Version`, `UpdateMode`, `MaintenanceWindow`, `UpdatePolicy::decide`, `ReleaseInfo`, request-file parsing, `UpdatePhase`/`UpdateRun` state machine, ports `ReleaseFeed` and `UpdateRepository`. Tests: semver order and parsing, window containment and next opening with a manual clock (wrapping midnight), every decision branch, every legal and illegal transition, request validation (injection attempts).
-3. `feat(adapters)`: `update` feature: GitHub Releases client (`ReleaseFeed`), `SHA256SUMS` parsing and verification, verified downloads; `SqliteUpdateRepository` and migration `0017`. Tests: the client against a local mock server (latest, draft/prerelease refusal, notes truncation, errors), checksum mismatch refusal, repository round trip.
-4. `feat(cli)`: `zefir update apply-staged`. Tests with temp directories, a local mock release server, fake `systemctl` and health probes: success, checksum mismatch changes nothing, symlinked/oversized/invalid requests refused, downgrade refused, failed health rolls back, failed rollback reports `failed`. Docs: `updates.md`, `security.md`.
-5. `feat(deploy)`: updater units; `zefir install` and `install.sh` install them and the directories; piped agent installs get `zefir`. Tests: `steps.rs`, `install_script.rs` (units identical to `deploy/systemd/`, directories, enable). Docs: `installation.md` (upgrading), `multi-server.md`.
-6. `feat(control)`: update service: `[updates]` configuration, periodic check, scheduler, request file, status file at startup, API, audit actions. Tests: API (scopes, audit, settings validation, apply refusals, check with a fake feed), scheduler with a manual clock. Docs: `api.md`, `configuration.md`, `updates.md`.
-7. `feat(control)`: agent updates over the fleet (protocol fields, agent command, sequential rollout). Tests: wire round trips, agent refuses newer-than-CP and invalid versions and writes the request, rollout order/skip/stop with fake agents. Docs: `updates.md`, `multi-server.md`.
-8. `feat(cli)`: `zefir update status|check|apply|settings`. Tests against a fake API. Docs: `cli.md`.
-9. `feat(web)`: banner and Settings → Updates, i18n EN/ES. Tests: vitest. Docs: `dashboard.md`, README features.
-10. `docs(plans)`: progress, deviations, verification.
+1. ✅ `docs(plans)`: this plan.
+2. ✅ `feat(domain)`: `update` module: `Version`, `UpdateMode`, `MaintenanceWindow`, `UpdatePolicy::decide`, `ReleaseInfo`, request-file parsing, `UpdatePhase`/`UpdateRun` state machine, ports `ReleaseFeed` and `UpdateRepository`. Tests: semver order and parsing, window containment and next opening with a manual clock (wrapping midnight), every decision branch, every legal and illegal transition, request validation (injection attempts).
+3. ✅ `feat(adapters)`: `update` feature: GitHub Releases client (`ReleaseFeed`), `SHA256SUMS` parsing and verification, verified downloads; `SqliteUpdateRepository` and migration `0017`. Tests: the client against a local mock server (latest, draft/prerelease refusal, notes truncation, errors), checksum mismatch refusal, repository round trip.
+4. ✅ `feat(cli)`: `zefir update apply-staged`. Tests with temp directories, a local mock release server, fake `systemctl` and health probes: success, checksum mismatch changes nothing, symlinked/oversized/invalid requests refused, downgrade refused, failed health rolls back, failed rollback reports `failed`. Docs: `updates.md`, `security.md`.
+5. ✅ `feat(deploy)`: updater units; `zefir install` and `install.sh` install them and the directories; piped agent installs get `zefir`. Tests: `steps.rs`, `install_script.rs` (units identical to `deploy/systemd/`, directories, enable). Docs: `installation.md` (upgrading), `multi-server.md`.
+6. ✅ `feat(control)`: update service: `[updates]` configuration, periodic check, scheduler, request file, status file at startup, API, audit actions. Tests: API (scopes, audit, settings validation, apply refusals, check with a fake feed), scheduler with a manual clock. Docs: `api.md`, `configuration.md`, `updates.md`.
+7. ✅ `feat(control)`: agent updates over the fleet (protocol fields, agent command, sequential rollout). Tests: wire round trips, agent refuses newer-than-CP and invalid versions and writes the request, rollout order/skip/stop with fake agents. Docs: `updates.md`, `multi-server.md`.
+8. ✅ `feat(cli)`: `zefir update status|check|apply|settings`. Tests against a fake API. Docs: `cli.md`.
+9. ✅ `feat(web)`: banner and Settings → Updates, i18n EN/ES. Tests: vitest. Docs: `dashboard.md`, README features.
+10. ✅ `docs(plans)`: progress, deviations, verification.
 
 ## Verification
 
-- fmt, clippy, workspace tests before every commit; `npm run check/test/build` for unit 9.
-- No test performs a real network call: GitHub is a local mock server, downloads come from a local server or `file://`.
-- Not verifiable here: the units on a real systemd host (the development machine runs WSL without root), a real GitHub release (none newer than v0.1.0 exists), aarch64.
+- fmt, clippy (`-D warnings`) and the workspace tests before every commit; `npm run check`, `npm run test` (255 tests) and `npm run build` for unit 9. The last full workspace run: 1 157 tests passed, 0 failed (Docker integration tests stay `#[ignore]`d; none was added).
+- No test performs a real network call: GitHub is a local axum server (`update_feed.rs`), the updater downloads from `file://` releases, the fleet runs over in-memory duplex pipes.
+- New tests: domain (`update.rs`: semver, windows with a manual clock, scheduler, request parsing, state machine), adapters (`update_feed.rs`, `sqlite_updates.rs`, checksums, status codec, request writer), updater (`updater/tests.rs`: success, checksum mismatch, wrong `--version`, invalid/symlinked/FIFO-like/directory requests, symlinked request directory, downgrade, unhealthy → rollback, restart loop → rollback, failed rollback, fake `systemctl`), installers (`steps.rs`, `install.rs`, `install_script.rs`), Control Plane (`update_api.rs`: scopes, audit, check, settings, apply refusals, automatic window, rolled-back runs, request expiry; `update_fleet.rs`: sequential rollout, skips, stop on failure, retry after the Control Plane's own update), agent (`UpdateAgent` limits, restart leaves containers alone, wire round trips and old peers), CLI (`update status|check|apply|settings`), dashboard (banner, summary, settings form, agents table, EN/ES).
+- **Not verified here**: the units on a real systemd host (`PathExists` triggering, the sandbox of `zefir-updater.service` letting `systemctl restart` through, setgid inheritance of `status.json`) — the development machine runs WSL without root; a real GitHub release (none newer than v0.1.0 exists, so the GitHub API answer is only checked against its documented shape); aarch64; the dashboard in a browser (vitest, `svelte-check` and the build only).
+
+### Manual checklist (before relying on automatic mode)
+
+- [ ] Fresh install from the release that ships this plan: `systemctl status zefir-updater.path` active; `/var/lib/zefir/update` `0770 root:zefir`, `/var/lib/zefir-updater` `2750 root:zefir`.
+- [ ] Publish a test release one patch above; **Check now** shows it; **Apply now**: `journalctl -u zefir-updater` walks every phase, the dashboard comes back on the new version, `*.previous` exist, a running service never restarted (`docker ps` uptime).
+- [ ] A broken release (e.g. a `zefir-control` that exits at once, checksums valid): the updater rolls back, the dashboard shows `rolled_back`, automatic mode does not retry it.
+- [ ] Two nodes: the agent updates after the Control Plane; one node offline is reported and catches up later with **Apply now**.
+- [ ] Upgrade from v0.1.0 by re-running `install.sh` on each node.
 
 ## Risks
 
@@ -157,6 +191,14 @@ Each line is one atomic commit that builds with `CARGO_BUILD_JOBS=4` and passes 
 - **Disk space**: staging holds up to three binaries (~60 MB) plus `.previous` copies next to the targets.
 - **Clock skew** only shifts the window.
 - **Two Control Planes** never share a host; one updater per host.
+
+## Follow-ups
+
+- Verify Sigstore attestations (open decision 1) or at least pin the release workflow identity.
+- Reduce the updater's capabilities (`CapabilityBoundingSet`) once `systemctl restart` is confirmed to work without them on a real host.
+- Persist the agent rollout results in `cp.db`.
+- A health probe for HTTPS `listen` setups (an operator-provided health URL).
+- The workspace version: the docs say self-update works "from 0.2 on"; the next release must be at least 0.2.0 (or the docs adjusted).
 
 ## Open decisions for the owner
 
@@ -167,3 +209,15 @@ Each line is one atomic commit that builds with `CARGO_BUILD_JOBS=4` and passes 
 ## Deviations
 
 Recorded while implementing.
+
+| # | Plan | Implemented | Why |
+|---|---|---|---|
+| 1 | The updater opens the request with `O_NOFOLLOW`. | It opens the **directory** with `O_DIRECTORY\|O_NOFOLLOW` too, then the file with `openat` and deletes it with `unlinkat` (separate commit `fix(cli)`). | The `zefir` user owns `/var/lib/zefir` and could replace `update/` with a symlink, making root read and delete a file named `request` elsewhere. |
+| 2 | Health: units active, `NRestarts` unchanged, `/healthz` for `zefir-control`. | `/healthz` only when `zefir.toml` has no `[tls]` and a loopback or unspecified `listen` (what `zefir install` writes); otherwise unit state only. | The root updater must not skip TLS verification or guess certificates. |
+| 3 | `[updates]` with `check` and the interval. | Also `api_url`, `request_file`, `status_file`, `trigger_unit`. | Tests and unusual layouts; the request path must match the path unit. |
+| 4 | Not planned. | A request the updater does not pick up within an hour is forgotten and its file removed. | A host without the units (or with them stopped) would otherwise block every later update. |
+| 5 | Agents follow after the Control Plane's success. | Tried at every scheduler tick for 30 minutes after the success, and in automatic mode inside the window whenever agents lag. | Agents reconnect after the Control Plane's restart; a one-shot attempt at the first tick found none. Nodes offline during a rollout catch up later. |
+| 6 | `GET /update` fields. | Also `status`, `check_enabled`, `skipped_version`, `agents_updating`. | The dashboard and CLI need them. |
+| 7 | `/var/lib/zefir-updater` `0750 root:zefir`. | `2750` (setgid), and `zefir install` now sets a directory's ownership **before** its mode. | `status.json` is written by root: the setgid bit gives it the `zefir` group so the services can read it; a group change can clear setgid. |
+| 8 | Not planned. | The agent rollout state lives in memory. | A restart of the Control Plane forgets a failed node's error; the node then shows `behind` again. Acceptable for now (follow-up). |
+| 9 | `install.sh` piped agent mode installs `zefir` (as planned) — consequence. | The `install_script.rs` fixture publishes `zefir` for every target, and the CI smoke script expects the updater units. | Required by the change. |
