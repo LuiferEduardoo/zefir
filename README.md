@@ -29,6 +29,7 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 - Templates never need the Docker socket, privileged containers or host paths. See [docs/catalog.md](docs/catalog.md).
 
 ### Deploys & CI/CD
+- **Build from GitHub, like Coolify**: connect GitHub once (a private GitHub App created for you), pick a repository and a branch, and every `git push` is built on the server with BuildKit (build arguments, build secrets) and deployed blue-green; live build logs with secrets redacted, "Deploy latest commit", rollback to any previous build. See [docs/github.md](docs/github.md).
 - **Secure deploy webhook** for GitHub Actions (HMAC-SHA256 signature + replay protection).
 - **Zero-downtime blue-green deploys**: start the new container, wait for it to be healthy, atomically switch traffic in Caddy, then gracefully drain the old one.
 - **Automatic and manual rollback** to previous releases.
@@ -210,7 +211,8 @@ See [`docs/development.md`](docs/development.md) for details.
 - [Installation](docs/installation.md) — `install.sh` and `zefir install`: all-in-one or agent, flags, systemd units, enrollment tokens, uninstall, known limitations
 - [Migration](docs/migration.md) — taking over a Docker + nginx server: what is migrated and what needs review, port hand-over to Caddy, per-service cutover, backups, `zefir migrate rollback`/`finalize`
 - [Architecture](docs/architecture.md) — crates, ports, dependency rule, ownership
-- [Deployments](docs/deployments.md) — blue-green and stop-first pipelines, rollback, migrations, pruning, GitHub Actions
+- [Deployments](docs/deployments.md) — sources, blue-green and stop-first pipelines, rollback, migrations, pruning, GitHub Actions
+- [GitHub sources](docs/github.md) — connect GitHub (App manifest), install, build on push with BuildKit, build logs, limits, cleanup, security
 - [Monitoring & alerts](docs/monitoring.md) — metrics, health checks, crash loops, heartbeats, Telegram/Discord/Slack, alert catalog
 - [Priority Shedding](docs/shedding.md) — tiers, hysteresis, defaults, interactions with deploys and health checks, tuning
 - [Service catalog](docs/catalog.md) — one-click templates: using them, generated secrets, networking between services, the template format and how to add one

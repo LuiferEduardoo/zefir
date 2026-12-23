@@ -274,6 +274,29 @@ impl ControlPlane {
             .await
     }
 
+    /// Queues a new release of a locally built image: `tag` as its image,
+    /// pinned to `image_id` (its digest), on every placed node.
+    pub(super) async fn queue_pinned(
+        &self,
+        project: Project,
+        service: Service,
+        tag: ImageRef,
+        image_id: ImageRef,
+        trigger: DeployTrigger,
+    ) -> Result<Rollout, AppError> {
+        let mut release = Release::new(ReleaseId::generate(), service.id, tag, self.clock.now());
+        release.digest = Some(image_id);
+        self.queue(
+            project,
+            service,
+            release,
+            true,
+            trigger,
+            &PlacementTargets::all(),
+        )
+        .await
+    }
+
     async fn queue(
         &self,
         project: Project,

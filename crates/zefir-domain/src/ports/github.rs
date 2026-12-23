@@ -226,4 +226,8 @@ pub trait ImageBuilder: Send + Sync {
 
     /// Prunes the build cache down to `max_bytes`; returns the bytes freed.
     async fn prune_cache(&self, max_bytes: u64) -> Result<u64, BuildError>;
+
+    /// Removes a built image reference (never forced): `false` when it does
+    /// not exist or a container still uses it.
+    async fn remove_image(&self, image: &ImageRef) -> Result<bool, BuildError>;
 }

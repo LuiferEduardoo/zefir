@@ -25,12 +25,15 @@ use tracing_subscriber::EnvFilter;
 use zefir_adapters::caddy::CaddyGateway;
 use zefir_adapters::clock::SystemClock;
 use zefir_adapters::crypto::{Argon2idHasher, MasterKey, XChaChaCipher};
+use zefir_adapters::docker::{BuilderMode, ClassicLimits, DockerBuilder};
+use zefir_adapters::github::GithubClient;
 use zefir_adapters::notify::{HttpHeartbeatPinger, HttpNotifier};
 use zefir_adapters::pki::CertificateAuthority;
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
-    SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository,
-    SqliteEnrollTokenRepository, SqliteNodeRepository, SqlitePkiStore, SqlitePool,
+    SqliteAuditRepository, SqliteBuildRepository, SqliteDeploymentRepository,
+    SqliteDomainRepository, SqliteEnrollTokenRepository, SqliteGitSourceRepository,
+    SqliteGithubRepository, SqliteNodeRepository, SqlitePkiStore, SqlitePool,
     SqliteProjectRepository, SqliteRegistryCredentialRepository, SqliteReleaseRepository,
     SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository,
     SqliteUpdateRepository, SqliteUserRepository, SqliteWebhookRepository,
@@ -44,10 +47,11 @@ use zefir_agent::monitor::ExternalHeartbeat;
 use zefir_agent::node::{NodeLinks, NodeRuntime};
 use zefir_control::agent::{InProcessAgent, NodeAgent};
 use zefir_control::app::{
-    AuditEvent, ControlOptions, ControlPlane, EnrollmentPorts, LocalAgent, NewEnrollToken,
-    NewToken, Repositories, RepositoryWorkloads, UpdateFiles, UpdatePorts,
+    AuditEvent, BuildOptions, BuildPorts, ControlOptions, ControlPlane, EnrollmentPorts,
+    LocalAgent, NewEnrollToken, NewToken, Repositories, RepositoryWorkloads, UpdateFiles,
+    UpdatePorts,
 };
-use zefir_control::config::{Config, GrpcCertificate, GrpcSettings};
+use zefir_control::config::{BuilderKind, Config, GrpcCertificate, GrpcSettings};
 use zefir_control::edge::{DASHBOARD_ROUTE_INTERVAL, DashboardRoute, dashboard_route};
 use zefir_control::fleet::{FleetConfig, FleetPorts, FleetServer, ProgressPorts, ProgressSink};
 use zefir_control::grpc::{
@@ -542,6 +546,55 @@ fn update_ports(config: &Config, pool: &SqlitePool) -> Result<UpdatePorts> {
     })
 }
 
+/// GitHub sources and builds (`[github]`, `[builds]`): the GitHub API
+/// client and, with the embedded agent, the local Docker builder.
+fn build_ports(config: &Config, pool: &SqlitePool, with_agent: bool) -> Result<BuildPorts> {
+    let b = &config.builds;
+    let timeout = Duration::from_mins(b.timeout_mins);
+    let builder: Option<Arc<dyn zefir_domain::ports::ImageBuilder>> = if with_agent {
+        let mode = match b.builder {
+            BuilderKind::Buildkit => BuilderMode::BuildKit,
+            BuilderKind::Classic => BuilderMode::Classic,
+        };
+        let limits = ClassicLimits {
+            memory_bytes: b.memory_mib.saturating_mul(1 << 20),
+            cpus: b.cpus,
+        };
+        Some(Arc::new(
+            DockerBuilder::connect_local(mode, limits, timeout + Duration::from_mins(5))
+                .map_err(|e| anyhow::anyhow!("{e}"))?,
+        ))
+    } else {
+        None
+    };
+    let api = GithubClient::new(
+        &config.github.api_url,
+        Duration::from_secs(60),
+        Arc::new(SystemClock),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(BuildPorts {
+        github: Arc::new(SqliteGithubRepository::new(pool.clone())),
+        sources: Arc::new(SqliteGitSourceRepository::new(pool.clone())),
+        builds: Arc::new(SqliteBuildRepository::new(pool.clone())),
+        api: Arc::new(api),
+        builder,
+        options: BuildOptions {
+            web_url: config.github.web_url.clone(),
+            work_dir: config.build_dir(),
+            timeout,
+            max_source_bytes: b.max_source_mib.saturating_mul(1 << 20),
+            log_max_bytes: usize::try_from(b.log_max_kib.saturating_mul(1024))
+                .unwrap_or(usize::MAX),
+            cache_max_bytes: b.cache_max_gib.saturating_mul(1 << 30),
+            keep_images: b
+                .keep_images
+                .unwrap_or(config.node.deploy.retained_releases),
+            flush_interval: Duration::from_secs(2),
+        },
+    })
+}
+
 /// How often expired and idle sessions and expired enrollment tokens are
 /// deleted.
 const PURGE_INTERVAL: Duration = Duration::from_hours(1);
@@ -563,6 +616,11 @@ async fn purge_expired(app: Arc<ControlPlane>, shutdown: CancellationToken) {
                     Ok(0) => {}
                     Ok(count) => info!(count, "expired enrollment tokens purged"),
                     Err(err) => warn!(error = %err, "cannot purge enrollment tokens"),
+                }
+                match app.purge_github().await {
+                    Ok(0) => {}
+                    Ok(count) => info!(count, "old GitHub deliveries and states purged"),
+                    Err(err) => warn!(error = %err, "cannot purge GitHub deliveries"),
                 }
             }
         }
@@ -838,6 +896,9 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         .with_shutdown(shutdown.clone())
         .with_setup_token_sink(Arc::new(setup_token))
         .with_updates(update_ports(config, &pool)?);
+    if config.builds.enabled {
+        app = app.with_builds(build_ports(config, &pool, with_agent)?);
+    }
     if let Some(remote) = &remote {
         app = app.with_enrollment(enrollment_ports(
             config,
@@ -852,10 +913,7 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         let fleet = fleet_server(&pool, key_for_fleet, hub_for_fleet);
         serve_remote_agents(&app, remote, fleet, &mut tasks, &shutdown).await?;
     }
-    let recovered = app.recover().await?;
-    if recovered > 0 {
-        info!(count = recovered, "recovered interrupted deployments");
-    }
+    recover_interrupted(&app).await?;
     if app.issue_setup_token().await?.is_some() {
         // The operator needs it to create the first user from the dashboard;
         // it is single-use and dies with the process or the first user. Its
@@ -869,6 +927,7 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     }
     tasks.spawn(purge_expired(Arc::clone(&app), shutdown.clone()));
     tasks.spawn(Arc::clone(&app).run_updates(shutdown.clone()));
+    tasks.spawn(Arc::clone(&app).run_builds(shutdown.clone()));
     publish_dashboard(config, &app, &mut tasks, &shutdown).await?;
 
     listen(config, tls, Arc::clone(&app), with_agent, shutdown.clone()).await?;
@@ -880,6 +939,22 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     }
     info!("waiting for running deployments to finish");
     app.shutdown().await;
+    Ok(())
+}
+
+/// Cleans up the deployments and builds a previous process left running.
+async fn recover_interrupted(app: &ControlPlane) -> Result<()> {
+    let recovered = app.recover().await?;
+    if recovered > 0 {
+        info!(count = recovered, "recovered interrupted deployments");
+    }
+    let interrupted = app.recover_builds().await?;
+    if interrupted > 0 {
+        warn!(
+            count = interrupted,
+            "builds interrupted by the restart were marked failed"
+        );
+    }
     Ok(())
 }
 

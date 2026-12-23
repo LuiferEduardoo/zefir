@@ -6,13 +6,15 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 use zefir_domain::monitor::{HealthState, ServiceRef};
+use zefir_domain::ports::RepositoryInfo;
 use zefir_domain::{
-    ApiToken, AuditEntry, Deployment, DeploymentEvent, EnrollToken, Exposure, NodeId, NodeName,
-    NodeRecord, NodeTag, ProbeKind, Project, RegistryCredential, Release, Secret, SecretScope,
-    Service, ServiceDomain, Timestamp, User, Volume,
+    ApiToken, AuditEntry, Build, Deployment, DeploymentEvent, EnrollToken, Exposure, GitSource,
+    GithubInstallation, NodeId, NodeName, NodeRecord, NodeTag, ProbeKind, Project,
+    RegistryCredential, Release, Secret, SecretScope, Service, ServiceDomain, Timestamp, User,
+    Volume,
 };
 
-use crate::app::{NodeDetail, NodeInfo, Rollout, ServiceInstance};
+use crate::app::{AppView, NodeDetail, NodeInfo, Rollout, ServiceInstance};
 
 /// The placeholder shown instead of a secret value.
 pub const MASK: &str = "********";
@@ -88,6 +90,186 @@ pub struct ServiceDto {
     /// Each placed node's view of the service (`GET` of one service only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instances: Option<Vec<InstanceDto>>,
+    /// Where the image comes from: `{"type": "image"}` or the GitHub source.
+    pub source: SourceDto,
+    /// The last build of a service built from GitHub; `null` otherwise.
+    pub last_build: Option<BuildDto>,
+}
+
+/// A service's source.
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum SourceDto {
+    /// Images built elsewhere (CI), deployed by reference.
+    Image,
+    /// Built on the server from a GitHub repository.
+    Github(GitSourceDto),
+}
+
+/// A GitHub source.
+#[derive(Debug, Serialize)]
+pub struct GitSourceDto {
+    pub app_id: String,
+    pub installation_id: u64,
+    pub repository: String,
+    pub repository_id: u64,
+    pub branch: String,
+    pub dockerfile: String,
+    pub context: String,
+    pub build_args: std::collections::BTreeMap<String, String>,
+    pub build_secrets: Vec<String>,
+    pub auto_deploy: bool,
+}
+
+impl From<&GitSource> for GitSourceDto {
+    fn from(s: &GitSource) -> Self {
+        Self {
+            app_id: s.app_id.to_string(),
+            installation_id: s.installation_id,
+            repository: s.repository.to_string(),
+            repository_id: s.repository_id,
+            branch: s.branch.to_string(),
+            dockerfile: s.dockerfile.to_string(),
+            context: s.context.to_string(),
+            build_args: s
+                .build_args
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+            build_secrets: s.build_secrets.iter().map(ToString::to_string).collect(),
+            auto_deploy: s.auto_deploy,
+        }
+    }
+}
+
+/// A build.
+#[derive(Debug, Serialize)]
+pub struct BuildDto {
+    pub id: String,
+    pub service_id: String,
+    pub status: &'static str,
+    pub trigger: &'static str,
+    pub commit: CommitDto,
+    pub branch: String,
+    pub deploy: bool,
+    /// The image tag (`zefir-build/<project>/<service>:<sha12>`).
+    pub image: Option<String>,
+    /// The image id releases pin (`sha256:…`).
+    pub image_id: Option<String>,
+    pub release_id: Option<String>,
+    pub rollout_id: Option<String>,
+    pub error: Option<String>,
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+}
+
+/// A commit.
+#[derive(Debug, Serialize)]
+pub struct CommitDto {
+    pub sha: String,
+    pub short_sha: String,
+    pub message: Option<String>,
+    pub author: Option<String>,
+}
+
+impl From<&Build> for BuildDto {
+    fn from(b: &Build) -> Self {
+        Self {
+            id: b.id.to_string(),
+            service_id: b.service_id.to_string(),
+            status: b.status.as_str(),
+            trigger: b.trigger.as_str(),
+            commit: CommitDto {
+                sha: b.commit.sha.to_string(),
+                short_sha: b.commit.sha.short().to_owned(),
+                message: b.commit.message.clone(),
+                author: b.commit.author.clone(),
+            },
+            branch: b.branch.to_string(),
+            deploy: b.deploy,
+            image: b.image.as_ref().map(ToString::to_string),
+            image_id: b.image_id.as_ref().map(ToString::to_string),
+            release_id: b.release_id.map(|id| id.to_string()),
+            rollout_id: b.rollout_id.map(|id| id.to_string()),
+            error: b.error.clone(),
+            created_at: b.created_at.as_millis(),
+            started_at: b.started_at.map(Timestamp::as_millis),
+            finished_at: b.finished_at.map(Timestamp::as_millis),
+        }
+    }
+}
+
+/// A connected GitHub App (never its key or secrets).
+#[derive(Debug, Serialize)]
+pub struct GithubAppDto {
+    pub id: String,
+    pub app_id: u64,
+    pub slug: String,
+    pub name: String,
+    pub owner: String,
+    pub html_url: String,
+    pub created_at: i64,
+    pub installations: Vec<InstallationDto>,
+}
+
+/// An installation of a GitHub App.
+#[derive(Debug, Serialize)]
+pub struct InstallationDto {
+    pub id: u64,
+    pub account: String,
+    pub account_type: String,
+    pub repository_selection: String,
+    pub suspended: bool,
+    pub updated_at: i64,
+}
+
+impl From<&GithubInstallation> for InstallationDto {
+    fn from(i: &GithubInstallation) -> Self {
+        Self {
+            id: i.id,
+            account: i.account.clone(),
+            account_type: i.account_type.clone(),
+            repository_selection: i.repository_selection.clone(),
+            suspended: i.suspended,
+            updated_at: i.updated_at.as_millis(),
+        }
+    }
+}
+
+impl From<&AppView> for GithubAppDto {
+    fn from(v: &AppView) -> Self {
+        Self {
+            id: v.app.id.to_string(),
+            app_id: v.app.app_id,
+            slug: v.app.slug.clone(),
+            name: v.app.name.clone(),
+            owner: v.app.owner.clone(),
+            html_url: v.app.html_url.clone(),
+            created_at: v.app.created_at.as_millis(),
+            installations: v.installations.iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// A repository an installation can read.
+#[derive(Debug, Serialize)]
+pub struct RepositoryDto {
+    pub id: u64,
+    pub full_name: String,
+    pub default_branch: String,
+    pub private: bool,
+}
+
+impl From<&RepositoryInfo> for RepositoryDto {
+    fn from(r: &RepositoryInfo) -> Self {
+        Self {
+            id: r.id,
+            full_name: r.full_name.to_string(),
+            default_branch: r.default_branch.clone(),
+            private: r.private,
+        }
+    }
 }
 
 /// How a client connects to a service, without the password.
@@ -209,7 +391,20 @@ impl ServiceDto {
             updated_at: s.updated_at.as_millis(),
             connection: ConnectionDto::new(s),
             instances: None,
+            source: SourceDto::Image,
+            last_build: None,
         }
+    }
+
+    /// Adds the service's Git source and last build, if it builds from
+    /// GitHub.
+    #[must_use]
+    pub fn with_source(mut self, source: Option<&(GitSource, Option<Build>)>) -> Self {
+        if let Some((source, last)) = source {
+            self.source = SourceDto::Github(source.into());
+            self.last_build = last.as_ref().map(BuildDto::from);
+        }
+        self
     }
 }
 

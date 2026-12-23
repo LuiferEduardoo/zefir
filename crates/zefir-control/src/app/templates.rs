@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 
 use super::{
     AppError, ControlPlane, PlacementInput, ProbeInput, ProjectInput, SecretTarget, ServiceInput,
-    VolumeInput,
+    SourceInput, VolumeInput,
 };
 use crate::templates::{
     Catalog, Charset, Context, SecretSpec, ServiceTemplate, Template, check_input,
@@ -385,6 +385,7 @@ fn service_input(
         .map(|argv| argv.iter().map(|a| render(a, plain_ctx)).collect())
         .transpose()?;
     Ok(ServiceInput {
+        source: SourceInput::Keep,
         name: Some(spec.name.clone()),
         image: spec.image.clone(),
         tier: Some(spec.tier.clone()),

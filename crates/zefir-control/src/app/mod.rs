@@ -3,10 +3,12 @@
 mod accounts;
 mod audit;
 mod auth;
+mod builds;
 mod catalog;
 mod deploys;
 mod enroll;
 mod fleet;
+mod github;
 mod logs;
 mod monitoring;
 mod nodes;
@@ -46,13 +48,18 @@ use crate::webhook::WebhookError;
 pub use accounts::{ClientInfo, SessionGrant, SetupTokenSink};
 pub use audit::{AuditEvent, anonymous};
 pub use auth::{Credentials, NewToken, Principal};
+pub use builds::BuildLog;
 pub use catalog::{
-    DisplayNameInput, PlacementInput, ProbeInput, ProjectInput, ProjectUpdate, ServiceInput,
-    VolumeInput,
+    DisplayNameInput, GitSourceInput, PlacementInput, ProbeInput, ProjectInput, ProjectUpdate,
+    ServiceInput, SourceInput, VolumeInput,
 };
 pub use deploys::{DeployTargets, NODE_OFFLINE, NodeDeployment, Rollout};
 pub use enroll::{CreatedEnrollToken, EnrollmentPorts, NewEnrollToken};
 pub use fleet::LocalAgent;
+pub use github::{
+    AppView, BuildOptions, BuildPorts, GITHUB_WEB, GithubHook, HookOutcome, MAX_HOOK_BYTES,
+    ManifestStart,
+};
 pub use logs::{
     DEFAULT_LOG_TAIL, LogsInput, MAX_LOG_LINE_BYTES, MAX_LOG_STREAMS, MAX_LOG_TAIL, NodeLogLine,
     ServiceLogs,
@@ -265,6 +272,8 @@ pub struct ControlPlane {
     shutdown: CancellationToken,
     /// The self-update, if enabled ([`Self::with_updates`]).
     updates: Option<updates::Updates>,
+    /// GitHub sources and builds, if enabled ([`Self::with_builds`]).
+    builds: Option<builds::Builds>,
 }
 
 impl std::fmt::Debug for ControlPlane {
@@ -310,6 +319,7 @@ impl ControlPlane {
             log_slots: Arc::new(Semaphore::new(MAX_LOG_STREAMS)),
             shutdown: CancellationToken::new(),
             updates: None,
+            builds: None,
         }
     }
 

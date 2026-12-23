@@ -8,11 +8,13 @@ use serde::{Deserialize, Deserializer};
 use tracing::{info, warn};
 use zefir_agent::ServiceDefinition;
 use zefir_domain::{
-    DeployStrategy, DesiredState, DisplayName, DomainId, EnvKey, Exposure, Hostname, ImageRef,
-    NodeId, Placement, ProbeKind, ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service,
-    ServiceDomain, ServiceId, ServiceName, Tier, ValidationError, Volume,
+    BranchName, DeployStrategy, DesiredState, DisplayName, DomainId, EnvKey, Exposure, GitSource,
+    Hostname, ImageRef, NodeId, Placement, ProbeKind, ProbeSpec, Project, ProjectId, ProjectName,
+    RepoPath, RepositoryName, SecretRef, Service, ServiceDomain, ServiceId, ServiceName, Tier,
+    ValidationError, Volume, build_repository,
 };
 
+use super::builds::SourceChange;
 use super::placement::placed_or_none;
 use super::{AppError, ControlPlane};
 use crate::fleet::DirectoryEntry;
@@ -85,7 +87,10 @@ pub struct ProbeInput {
 pub struct ServiceInput {
     /// Service name; required on creation, must match the path on update.
     pub name: Option<String>,
-    /// Image to deploy by default.
+    /// Image to deploy by default. Optional for a service built from GitHub
+    /// (it becomes `zefir-build/<project>/<service>`); empty keeps the current
+    /// image on update.
+    #[serde(default)]
     pub image: String,
     /// `critical`, `normal` (default) or `expendable`.
     pub tier: Option<String>,
@@ -125,6 +130,117 @@ pub struct ServiceInput {
     /// `null`) keeps the current strategy, like `volumes`.
     #[serde(default)]
     pub deploy_strategy: Option<String>,
+    /// Where the image comes from: absent keeps the current source, `null`
+    /// or `{"type": "image"}` deploys images, `{"type": "github", …}` builds
+    /// from a GitHub repository on the server (plan 0009).
+    #[serde(default)]
+    pub source: SourceInput,
+}
+
+/// The `source` field of a service body.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SourceInput {
+    /// Absent: the current source stays (images on creation).
+    #[default]
+    Keep,
+    /// `null` or `{"type": "image"}`.
+    Image,
+    /// `{"type": "github", …}`.
+    Github(GitSourceInput),
+}
+
+/// A GitHub source in a service body.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitSourceInput {
+    /// Zefir's id of the GitHub App.
+    pub app_id: String,
+    /// GitHub's installation id.
+    pub installation_id: u64,
+    /// `owner/name`.
+    pub repository: String,
+    /// GitHub's repository id.
+    pub repository_id: u64,
+    /// The branch whose pushes are built.
+    pub branch: String,
+    /// The Dockerfile, relative to the repository root (default
+    /// `Dockerfile` inside the context).
+    #[serde(default)]
+    pub dockerfile: Option<String>,
+    /// The build context directory (default the repository root).
+    #[serde(default)]
+    pub context: Option<String>,
+    /// Build arguments (plain configuration, never secrets).
+    #[serde(default)]
+    pub build_args: BTreeMap<String, String>,
+    /// Keys of the secrets served to the build as BuildKit secrets.
+    #[serde(default)]
+    pub build_secrets: Vec<String>,
+    /// Build and deploy every push (default `true`).
+    #[serde(default)]
+    pub auto_deploy: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+enum SourceBody {
+    Image,
+    Github(GitSourceInput),
+}
+
+impl<'de> Deserialize<'de> for SourceInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match Option::<SourceBody>::deserialize(deserializer)? {
+            None | Some(SourceBody::Image) => Self::Image,
+            Some(SourceBody::Github(source)) => Self::Github(source),
+        })
+    }
+}
+
+impl GitSourceInput {
+    fn to_source(&self) -> Result<GitSource, ValidationError> {
+        let context = match &self.context {
+            Some(context) => RepoPath::new(context)?,
+            None => RepoPath::root(),
+        };
+        let dockerfile = match &self.dockerfile {
+            Some(path) => RepoPath::new(path)?,
+            None if context.is_root() => RepoPath::new("Dockerfile")?,
+            None => RepoPath::new(format!("{}/Dockerfile", context.as_str()))?,
+        };
+        let source = GitSource {
+            app_id: self.app_id.parse()?,
+            installation_id: self.installation_id,
+            repository: RepositoryName::new(self.repository.trim())?,
+            repository_id: self.repository_id,
+            branch: BranchName::new(self.branch.trim())?,
+            dockerfile,
+            context,
+            build_args: self
+                .build_args
+                .iter()
+                .map(|(k, v)| Ok((EnvKey::new(k.as_str())?, v.clone())))
+                .collect::<Result<_, ValidationError>>()?,
+            build_secrets: self
+                .build_secrets
+                .iter()
+                .map(|k| EnvKey::new(k.as_str()))
+                .collect::<Result<_, _>>()?,
+            auto_deploy: self.auto_deploy.unwrap_or(true),
+        };
+        source.validate()?;
+        Ok(source)
+    }
+}
+
+impl SourceInput {
+    fn change(&self) -> Result<SourceChange, ValidationError> {
+        Ok(match self {
+            Self::Keep => SourceChange::Keep,
+            Self::Image => SourceChange::Image,
+            Self::Github(source) => SourceChange::Github(source.to_source()?),
+        })
+    }
 }
 
 /// One entry of a service body's `volumes`.
@@ -250,7 +366,9 @@ impl ServiceInput {
     /// and shedding) and returns the requested hostnames. A `null` environment
     /// value takes the variable's value from `service` as it was.
     fn apply(&self, service: &mut Service) -> Result<Vec<Hostname>, ValidationError> {
-        service.image = ImageRef::new(self.image.as_str())?;
+        if !self.image.trim().is_empty() {
+            service.image = ImageRef::new(self.image.as_str())?;
+        }
         service.tier = self
             .tier
             .as_deref()
@@ -431,16 +549,27 @@ impl ControlPlane {
             .name
             .as_deref()
             .ok_or_else(|| ValidationError::new("service", "", "a name is required"))?;
+        let name = ServiceName::new(name)?;
+        let source = input.source.change()?;
+        let image = match (input.image.trim(), &source) {
+            ("", SourceChange::Github(_)) => build_repository(&project.name, &name)?,
+            (image, _) => ImageRef::new(image)?,
+        };
         let mut service = Service::new(
             ServiceId::generate(),
             project.id,
-            ServiceName::new(name)?,
-            ImageRef::new(input.image.as_str())?,
+            name,
+            image,
             self.clock.now(),
         );
         let hostnames = input.apply(&mut service)?;
         self.check_hostnames_free(service.id, &hostnames).await?;
+        self.check_source(&service, &source).await?;
         self.repos.services.insert(&service).await?;
+        if let Err(err) = self.store_source(service.id, &source).await {
+            self.repos.services.delete(service.id).await?;
+            return Err(err);
+        }
         let domains = match self.replace_domains(&service, hostnames).await {
             Ok(domains) => domains,
             Err(err) => {
@@ -519,8 +648,18 @@ impl ControlPlane {
         let before = placed_or_none(&service, &views);
         let hostnames = input.apply(&mut service)?;
         self.check_hostnames_free(service.id, &hostnames).await?;
+        let source = input.source.change()?;
+        if source == SourceChange::Keep
+            && let Some((current, _)) = self.service_source(service.id).await?
+        {
+            // A kept source must still fit the new placement.
+            self.check_source(&service, &SourceChange::Github(current))
+                .await?;
+        }
+        self.check_source(&service, &source).await?;
         service.updated_at = self.clock.now();
         self.repos.services.update(&service).await?;
+        self.store_source(service.id, &source).await?;
         let domains = self.replace_domains(&service, hostnames).await?;
         let after = self.sync_route(&project, &service).await;
         let lost: BTreeSet<NodeId> = before.difference(&after).copied().collect();

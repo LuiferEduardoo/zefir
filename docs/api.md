@@ -281,7 +281,8 @@ Service body:
 
 | Field | Default | Notes |
 |---|---|---|
-| `image` | required | Default image; each deployment records the image it deployed. |
+| `image` | required | Default image; each deployment records the image it deployed. Optional with a GitHub `source` (it becomes `zefir-build/<project>/<service>`); empty or absent in a `PUT` keeps the current image. |
+| `source` | image | Where the image comes from: `null` or `{"type": "image"}` (built elsewhere), or `{"type": "github", "app_id", "installation_id", "repository": "owner/name", "repository_id", "branch", "dockerfile"?, "context"?, "build_args"?, "build_secrets"?, "auto_deploy"?}` (built on the server, see [GitHub sources](github.md) and [builds](#github-sources-and-builds)). `dockerfile` defaults to `Dockerfile` in the `context` (default the repository root) and must be inside it; paths are relative, without `..`. `build_args` are plain configuration; `build_secrets` are secret keys mounted with `RUN --mount=type=secret,id=<key>`. `auto_deploy` (default `true`) builds and deploys every push. The installation must belong to the App and not be suspended, and the placement must select only this Control Plane's node (`409` for a placement on another node, `404` unknown installation). **Absent in a `PUT` keeps the current source.** |
 | `tier` | `normal` | `critical` (tier 1, never shed), `normal` (tier 2), `expendable` (tier 3, shed first); see [shedding](shedding.md). Takes effect at the next shedding decision. |
 | `port` | none | Public port reached through Caddy. Omit for internal services (databases, workers): they never join the edge network and cannot have domains. |
 | `secrets` | `[]` | Keys of secrets injected as environment variables. Every key must be set (service or project scope) before deploying. |
@@ -302,7 +303,9 @@ for databases created from the [catalog](catalog.md) (`null` otherwise):
 url_secret}`, where `url` shows `<password>` instead of the password,
 `password_secret` names the service secret holding it and `url_secret` the
 project secret holding the full URL. It is set by the catalog only (not part of
-the request body) and survives a `PUT`. Plain `env` is returned as
+the request body) and survives a `PUT`. `source` is `{"type": "image"}` or
+the GitHub source, and `last_build` the service's last [build](#builds)
+(`null` for image services). Plain `env` is returned as
 variable **names** only; in a `PUT`, a variable set to `null` keeps its current
 value (so a client can edit a service without knowing every value; `400` if it
 has none).
@@ -549,6 +552,99 @@ Deploying a stopped service starts it. Deploying a service **shed** on one of
 its nodes gets `409`
 (it would bring back a service stopped to protect the node): start it (it is then
 pinned) or `POST /shedding/release-all` first.
+
+## GitHub sources and builds
+
+Services built on the server from a GitHub repository (see
+[GitHub sources](github.md)). Answers `503` "GitHub sources are not enabled"
+with `[builds] enabled = false`.
+
+### Webhook
+
+```http
+POST /api/v1/hooks/github
+X-GitHub-Event: push
+X-GitHub-Delivery: 72d3162e-cc78-11e3-81ab-4c9367dc0958
+X-GitHub-Hook-Installation-Target-ID: 123456
+X-Hub-Signature-256: sha256=<hex HMAC-SHA256 of the raw body with the App's webhook secret>
+```
+
+Public; set up by the App manifest, never by hand. The App is found by
+`X-GitHub-Hook-Installation-Target-ID`; an unknown App, a missing or bad
+signature or a missing delivery id answer `401` without detail. Bodies over
+5 MiB answer `413`. Each delivery id is handled once (kept 30 days): a repeat
+answers `200` `{"status": "duplicate"}`. A delivery whose handling fails with
+a `5xx` is forgotten, so GitHub's retry runs.
+
+| Event | Answer |
+|---|---|
+| `ping` | `200` `{"status": "pong"}` |
+| `push` to a branch | `202` `{"status": "queued", "builds": [build…]}`: one build per service whose source has this repository (by id), branch and App, with "deploy on push" on (possibly none); tags and deleted branches `204` |
+| `installation`, `installation_repositories` | `200` `{"status": "synced"}`: the installation is recorded, updated (suspended, repository selection) or forgotten (`deleted`) |
+| anything else | `204` |
+
+Accepted pushes are audited as `github.push` (actor `webhook`).
+
+### Connecting an App (admin)
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| `GET` | `/github` | | `200` `{"enabled", "builds", "public_url", "webhook_url", "apps": [app…]}` (`enabled: false` instead of `503`) |
+| `POST` | `/github/apps/manifest` | `{"organization"?: "acme"}` | `200` `{"post_url", "manifest", "state"}`; needs a dashboard session (`403` for API tokens), `409` without `auth.public_url` |
+| `POST` | `/github/apps/{id}/install` | | `200` `{"url": "<web_url>/apps/<slug>/installations/new?state=…"}`; dashboard session |
+| `POST` | `/github/apps/{id}/sync` | | `200` app: installations replaced by GitHub's list |
+| `DELETE` | `/github/apps/{id}` | | `200` `{"removed", "note"}`; `409` while a service builds from it |
+| `GET` | `/github/installations/{id}/repositories` | | `200` `[{"id", "full_name", "default_branch", "private"}]` (up to 1000) |
+| `GET` | `/github/installations/{id}/branches?repository=owner/name` | | `200` `["main", …]` (up to 1000) |
+
+An app: `{"id", "app_id", "slug", "name", "owner", "html_url", "created_at",
+"installations": [{"id", "account", "account_type", "repository_selection",
+"suspended", "updated_at"}]}`. The private key, webhook secret and client
+secret are never returned.
+
+The dashboard submits `manifest` as the `manifest` field of a form `POST` to
+`post_url`. GitHub then sends the browser to these **public** endpoints, which
+answer `303` to `/settings/git-sources?github=…`:
+
+| Path | Effect |
+|---|---|
+| `GET /github/callback?code&state` | With a valid manifest `state` (single use, 10 minutes, its session still active): converts `code` into the App's credentials and stores them sealed → `connected`; otherwise `error&reason=invalid-state\|github-refused\|already-connected\|missing-code`. Audited as `github.app_connected`. |
+| `GET /github/setup?installation_id&setup_action&state` | With a valid install `state`: checks the installation with the App's JWT (it must belong to the App) and records it → `installed`; otherwise nothing is recorded → `unverified`. Audited as `github.installation_added`. |
+
+### Builds
+
+| Method | Path | Scope | Body | Response |
+|---|---|---|---|---|
+| `POST` | `/projects/{project}/services/{service}/builds` | `deploy` | `{"commit"?: "<sha or ref>", "deploy"?: true}` | `202` build; without `commit`, the source branch's head. `409` for a service without a GitHub source, `404` for an unknown commit |
+| `GET` | `/projects/{project}/services/{service}/builds?limit=20` | `read` | | `200` builds, newest first |
+| `GET` | `/builds?limit=20` | `read` | | `200` builds of every service |
+| `GET` | `/builds/{id}` | `read` | | `200` build |
+| `GET` | `/builds/{id}/logs` | `read` | | `200` `text/event-stream` |
+
+A build:
+
+```json
+{
+  "id": "…", "service_id": "…",
+  "status": "queued|fetching|building|succeeded|failed|cancelled",
+  "trigger": "push|manual",
+  "commit": {"sha": "…", "short_sha": "0123456789ab", "message": "feat: …", "author": "Ada"},
+  "branch": "main", "deploy": true,
+  "image": "zefir-build/shop/web:0123456789ab",
+  "image_id": "sha256:…",
+  "release_id": "…", "rollout_id": "…",
+  "error": null,
+  "created_at": 1767225600000, "started_at": …, "finished_at": …
+}
+```
+
+`rollout_id` is the [rollout](#deployments-and-releases) that deploys the
+image; `error` on a succeeded build says why its deployment could not be
+queued (another deployment running, the service shed). The build log stream
+sends `log` events `{"line": "…"}` (the stored lines, then new ones while the
+build runs; secret values are already `***`) and one `end` event
+`{"status", "error", "rollout_id"}`. A manual build is audited as
+`service.build`.
 
 ## Logs
 

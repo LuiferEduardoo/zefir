@@ -5,6 +5,17 @@ deployments**: the new release starts next to the live one, must pass readiness
 probes, and only then receives traffic through an atomic proxy switch. A release
 that never becomes ready never receives a single request.
 
+## Sources
+
+Each service gets its image from a **source**:
+
+- **Image** (the default): an image built elsewhere (your CI) and pulled from
+  a registry; deployments are triggered as described below.
+- **GitHub repository**: Zefir builds the image on the server from the branch
+  you pick, on every push (or "Deploy latest commit"), and deploys it through
+  the same pipeline, pinned by its image id and never pulled. See
+  [GitHub sources](github.md).
+
 ## Triggering a deployment
 
 - **API**: `POST /api/v1/projects/{project}/services/{service}/deployments` with

@@ -88,6 +88,10 @@ impl ControlPlane {
         &self,
         image: &ImageRef,
     ) -> Result<Option<RegistryAuth>, AppError> {
+        // A locally built image is never pulled (plan 0009).
+        if image.is_local_build() {
+            return Ok(None);
+        }
         let Some(host) = image.registry_host() else {
             return Ok(None);
         };

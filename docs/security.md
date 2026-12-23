@@ -515,6 +515,60 @@ must only be reachable by the agent:
   the last `K` releases of any service, never images in use, never forced) and
   dangling images labeled `dev.zefir.managed=true`.
 
+## GitHub sources and builds
+
+[GitHub sources](github.md) let Zefir build images from repositories on the
+server.
+
+- **App credentials**: the GitHub App's private key, webhook secret and client
+  secret are sealed with the master key (XChaCha20-Poly1305, associated data
+  binding each to its App and purpose), never returned by the API and never
+  logged. The App only gets read access to contents and metadata.
+- **Installation tokens** are requested with a 9-minute RS256 JWT, kept in
+  memory for at most 55 minutes, and only ever sent in an `Authorization`
+  header to the configured API: never in a URL, a process argument, a file or
+  a log. Source archives are downloaded with them (no `git` on the host); the
+  redirect to `codeload.github.com` drops the header (it carries its own
+  short-lived token).
+- **Webhook**: `X-Hub-Signature-256` (HMAC-SHA256 of the raw body with the
+  App's webhook secret, compared in constant time); each `X-GitHub-Delivery`
+  id is accepted once and remembered 30 days; bodies over 5 MiB are refused.
+  GitHub signs no timestamp, so a delivery older than 30 days could be
+  replayed: it would rebuild an existing commit, which a push of that commit
+  could do anyway.
+- **Browser round trips** (App creation and installation) carry a one-time
+  `state`: 256 random bits, stored as its SHA-256, valid 10 minutes, bound to
+  the dashboard session that started the flow, which must still be active.
+  The callbacks are public `GET`s because the `SameSite=Strict` session
+  cookie is not sent on GitHub's cross-site redirect. An installation is only
+  recorded once GitHub confirms, with the App's own JWT, that it belongs to
+  the App. Zefir only contacts the configured `[github]` URLs and only
+  redirects to its own dashboard paths.
+- **Management** endpoints need the `admin` scope (creating and installing an
+  App also need a dashboard session); manual builds `deploy`; build reads
+  `read`. Changes are audit-logged (`github.app_connected`,
+  `github.installation_added`, `github.sync`, `github.app_removed`,
+  `github.push`, `service.build`).
+- **Builds run untrusted code**: the repository's Dockerfile runs on the
+  server inside BuildKit's containers, on Docker's default bridge network
+  (outbound internet allowed), **never** with the host network or privileged
+  steps (`--network=host` and `security.insecure` entitlements are not
+  granted), within Docker's isolation. Anyone who can push to a connected
+  branch can run code during the build and deploy it: **only connect
+  repositories you trust**, and protect their branches. Docker does not apply
+  CPU and memory limits to BuildKit builds started through its API; the
+  timeout, one build at a time and the size caps bound them, and the classic
+  builder applies hard limits (without BuildKit features).
+- **Build secrets** are opened only for the build, written to `0600` files in
+  the build's private (`0700`) directory and served through the BuildKit
+  session (never build arguments, never stored in the image); the directory
+  is removed after the build. Every secret value of the service and its
+  project is replaced by `***` in build logs before they are stored, streamed
+  or logged.
+- **Built images** stay local (`zefir-build/…`, labeled
+  `dev.zefir.managed=true`), are never pushed or pulled, and releases pin
+  their image id.
+
 ## Migration from Docker + nginx
 
 The migration ([migration](migration.md)) runs as root in `zefir install` and

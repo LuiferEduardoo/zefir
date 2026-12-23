@@ -20,7 +20,7 @@ use bollard::Docker;
 use bollard::grpc::build::{ImageBuildSessionProviders, SecretSource};
 use bollard::models::{BuildInfo, BuildInfoAux};
 use bollard::query_parameters::{
-    BuildImageOptions, BuilderVersion, InspectImageOptions, PruneBuildOptions,
+    BuildImageOptions, BuilderVersion, InspectImageOptions, PruneBuildOptions, RemoveImageOptions,
 };
 use futures_util::StreamExt as _;
 use tokio_util::io::ReaderStream;
@@ -331,6 +331,21 @@ impl ImageBuilder for DockerBuilder {
         let id = self.image_id(&spec.tag).await?;
         log.line(&format!("built {} ({id})", spec.tag));
         Ok(id)
+    }
+
+    async fn remove_image(&self, image: &ImageRef) -> Result<bool, BuildError> {
+        match self
+            .docker
+            .remove_image(image.as_str(), None::<RemoveImageOptions>, None)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404 | 409,
+                ..
+            }) => Ok(false),
+            Err(err) => Err(unavailable(&err)),
+        }
     }
 
     async fn prune_cache(&self, max_bytes: u64) -> Result<u64, BuildError> {

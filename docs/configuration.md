@@ -242,6 +242,46 @@ privileged updater.
 | `updates.status_file` | — | `/var/lib/zefir-updater/status.json` | The updater's status, read back. |
 | `updates.trigger_unit` | — | `/etc/systemd/system/zefir-updater.path` | The updater is considered installed when this file exists. |
 
+### GitHub sources and builds
+
+[GitHub sources](github.md): Apps are connected from the dashboard (Settings →
+Git sources) and stored sealed in `cp.db`; these sections only say where
+GitHub is and how builds run. Builds need the embedded agent
+(`serve --with-agent`) and `auth.public_url` (GitHub calls it back).
+
+```toml
+[github]
+web_url = "https://github.com"
+api_url = "https://api.github.com"
+
+[builds]
+enabled = true
+builder = "buildkit"
+timeout_mins = 30
+max_source_mib = 512
+log_max_kib = 1024
+cache_max_gib = 5
+# keep_images = 5            # default: deploy.retained_releases
+# memory_mib = 2048          # builder = "classic" only
+# cpus = 1.5                 # builder = "classic" only
+# work_dir = "/var/lib/zefir/builds"
+```
+
+| Option | Environment | Default | Description |
+|---|---|---|---|
+| `github.web_url` | — | `https://github.com` | GitHub's web site (manifest and installation pages; `https://` only). GitHub Enterprise Server URLs are accepted but untested. |
+| `github.api_url` | — | `https://api.github.com` | GitHub's REST API (`https://` only). |
+| `builds.enabled` | `ZEFIR_BUILDS_ENABLED` | `true` | GitHub sources and builds; `false` answers `503` on their endpoints. |
+| `builds.builder` | — | `buildkit` | `buildkit` (modern Dockerfiles, build secrets; Docker does not apply CPU and memory limits to BuildKit builds) or `classic` (the legacy builder: applies `memory_mib` and `cpus`, no BuildKit features, no build secrets). |
+| `builds.timeout_mins` | — | `30` | The longest a build may run (1-1440); it is then cancelled and fails. |
+| `builds.max_source_mib` | — | `512` | The largest source archive and build context. |
+| `builds.log_max_kib` | — | `1024` | The tail of each build log kept in `cp.db`. |
+| `builds.cache_max_gib` | — | `5` | Docker's build cache is pruned down to this size after each build. |
+| `builds.keep_images` | — | `deploy.retained_releases` | Built images kept per service; older ones are removed unless a retained release or a container uses them. |
+| `builds.memory_mib` | — | `0` (none) | Memory limit of a build; `builder = "classic"` only (refused with BuildKit, which would ignore it). |
+| `builds.cpus` | — | `0` (none) | CPUs of a build (`1.5`); `builder = "classic"` only. |
+| `builds.work_dir` | — | `<data_dir>/builds` | Where each build's private (`0700`) scratch directory is created and removed. |
+
 Notification channels (Telegram, Discord, Slack) are not configuration: they are
 created through the [API](api.md#alert-channels) and stored sealed in `cp.db`.
 

@@ -6,6 +6,8 @@
 //!   unauthenticated.
 //! - `POST /api/v1/hooks/deploy/{project}/{service}`: signed deploy webhook
 //!   (HMAC-SHA256, see [`crate::webhook`]).
+//! - `POST /api/v1/hooks/github`, `GET /api/v1/github/{callback,setup}`: the
+//!   GitHub App webhook and browser callbacks ([`github`], plan 0009).
 //! - `GET /api/v1/auth/status`, `POST /api/v1/auth/{setup,login}`: dashboard
 //!   sign-in ([`auth`]).
 //! - Everything else under `/api/v1` requires `Authorization: Bearer <token>` or
@@ -29,6 +31,7 @@ pub mod auth;
 pub mod dashboard;
 pub mod dto;
 mod error;
+mod github;
 mod logs;
 pub mod monitoring;
 mod nodes;
@@ -38,7 +41,7 @@ pub mod updates;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{OriginalUri, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, OriginalUri, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -59,8 +62,8 @@ use self::dto::{
 };
 pub use self::error::ApiError;
 use crate::app::{
-    AppError, AuditEvent, ControlPlane, Credentials, DeployTargets, InstantiateInput, Principal,
-    ProjectInput, ProjectUpdate, Rollout, SecretTarget, ServiceInput,
+    AppError, AuditEvent, ControlPlane, Credentials, DeployTargets, InstantiateInput,
+    MAX_HOOK_BYTES, Principal, ProjectInput, ProjectUpdate, Rollout, SecretTarget, ServiceInput,
 };
 use crate::webhook::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
@@ -114,6 +117,10 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route(&format!("{SVC}/deployments"), get(list_deployments))
         .route(&format!("{SVC}/releases"), get(list_releases))
         .route(&format!("{SVC}/logs"), get(logs::service_logs))
+        .route(&format!("{SVC}/builds"), get(github::list))
+        .route("/builds", get(github::recent))
+        .route("/builds/{id}", get(github::get))
+        .route("/builds/{id}/logs", get(github::logs))
         .route(&format!("{SVC}/metrics"), get(mon::service_metrics))
         .route(&format!("{SVC}/health"), get(mon::service_health))
         .route("/metrics/host", get(mon::host_metrics))
@@ -151,6 +158,7 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route(&format!("{SVC}/start"), post(start_service))
         .route(&format!("{SVC}/stop"), post(stop_service))
         .route(&format!("{SVC}/restart"), post(restart_service))
+        .route(&format!("{SVC}/builds"), post(github::trigger))
         .route_layer(middleware::from_fn_with_state(Scope::Deploy, require_scope));
 
     let admin = admin_routes(SVC);
@@ -164,6 +172,12 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
 
     let api = Router::new()
         .route("/hooks/deploy/{project}/{service}", post(webhook_deploy))
+        .route(
+            "/hooks/github",
+            post(github::webhook).layer(DefaultBodyLimit::max(MAX_HOOK_BYTES)),
+        )
+        .route("/github/callback", get(github::callback))
+        .route("/github/setup", get(github::setup))
         .route("/auth/status", get(auth::status))
         .route("/auth/setup", post(auth::setup))
         .route("/auth/login", post(auth::login))
@@ -243,6 +257,16 @@ fn admin_routes(svc: &str) -> Router<AppState> {
             put(set_registry).delete(delete_registry),
         )
         .route("/audit", get(admin::audit_log))
+        .route("/github", get(github::status))
+        .route("/github/apps/manifest", post(github::manifest))
+        .route("/github/apps/{id}", delete(github::delete_app))
+        .route("/github/apps/{id}/install", post(github::install))
+        .route("/github/apps/{id}/sync", post(github::sync))
+        .route(
+            "/github/installations/{id}/repositories",
+            get(github::repositories),
+        )
+        .route("/github/installations/{id}/branches", get(github::branches))
         .route("/templates", get(list_templates))
         .route("/templates/{id}", get(get_template))
         .route("/templates/{id}/logo", get(template_logo))
@@ -481,7 +505,8 @@ async fn list_services(
     let mut services = Vec::new();
     for service in app.services(&project).await? {
         let (service, domains) = app.service(&project, service.name.as_str()).await?;
-        services.push(ServiceDto::new(&service, &domains));
+        let source = app.service_source(service.id).await?;
+        services.push(ServiceDto::new(&service, &domains).with_source(source.as_ref()));
     }
     Ok(Json(services))
 }
@@ -492,9 +517,10 @@ async fn create_service(
     Json(input): Json<ServiceInput>,
 ) -> ApiResult<(StatusCode, Json<ServiceDto>)> {
     let (service, domains) = app.create_service(&project, input).await?;
+    let source = app.service_source(service.id).await?;
     Ok((
         StatusCode::CREATED,
-        Json(ServiceDto::new(&service, &domains)),
+        Json(ServiceDto::new(&service, &domains).with_source(source.as_ref())),
     ))
 }
 
@@ -505,7 +531,8 @@ async fn get_service(
 ) -> ApiResult<Json<ServiceDto>> {
     let (service, domains) = app.service(&project, &service).await?;
     let instances = app.instances(&service).await?;
-    let mut dto = ServiceDto::new(&service, &domains);
+    let source = app.service_source(service.id).await?;
+    let mut dto = ServiceDto::new(&service, &domains).with_source(source.as_ref());
     dto.instances = Some(instances.iter().map(Into::into).collect());
     Ok(Json(dto))
 }
@@ -516,7 +543,10 @@ async fn update_service(
     Json(input): Json<ServiceInput>,
 ) -> ApiResult<Json<ServiceDto>> {
     let (service, domains) = app.update_service(&project, &service, input).await?;
-    Ok(Json(ServiceDto::new(&service, &domains)))
+    let source = app.service_source(service.id).await?;
+    Ok(Json(
+        ServiceDto::new(&service, &domains).with_source(source.as_ref()),
+    ))
 }
 
 async fn delete_service(

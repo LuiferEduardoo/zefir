@@ -59,6 +59,15 @@
 //! check = true                    # ask GitHub for new releases
 //! check_interval_mins = 360       # every 6 hours
 //!
+//! [github]                        # GitHub Apps (docs/github.md)
+//! web_url = "https://github.com"
+//! api_url = "https://api.github.com"
+//!
+//! [builds]                        # builds on the server (docs/github.md)
+//! enabled = true
+//! builder = "buildkit"            # or "classic" (honours memory_mib and cpus)
+//! timeout_mins = 30
+//!
 //! [shedding]                      # Priority Shedding defaults of this node
 //! enabled = true
 //! cooldown_secs = 120
@@ -171,6 +180,10 @@ pub struct Config {
     pub grpc: Option<GrpcSection>,
     /// The self-update.
     pub updates: UpdatesSection,
+    /// The GitHub App URLs.
+    pub github: GithubSection,
+    /// Builds on the server.
+    pub builds: BuildsSection,
 }
 
 /// The on-disk layout of [`Config`]: node-scoped keys mixed with the Control
@@ -195,6 +208,8 @@ struct ConfigFile {
     dashboard: DashboardSection,
     grpc: Option<GrpcSection>,
     updates: UpdatesSection,
+    github: GithubSection,
+    builds: BuildsSection,
 }
 
 impl Default for ConfigFile {
@@ -220,6 +235,8 @@ impl Default for ConfigFile {
             dashboard,
             grpc,
             updates,
+            github,
+            builds,
         } = Config::default();
         Self {
             listen,
@@ -239,6 +256,8 @@ impl Default for ConfigFile {
             dashboard,
             grpc,
             updates,
+            github,
+            builds,
         }
     }
 }
@@ -265,6 +284,8 @@ impl From<ConfigFile> for Config {
             dashboard: file.dashboard,
             grpc: file.grpc,
             updates: file.updates,
+            github: file.github,
+            builds: file.builds,
         }
     }
 }
@@ -364,6 +385,84 @@ impl Default for UpdatesSection {
             request_file: PathBuf::from("/var/lib/zefir/update/request"),
             status_file: PathBuf::from("/var/lib/zefir-updater/status.json"),
             trigger_unit: PathBuf::from("/etc/systemd/system/zefir-updater.path"),
+        }
+    }
+}
+
+/// `[github]`: where GitHub is (see `docs/github.md`). The defaults are
+/// GitHub.com; GitHub Enterprise Server URLs are accepted but untested.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GithubSection {
+    /// GitHub's web site: the App manifest and installation pages.
+    pub web_url: String,
+    /// GitHub's REST API.
+    pub api_url: String,
+}
+
+impl Default for GithubSection {
+    fn default() -> Self {
+        Self {
+            web_url: crate::app::GITHUB_WEB.to_owned(),
+            api_url: zefir_adapters::github::GITHUB_API.to_owned(),
+        }
+    }
+}
+
+/// Which Docker builder runs the builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BuilderKind {
+    /// BuildKit (default): modern Dockerfiles and build secrets; CPU and
+    /// memory limits are not enforced.
+    #[default]
+    Buildkit,
+    /// The legacy builder: `memory_mib` and `cpus` apply; no BuildKit
+    /// features and no build secrets.
+    Classic,
+}
+
+/// `[builds]`: images built on the server from GitHub sources (see
+/// `docs/github.md`). Builds need the embedded agent (`--with-agent`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BuildsSection {
+    /// Enable GitHub sources and builds (`ZEFIR_BUILDS_ENABLED`).
+    pub enabled: bool,
+    /// `buildkit` (default) or `classic`.
+    pub builder: BuilderKind,
+    /// The longest a build may run, in minutes.
+    pub timeout_mins: u64,
+    /// The largest source archive and build context, in MiB.
+    pub max_source_mib: u64,
+    /// The stored tail of each build log, in KiB.
+    pub log_max_kib: u64,
+    /// The build cache is pruned down to this size after each build, in GiB.
+    pub cache_max_gib: u64,
+    /// Built images kept per service; default `deploy.retained_releases`.
+    pub keep_images: Option<usize>,
+    /// Memory limit of a build in MiB (classic builder only; `0` = none).
+    pub memory_mib: u64,
+    /// CPUs of a build (classic builder only; `0` = no limit).
+    pub cpus: f64,
+    /// Where builds keep their private scratch directories; default
+    /// `<data_dir>/builds`.
+    pub work_dir: Option<PathBuf>,
+}
+
+impl Default for BuildsSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            builder: BuilderKind::default(),
+            timeout_mins: 30,
+            max_source_mib: 512,
+            log_max_kib: 1024,
+            cache_max_gib: 5,
+            keep_images: None,
+            memory_mib: 0,
+            cpus: 0.0,
+            work_dir: None,
         }
     }
 }
@@ -558,6 +657,8 @@ impl Default for Config {
             dashboard: DashboardSection::default(),
             grpc: None,
             updates: UpdatesSection::default(),
+            github: GithubSection::default(),
+            builds: BuildsSection::default(),
         }
     }
 }
@@ -635,6 +736,11 @@ impl Config {
         }
         if let Some(v) = env("ZEFIR_DASHBOARD_UPSTREAM") {
             self.dashboard.upstream = v;
+        }
+        if let Some(v) = env("ZEFIR_BUILDS_ENABLED") {
+            self.builds.enabled = v
+                .parse()
+                .map_err(|e| invalid("ZEFIR_BUILDS_ENABLED", format!("{e}")))?;
         }
         if let Some(v) = env("ZEFIR_UPDATES_CHECK") {
             self.updates.check = v
@@ -758,7 +864,52 @@ impl Config {
         self.validate_tls()?;
         self.validate_grpc()?;
         self.validate_updates()?;
+        self.validate_builds()?;
         self.auth_options().map(|_| ())
+    }
+
+    fn validate_builds(&self) -> Result<(), ConfigError> {
+        let b = &self.builds;
+        for (key, url) in [
+            ("github.web_url", &self.github.web_url),
+            ("github.api_url", &self.github.api_url),
+        ] {
+            if !url.starts_with("https://") {
+                return Err(invalid(key, "must be an https:// URL"));
+            }
+        }
+        if b.timeout_mins == 0 || b.timeout_mins > 24 * 60 {
+            return Err(invalid("builds.timeout_mins", "must be 1-1440"));
+        }
+        if b.max_source_mib == 0 || b.log_max_kib == 0 {
+            return Err(invalid(
+                "builds",
+                "max_source_mib and log_max_kib must be positive",
+            ));
+        }
+        if !b.cpus.is_finite() || b.cpus < 0.0 || b.cpus > 1024.0 {
+            return Err(invalid("builds.cpus", "must be 0-1024"));
+        }
+        if b.builder == BuilderKind::Buildkit && (b.memory_mib > 0 || b.cpus > 0.0) {
+            return Err(invalid(
+                "builds",
+                "memory_mib and cpus only apply to builder = \"classic\": Docker does not \
+                 enforce them on BuildKit builds",
+            ));
+        }
+        if b.work_dir.as_deref().is_some_and(|p| !p.is_absolute()) {
+            return Err(invalid("builds.work_dir", "must be an absolute path"));
+        }
+        Ok(())
+    }
+
+    /// Where builds keep their scratch directories.
+    #[must_use]
+    pub fn build_dir(&self) -> PathBuf {
+        self.builds
+            .work_dir
+            .clone()
+            .unwrap_or_else(|| self.data_dir.join("builds"))
     }
 
     fn validate_updates(&self) -> Result<(), ConfigError> {
@@ -1121,6 +1272,40 @@ mod tests {
         bare.validate().unwrap();
         assert_eq!(bare.dashboard_host().unwrap(), None);
         assert!(bare.grpc().is_none());
+    }
+
+    #[test]
+    fn builds_default_to_buildkit_and_validate_their_limits() {
+        let config = Config::from_toml("data_dir = \"/srv/zefir\"\n").unwrap();
+        assert!(config.builds.enabled);
+        assert_eq!(config.builds.builder, BuilderKind::Buildkit);
+        assert_eq!(config.builds.timeout_mins, 30);
+        assert_eq!(config.github.api_url, "https://api.github.com");
+        assert_eq!(config.github.web_url, "https://github.com");
+        assert_eq!(config.build_dir(), PathBuf::from("/srv/zefir/builds"));
+        config.validate().unwrap();
+        let classic = Config::from_toml(
+            "[builds]\nbuilder = \"classic\"\nmemory_mib = 2048\ncpus = 1.5\nwork_dir = \"/scratch\"\n",
+        )
+        .unwrap();
+        classic.validate().unwrap();
+        assert_eq!(classic.build_dir(), PathBuf::from("/scratch"));
+        for bad in [
+            "[builds]\nmemory_mib = 512\n",
+            "[builds]\ncpus = 2.0\n",
+            "[builds]\nbuilder = \"classic\"\ncpus = -1.0\n",
+            "[builds]\ntimeout_mins = 0\n",
+            "[builds]\nwork_dir = \"builds\"\n",
+            "[github]\napi_url = \"http://api.github.com\"\n",
+        ] {
+            let config = Config::from_toml(bad).unwrap();
+            assert!(config.validate().is_err(), "{bad}");
+        }
+        assert!(Config::from_toml("[builds]\nbuilder = \"kaniko\"\n").is_err());
+        let env = |name: &str| (name == "ZEFIR_BUILDS_ENABLED").then(|| "false".to_owned());
+        let mut off = Config::default();
+        off.apply_env(env).unwrap();
+        assert!(!off.builds.enabled);
     }
 
     #[test]

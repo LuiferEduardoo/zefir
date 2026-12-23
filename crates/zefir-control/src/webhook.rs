@@ -1,4 +1,5 @@
-//! HMAC-SHA256 signatures of deploy webhooks.
+//! HMAC-SHA256 signatures of deploy webhooks, and of GitHub App webhook
+//! deliveries ([`verify_github`]).
 //!
 //! The sender signs `"<timestamp>.<raw body>"` with the service's webhook secret and
 //! sends:
@@ -106,9 +107,74 @@ pub fn verify(
     }
 }
 
+/// Header GitHub signs its webhook deliveries in: `sha256=<hex HMAC>` of the
+/// raw body with the App's webhook secret.
+pub const GITHUB_SIGNATURE_HEADER: &str = "x-hub-signature-256";
+/// Header carrying the unique id of a GitHub delivery (replay protection).
+pub const GITHUB_DELIVERY_HEADER: &str = "x-github-delivery";
+/// Header naming the GitHub event (`push`, `ping`, `installation`, …).
+pub const GITHUB_EVENT_HEADER: &str = "x-github-event";
+/// Header carrying GitHub's id of the App a delivery is for.
+pub const GITHUB_TARGET_HEADER: &str = "x-github-hook-installation-target-id";
+
+/// Computes the `X-Hub-Signature-256` value of `body`.
+#[must_use]
+pub fn sign_github(secret: &[u8], body: &[u8]) -> String {
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(secret)
+        .unwrap_or_else(|_| unreachable!("HMAC accepts any key length"));
+    mac.update(body);
+    format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+}
+
+/// Verifies GitHub's `X-Hub-Signature-256` of `body` (constant time). GitHub
+/// signs no timestamp: replays are refused by delivery id instead.
+///
+/// # Errors
+///
+/// [`WebhookError::MalformedSignature`] or [`WebhookError::BadSignature`].
+pub fn verify_github(secret: &[u8], signature: &str, body: &[u8]) -> Result<(), WebhookError> {
+    let provided = signature
+        .trim()
+        .strip_prefix("sha256=")
+        .and_then(|h| hex::decode(h).ok())
+        .filter(|bytes| bytes.len() == 32)
+        .ok_or(WebhookError::MalformedSignature)?;
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(secret)
+        .unwrap_or_else(|_| unreachable!("HMAC accepts any key length"));
+    mac.update(body);
+    let expected = mac.finalize().into_bytes();
+    if bool::from(expected.as_slice().ct_eq(&provided)) {
+        Ok(())
+    } else {
+        Err(WebhookError::BadSignature)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_signatures_match_githubs_example() {
+        // The example of GitHub's "Validating webhook deliveries" guide.
+        let signature = sign_github(b"It's a Secret to Everybody", b"Hello, World!");
+        assert_eq!(
+            signature,
+            "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
+        );
+        assert_eq!(
+            verify_github(b"It's a Secret to Everybody", &signature, b"Hello, World!"),
+            Ok(())
+        );
+        assert_eq!(
+            verify_github(b"another", &signature, b"Hello, World!"),
+            Err(WebhookError::BadSignature)
+        );
+        assert_eq!(
+            verify_github(b"s", "sha1=abcd", b"x"),
+            Err(WebhookError::MalformedSignature)
+        );
+    }
 
     const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
     const NOW: i64 = 1_800_000_000;
