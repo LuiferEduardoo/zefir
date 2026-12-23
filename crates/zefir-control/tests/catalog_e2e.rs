@@ -388,3 +388,50 @@ async fn catalog_uptime_kuma_is_served_on_its_domain() {
         })
         .await;
 }
+
+/// Deploys the template named by `ZEFIR_CATALOG_TEMPLATE` (for checking a
+/// new or updated template): every service must become healthy and a public
+/// service must answer on its domain (any status below 500). Inputs get
+/// `admin@example.com` (emails) or `zefir-test` (text).
+///
+/// `ZEFIR_CATALOG_TEMPLATE=n8n cargo test -p zefir-control --test catalog_e2e -- --ignored catalog_template_from_env`
+#[tokio::test]
+#[ignore = "requires Docker and ZEFIR_CATALOG_TEMPLATE"]
+async fn catalog_template_from_env() {
+    let Ok(id) = std::env::var("ZEFIR_CATALOG_TEMPLATE") else {
+        eprintln!("ZEFIR_CATALOG_TEMPLATE is not set: nothing to check");
+        return;
+    };
+    TestScope::new()
+        .run(async |scope| {
+            let stack = Stack::start(scope).await;
+            let project = scope.prefix.as_str();
+            let (status, template) = stack.api("GET", &format!("/templates/{id}"), None).await;
+            assert_eq!(status, StatusCode::OK, "{template}");
+            let host = format!("{id}.zefir.test");
+            let inputs: serde_json::Map<String, Value> = template["inputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| {
+                    let value = if i["kind"] == "email" {
+                        "admin@example.com"
+                    } else {
+                        "zefir-test"
+                    };
+                    (i["key"].as_str().unwrap().to_owned(), json!(value))
+                })
+                .collect();
+            let mut body = json!({ "project": project, "inputs": inputs });
+            if template["needs_domain"] == true {
+                body["domain"] = json!(host);
+            }
+            let created = stack.instantiate(&id, body).await;
+            stack.wait_deployed(&created).await;
+            if template["needs_domain"] == true {
+                wait_for_site(&stack.caddy, &host, |status, _| status < 500).await;
+            }
+            stack.delete(scope, project).await;
+        })
+        .await;
+}

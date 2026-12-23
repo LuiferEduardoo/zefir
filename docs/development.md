@@ -95,6 +95,12 @@ they must be good citizens:
 - Never stop, remove or prune anything that is not labeled `dev.zefir.test=true`.
   Never run an unfiltered `docker system prune` / `docker image prune`.
 
+The catalog tests (`crates/zefir-control/tests/catalog_e2e.rs`) pull the
+templates' real images (hundreds of MB each, kept in the local cache): run them
+by name, and check a new or changed template with
+`ZEFIR_CATALOG_TEMPLATE=<id> cargo test -p zefir-control --test catalog_e2e -- --ignored catalog_template_from_env`.
+On a machine short of disk space, remove the images they pulled afterwards.
+
 To remove leftovers from an interrupted run:
 
 ```bash
