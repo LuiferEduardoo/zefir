@@ -52,13 +52,13 @@ use zefir_domain::{
 
 use self::auth::Client;
 use self::dto::{
-    DeploymentDto, EventDto, ProjectDto, RegistryDto, ReleaseDto, RolloutDto, SecretDto,
-    ServiceDto, ServiceRefDto, TemplateDto,
+    DeploymentDto, EventDto, InstantiationDto, ProjectDto, RegistryDto, ReleaseDto, RolloutDto,
+    SecretDto, ServiceDto, ServiceRefDto, TemplateDto,
 };
 pub use self::error::ApiError;
 use crate::app::{
-    AppError, AuditEvent, ControlPlane, Credentials, DeployTargets, Principal, ProjectInput,
-    ProjectUpdate, Rollout, SecretTarget, ServiceInput,
+    AppError, AuditEvent, ControlPlane, Credentials, DeployTargets, InstantiateInput, Principal,
+    ProjectInput, ProjectUpdate, Rollout, SecretTarget, ServiceInput,
 };
 use crate::webhook::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
@@ -241,6 +241,7 @@ fn admin_routes(svc: &str) -> Router<AppState> {
         .route("/audit", get(admin::audit_log))
         .route("/templates", get(list_templates))
         .route("/templates/{id}", get(get_template))
+        .route("/templates/{id}/instantiate", post(instantiate_template))
         .route_layer(middleware::from_fn_with_state(Scope::Admin, require_scope))
 }
 
@@ -257,6 +258,22 @@ async fn get_template(
     Path(id): Path<String>,
 ) -> ApiResult<Json<TemplateDto>> {
     Ok(Json(TemplateDto::from(app.template(&id)?)))
+}
+
+/// `POST /templates/{id}/instantiate`: creates a project from a template.
+/// The response is the only place the generated secrets are ever shown.
+async fn instantiate_template(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<InstantiateInput>,
+) -> ApiResult<Response> {
+    let instantiation = app.instantiate_template(&id, input).await?;
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(InstantiationDto::from(&instantiation)),
+    )
+        .into_response())
 }
 
 /// Authenticates the request (`401` otherwise) by its bearer token or, without

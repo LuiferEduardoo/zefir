@@ -10,7 +10,110 @@ Templates are declarative TOML files embedded in the Control Plane binary
 official documentation and images. Every image is pinned to an exact version
 tag; generated secrets never appear in a template.
 
-<!-- catalog:usage -->
+## Using the catalog
+
+In the dashboard: **New service** → **Database** or **Catalog** (see
+[dashboard](dashboard.md#service-catalog)). From the CLI: `zefir catalog list`,
+`zefir catalog show <id>`, `zefir catalog deploy <id> <project>` (see
+[cli](cli.md#catalog)). Through the API: `POST /api/v1/templates/{id}/instantiate`.
+
+Instantiating a template:
+
+1. **Checks the input**: the project name (a slug that must **not** exist: a
+   template never writes into an existing project), the domain (required when
+   the template has a public service, refused otherwise), the node, and the
+   template's inputs. Nothing is created when a check fails.
+2. **Generates the secrets** the template declares with the operating system's
+   random generator.
+3. **Creates the project** (display name defaulting to the template name) and
+   every service: image, port, strategy, tier, probe, command, plain variables,
+   volumes named `<project>-<service>-<source>` (Docker volume names are global
+   to a host: two instances never share data), the domain on the public
+   service, and every service on the chosen node (`node:<name>`; without one,
+   the default node). Secret variables are stored **sealed, as service
+   secrets**. For a database, the full connection URL is also stored as the
+   **project secret** `<SERVICE>_URL` (for example `DB_URL`). If anything fails
+   here, the project is deleted again.
+4. **Deploys in dependency order**, in the background: services are grouped in
+   levels (a service comes after everything in its `depends_on`); a level is
+   deployed when every rollout of the previous one succeeded. If a deployment
+   fails, the chain stops: the remaining services stay created but undeployed,
+   with the failure in their deployment history; fix the cause and deploy them
+   by hand. A Control Plane restart during the chain also leaves the remaining
+   services undeployed.
+5. **Returns the generated secrets once**, with where each one is used
+   (`db/POSTGRES_PASSWORD`). They are never shown again (see below).
+
+Follow the deployments on the project page, or with `zefir catalog deploy`,
+which waits for them.
+
+### Generated secrets are shown once
+
+The instantiation response is the only place a generated password or key ever
+appears in plaintext, like an API token at creation. There is no "reveal"
+endpoint: that would be the first API returning a stored secret, so a stolen
+admin session could read every database password at any time instead of only
+those of the instantiations it performs. Save the values you need (an admin
+password, n8n's encryption key) in your password manager.
+
+Most of the time you do not need them:
+
+- **Other services of the project** get a database's full URL by listing the
+  project secret `<SERVICE>_URL` in their secrets (for example `DB_URL`): the
+  value is injected as an environment variable without anyone seeing it.
+- **The service page** shows a copyable URL with `<password>` in place of the
+  password (`postgresql://app:<password>@db:5432/app`), the service secret
+  holding the password and the project secret holding the URL.
+- **A lost password** can be reset like on any server: `docker exec` into the
+  database container and change it, then set the new value with
+  `zefir secrets set` on the service and the project.
+
+Rotating a database password through Zefir alone does not work: database
+images apply `POSTGRES_PASSWORD` and friends **only when the data directory is
+first initialized**. Change the password inside the database first, then the
+secrets.
+
+### Networking
+
+Services of a template run in one project, on one node, and reach each other by
+**service name** on the project network: WordPress connects to `db:3306`,
+Open WebUI to `http://ollama:11434` (see [networking](networking.md)).
+
+- **Same project**: every service reaches every other one by name, on any port.
+- **Other projects**: internal services (databases, caches) are **not**
+  reachable: each project has its own bridge network. Public services of
+  different projects share the edge network, so they can reach each other's
+  HTTP port by container name (`zefir-<project>--<service>`); never rely on
+  that for a database. To use a catalog database from your own app, create the
+  app as a service **in the database's project** (New service → From image) and
+  list `DB_URL` in its secrets.
+- **Other nodes**: bridge networks are per node, so a template always places
+  all its services on the same node.
+
+### Things to know
+
+- **First sign-up becomes admin** for several apps (Gitea, Forgejo, Uptime
+  Kuma, Memos, Baserow, NocoDB, Mattermost, n8n, Plausible, Activepieces,
+  WordPress, Ghost, Metabase, Docmost): the template `notes` say so. Finish the
+  setup right after deploying, before someone else finds the domain.
+- **Reused volumes.** Zefir never deletes volumes. Instantiating again with the
+  name of a deleted project reuses its volumes, and the databases keep their
+  old passwords (the new generated ones are ignored), so the apps cannot
+  connect. Remove the old volumes first (`docker volume ls | grep <project>-`,
+  `docker volume rm …`) or choose another project name.
+- **Slow first starts.** A deployment fails when the probe does not pass within
+  the node's `deploy.readiness_timeout_secs` (120 s by default; the image pull
+  does not count). Open WebUI, Baserow, Plausible and Nextcloud can take longer
+  on a small server: raise the timeout in the node configuration and deploy the
+  service again.
+- **Caches without a password.** The Redis services inside app templates
+  (Activepieces, Docmost, NocoDB, Nextcloud) have no password: they are only
+  reachable from their own project. The standalone Redis and Valkey templates
+  generate one.
+- **HTTP only.** Public services get HTTPS through Caddy; SSH (Git clone over
+  SSH), SMTP, UDP (Mattermost calls) and other non-HTTP ports are not
+  published.
+
 
 ## Templates
 
@@ -215,5 +318,7 @@ All catalog routes need the `admin` scope.
 
 - `GET /api/v1/templates`: every template, sorted by name.
 - `GET /api/v1/templates/{id}`: one template (`404` if unknown).
+- `POST /api/v1/templates/{id}/instantiate`: creates a project from it
+  (audited as `template.instantiate`, without the body or the response).
 
 See [api.md](api.md#service-catalog) for the response shape.

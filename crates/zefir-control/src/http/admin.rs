@@ -78,6 +78,7 @@ pub fn action_for(method: &Method, route: &str) -> String {
         ("DELETE", "/nodes/enroll-tokens/{id}", _) => "enroll_token.delete",
         ("DELETE", "/nodes/{node}", _) => "node.revoke",
         ("PUT", "/nodes/{node}/tags", _) => "node.tags_set",
+        ("POST", "/templates/{id}/instantiate", _) => "template.instantiate",
         (method, _, _) => return format!("request.{}", method.to_ascii_lowercase()),
     };
     action.to_owned()
@@ -316,6 +317,11 @@ mod tests {
                 Method::POST,
                 "/api/v1/nodes/{node}/shedding/pause",
                 "shedding.pause",
+            ),
+            (
+                Method::POST,
+                "/api/v1/templates/{id}/instantiate",
+                "template.instantiate",
             ),
             (Method::POST, "/api/v1/auth/logout", "auth.logout"),
             (Method::PATCH, "/api/v1/somewhere", "request.patch"),

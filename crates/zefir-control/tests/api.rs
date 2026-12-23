@@ -45,6 +45,8 @@ struct FakeAgent {
     requests: Mutex<Vec<DeployRequest>>,
     calls: Mutex<Vec<String>>,
     gate: Semaphore,
+    /// Images whose deployments fail (rolled back).
+    failing: Mutex<BTreeSet<String>>,
     /// Output returned by `logs` (a line `!fail` fails the stream); with
     /// `follow`, the stream then stays open until dropped.
     log_lines: Mutex<Vec<LogLine>>,
@@ -88,6 +90,22 @@ impl NodeAgent for FakeAgent {
         self.gate.acquire().await.unwrap().forget();
         let mut deployment = request.deployment;
         let at = Timestamp::from_millis(NOW * 1_000);
+        if self
+            .failing
+            .lock()
+            .unwrap()
+            .contains(request.release.image.as_str())
+        {
+            for status in [
+                DeploymentStatus::Pulling,
+                DeploymentStatus::RollingBack,
+                DeploymentStatus::Failed,
+            ] {
+                deployment.transition(status, at, None).unwrap();
+            }
+            self.deployments.update(&deployment).await.unwrap();
+            return Ok(deployment);
+        }
         for status in [
             DeploymentStatus::Pulling,
             DeploymentStatus::StartingCandidate,
@@ -235,6 +253,7 @@ async fn harness_with_options(with_agent: bool, options: ControlOptions) -> Harn
         requests: Mutex::default(),
         calls: Mutex::default(),
         gate: Semaphore::new(1_000),
+        failing: Mutex::default(),
         log_lines: Mutex::default(),
         log_requests: Mutex::default(),
         open_logs: Arc::default(),
@@ -2247,4 +2266,283 @@ async fn the_catalog_lists_and_shows_templates() {
     );
     let (status, _) = h.api("GET", "/templates/portainer", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// Polls `condition` until it holds (5 s at most).
+async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    for _ in 0..500 {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+impl Harness {
+    /// The services the agent was asked to deploy, in order.
+    fn deployed_services(&self) -> Vec<String> {
+        self.agent
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.definition.service.name.to_string())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn instantiating_a_database_creates_the_project_secrets_and_deploys_it() {
+    let h = harness().await;
+    let (status, body) = h
+        .api(
+            "POST",
+            "/templates/postgresql/instantiate",
+            Some(json!({ "project": "pg" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["project"]["name"], "pg");
+    assert_eq!(body["project"]["display_name"], "PostgreSQL");
+    assert_eq!(body["deploy_order"], json!([["db"]]));
+    let db = &body["services"][0];
+    assert_eq!(db["name"], "db");
+    assert_eq!(db["port"], Value::Null, "databases stay internal");
+    assert_eq!(db["deploy_strategy"], "stop-first");
+    assert_eq!(db["probe"]["kind"], "tcp");
+    assert_eq!(db["probe"]["port"], 5432);
+    assert_eq!(
+        db["volumes"],
+        json!([{ "source": "pg-db-data", "target": "/var/lib/postgresql", "read_only": false }])
+    );
+    assert_eq!(
+        db["connection"]["url"],
+        "postgresql://app:<password>@db:5432/app"
+    );
+    assert_eq!(db["connection"]["password_secret"], "POSTGRES_PASSWORD");
+    assert_eq!(db["connection"]["url_secret"], "DB_URL");
+
+    // The generated password is returned once…
+    let secrets = body["secrets"].as_array().unwrap();
+    assert_eq!(secrets.len(), 1);
+    assert_eq!(secrets[0]["name"], "db_password");
+    assert_eq!(secrets[0]["used_by"], json!(["db/POSTGRES_PASSWORD"]));
+    let password = secrets[0]["value"].as_str().unwrap().to_owned();
+    assert_eq!(password.len(), 32);
+    assert!(password.bytes().all(|b| b.is_ascii_alphanumeric()));
+
+    // …and never again: it is sealed, as a service secret and inside the
+    // project's connection URL.
+    let (_, service_secrets) = h.api("GET", "/projects/pg/services/db/secrets", None).await;
+    assert_eq!(service_secrets[0]["key"], "POSTGRES_PASSWORD");
+    let (_, project_secrets) = h.api("GET", "/projects/pg/secrets", None).await;
+    assert_eq!(project_secrets[0]["key"], "DB_URL");
+    for uri in [
+        "/projects/pg",
+        "/projects/pg/services/db",
+        "/projects/pg/secrets",
+        "/projects/pg/services/db/secrets",
+        "/templates/postgresql",
+    ] {
+        let (_, body) = h.api("GET", uri, None).await;
+        assert!(!body.to_string().contains(&password), "{uri} leaks it");
+    }
+
+    until("the database deployment", || {
+        h.deployed_services() == ["db"]
+    })
+    .await;
+    let request = h.agent.requests.lock().unwrap()[0].clone();
+    assert_eq!(request.release.image.as_str(), "postgres:18.7-trixie");
+    assert!(
+        request
+            .definition
+            .secrets
+            .iter()
+            .any(|(key, _)| key.as_str() == "POSTGRES_PASSWORD")
+    );
+
+    let (_, audit) = h.api("GET", "/audit", None).await;
+    assert!(
+        audit
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"] == "template.instantiate"),
+        "{audit}"
+    );
+    assert!(!audit.to_string().contains(&password));
+    h.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn templates_deploy_in_dependency_order() {
+    let h = harness().await;
+    h.agent.gate.forget_permits(1_000);
+    let (status, body) = h
+        .api(
+            "POST",
+            "/templates/wordpress/instantiate",
+            Some(json!({ "project": "blog", "domain": "blog.example.com", "display_name": "My blog" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["project"]["display_name"], "My blog");
+    assert_eq!(body["deploy_order"], json!([["db"], ["web"]]));
+    assert_eq!(body["services"][1]["port"], 80);
+    assert_eq!(body["services"][1]["domains"], json!(["blog.example.com"]));
+    let used_by: Vec<&Value> = body["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["name"] == "db_password")
+        .map(|s| &s["used_by"])
+        .collect();
+    assert_eq!(
+        used_by,
+        [&json!(["db/MYSQL_PASSWORD", "web/WORDPRESS_DB_PASSWORD"])]
+    );
+
+    // The web service waits until the database is deployed.
+    until("the database deployment", || {
+        h.deployed_services() == ["db"]
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(h.deployed_services(), ["db"], "web waits for db");
+    h.agent.gate.add_permits(1_000);
+    until("the web deployment", || {
+        h.deployed_services() == ["db", "web"]
+    })
+    .await;
+    let (_, web) = h.api("GET", "/projects/blog/services/web", None).await;
+    assert_eq!(web["connection"], Value::Null);
+    let (_, db) = h.api("GET", "/projects/blog/services/db", None).await;
+    assert_eq!(
+        db["connection"]["url"],
+        "mysql://wordpress:<password>@db:3306/wordpress"
+    );
+    h.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_dependency_stops_the_chain() {
+    let h = harness().await;
+    h.agent
+        .failing
+        .lock()
+        .unwrap()
+        .insert("mysql:8.4.13".to_owned());
+    let (status, _) = h
+        .api(
+            "POST",
+            "/templates/wordpress/instantiate",
+            Some(json!({ "project": "blog", "domain": "blog.example.com" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    until("the database deployment", || {
+        h.deployed_services() == ["db"]
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+    assert_eq!(h.deployed_services(), ["db"], "web is never deployed");
+    // The services exist: the operator deploys them after fixing the cause.
+    let (status, _) = h.api("GET", "/projects/blog/services/web", None).await;
+    assert_eq!(status, StatusCode::OK);
+    h.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn instantiation_input_is_checked_before_anything_is_created() {
+    let h = harness().await;
+    h.shop().await;
+    for (template, body, expected) in [
+        ("nope", json!({ "project": "x" }), StatusCode::NOT_FOUND),
+        (
+            "wordpress",
+            json!({ "project": "x" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "postgresql",
+            json!({ "project": "x", "domain": "db.example.com" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "postgresql",
+            json!({ "project": "Not A Slug" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "postgresql",
+            json!({ "project": "x", "inputs": { "nope": "1" } }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "pgadmin",
+            json!({ "project": "x", "domain": "pga.example.com" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "pgadmin",
+            json!({ "project": "x", "domain": "pga.example.com", "inputs": { "admin_email": "nope" } }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "postgresql",
+            json!({ "project": "x", "node": "elsewhere" }),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "postgresql",
+            json!({ "project": "shop" }),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let (status, out) = h
+            .api(
+                "POST",
+                &format!("/templates/{template}/instantiate"),
+                Some(body.clone()),
+            )
+            .await;
+        assert_eq!(status, expected, "{template} {body}: {out}");
+    }
+    let (_, projects) = h.api("GET", "/projects", None).await;
+    assert_eq!(projects.as_array().unwrap().len(), 1, "only shop exists");
+    let (_, services) = h.api("GET", "/projects/shop/services", None).await;
+    assert_eq!(services.as_array().unwrap().len(), 1, "shop is untouched");
+
+    // A domain already routed elsewhere: the half-created project is removed.
+    let (_, api) = h.api("GET", "/projects/shop/services/api", None).await;
+    let taken = api["domains"][0].as_str().unwrap().to_owned();
+    let (status, _) = h
+        .api(
+            "POST",
+            "/templates/uptime-kuma/instantiate",
+            Some(json!({ "project": "status", "domain": taken })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = h.api("GET", "/projects/status", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "nothing is left behind");
+
+    // With every input: created, the email reaches the plain environment.
+    let (status, body) = h
+        .api(
+            "POST",
+            "/templates/pgadmin/instantiate",
+            Some(json!({ "project": "pga", "domain": "pga.example.com", "inputs": { "admin_email": "ops@example.com" } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert!(
+        body["services"][0]["env"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("PGADMIN_DEFAULT_EMAIL"))
+    );
+    h.app.shutdown().await;
 }

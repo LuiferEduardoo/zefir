@@ -25,6 +25,23 @@ the database. Anyone with the key **and** `cp.db` can decrypt the secrets.
 Container environment variables are visible to anyone who can run `docker inspect`
 on the host; protect access to the Docker socket accordingly.
 
+### Catalog-generated secrets
+
+Templates of the [service catalog](catalog.md) never contain a secret: their
+passwords and keys are generated at instantiation from the operating system's
+random generator (`getrandom`, rejection sampling over the template's
+alphabet) and sealed like any other secret, as service secrets plus, for each
+database, its full connection URL as a project secret. The plaintext is
+returned **once**, in the `201` response of
+`POST /templates/{id}/instantiate` (`admin` scope, `Cache-Control: no-store`),
+like an API token at creation; the audit entry `template.instantiate` records
+neither the body nor the response, and nothing logs the values
+(`GeneratedSecret` prints `<redacted>`). There is deliberately no endpoint that
+reveals a stored secret later: see [catalog](catalog.md#generated-secrets-are-shown-once).
+Templates refuse plain variables that look like secrets, URLs with
+credentials outside sealed variables, the Docker socket, privileged
+containers and host paths (see [catalog rules](catalog.md#rules)).
+
 ## Registry credentials
 
 Credentials of private container registries (`zefir registries add`, see

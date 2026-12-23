@@ -60,6 +60,7 @@ pub use monitoring::RangeInput;
 pub use nodes::{InstanceState, NodeDetail, NodeInfo, ServiceInstance};
 pub use secrets::SecretTarget;
 pub use shedding::{RecoveryInput, ShedPolicyInput, TriggerInput};
+pub use templates::{GeneratedSecret, InstantiateInput, Instantiation};
 
 /// A use case failure, mapped to an HTTP status by the API layer.
 #[derive(Debug, Error)]

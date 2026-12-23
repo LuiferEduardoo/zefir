@@ -396,6 +396,7 @@ One-click templates (`admin` scope for every route). See [catalog](catalog.md).
 |---|---|---|---|
 | `GET` | `/templates` | | `200` list, sorted by name |
 | `GET` | `/templates/{id}` | | `200` template; `404` when unknown |
+| `POST` | `/templates/{id}/instantiate` | see below | `201` instantiation |
 
 A template:
 
@@ -422,6 +423,42 @@ A template:
 `needs_domain` is `true` when the template has a public service; `secrets` are
 the names of the values generated at instantiation (never values);
 `connection` is the URL scheme of a service clients connect to.
+
+Instantiation body:
+
+```json
+{ "project": "blog", "display_name": "My blog", "domain": "blog.example.com",
+  "node": "edge-1", "inputs": { "admin_email": "ops@example.com" } }
+```
+
+`project` is required and must not exist (`409`); `display_name` defaults to
+the template's name; `domain` is required when `needs_domain` and refused
+otherwise (`400`); `node` places every service on that node (`404` if
+unknown; default node otherwise); `inputs` gives a value for each required
+input (`400` for a missing, unknown or invalid one). A domain routed elsewhere
+answers `409` and leaves nothing behind.
+
+Response (`201`, `Cache-Control: no-store`):
+
+```json
+{
+  "project": { "name": "blog", "display_name": "My blog", "…": "…" },
+  "services": [ { "name": "db", "…": "…" }, { "name": "web", "…": "…" } ],
+  "secrets": [
+    { "name": "db_password", "value": "q8T…",
+      "used_by": ["db/MYSQL_PASSWORD", "web/WORDPRESS_DB_PASSWORD"] }
+  ],
+  "deploy_order": [["db"], ["web"]]
+}
+```
+
+`services` are service objects as returned by `GET` (with `connection` for
+databases). **`secrets` holds the generated values in plaintext: this response
+is the only place they ever appear** (they are stored sealed, as service
+secrets and in each database's `<SERVICE>_URL` project secret). The
+deployments run in the background, level by level in `deploy_order`; follow
+them with `GET /projects/{project}/services/{service}/deployments`. See
+[catalog](catalog.md#using-the-catalog).
 
 ## Deployments and releases
 

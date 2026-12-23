@@ -641,6 +641,59 @@ impl From<&AuditEntry> for AuditDto {
     }
 }
 
+/// The response of `POST /templates/{id}/instantiate`: the only response
+/// that carries the generated secrets in plaintext.
+#[derive(Debug, Serialize)]
+pub struct InstantiationDto {
+    pub project: ProjectDto,
+    pub services: Vec<ServiceDto>,
+    /// Generated values, shown once.
+    pub secrets: Vec<GeneratedSecretDto>,
+    /// Service names by dependency level, in deployment order.
+    pub deploy_order: Vec<Vec<String>>,
+}
+
+/// A generated secret, in plaintext (instantiation response only).
+#[derive(Serialize)]
+pub struct GeneratedSecretDto {
+    pub name: String,
+    pub value: String,
+    /// `<service>/<VARIABLE>` holding it.
+    pub used_by: Vec<String>,
+}
+
+impl std::fmt::Debug for GeneratedSecretDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeneratedSecretDto")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<&crate::app::Instantiation> for InstantiationDto {
+    fn from(i: &crate::app::Instantiation) -> Self {
+        Self {
+            project: ProjectDto::from(&i.project),
+            services: i
+                .services
+                .iter()
+                .map(|(s, domains)| ServiceDto::new(s, domains))
+                .collect(),
+            secrets: i
+                .secrets
+                .iter()
+                .map(|s| GeneratedSecretDto {
+                    name: s.name.clone(),
+                    value: s.value.as_str().to_owned(),
+                    used_by: s.used_by.clone(),
+                })
+                .collect(),
+            deploy_order: i.deploy_order.clone(),
+        }
+    }
+}
+
 /// A catalog template (`GET /templates`).
 #[derive(Debug, Serialize)]
 pub struct TemplateDto {
