@@ -182,6 +182,7 @@ impl FromProto<pb::Service> for Service {
             shed: proto.shed,
             // Control Plane intent: agents run what they are sent.
             placement: None,
+            connection: None,
             created_at: at(proto.created_at),
             updated_at: at(proto.updated_at),
         })

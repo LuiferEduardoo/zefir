@@ -12,7 +12,7 @@ use zefir_domain::ports::{
 use zefir_domain::{
     DeployStrategy, DesiredState, DisplayName, DomainId, EnvKey, EnvVars, Exposure, Hostname,
     ImageRef, ProbeKind, ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service,
-    ServiceDomain, ServiceId, ServiceName, Tier,
+    ServiceConnection, ServiceDomain, ServiceId, ServiceName, Tier,
 };
 
 use super::rows::{
@@ -163,7 +163,7 @@ macro_rules! select_services {
         concat!(
             "SELECT s.id, s.project_id, s.name, s.image, s.tier, s.public_port, s.env, ",
             "s.secret_keys, s.stop_grace_ms, s.desired_state, s.shed, s.created_at, ",
-            "s.updated_at, s.migrate_cmd, s.command, s.placement, s.volumes, s.deploy_strategy, p.kind AS probe_kind, p.http_path AS probe_path, ",
+            "s.updated_at, s.migrate_cmd, s.command, s.connection, s.placement, s.volumes, s.deploy_strategy, p.kind AS probe_kind, p.http_path AS probe_path, ",
             "p.port AS probe_port, p.interval_ms AS probe_interval_ms, ",
             "p.timeout_ms AS probe_timeout_ms, p.healthy_threshold AS probe_healthy, ",
             "p.unhealthy_threshold AS probe_unhealthy ",
@@ -211,6 +211,52 @@ fn decode_migrate_cmd(raw: Option<String>) -> Result<Option<Vec<String>>, Reposi
         .transpose()
 }
 
+/// The stored form of a [`ServiceConnection`].
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ConnectionRow {
+    scheme: String,
+    username: Option<String>,
+    port: u16,
+    database: Option<String>,
+    params: Option<String>,
+    password_secret: Option<String>,
+    url_secret: Option<String>,
+}
+
+fn encode_connection(c: Option<&ServiceConnection>) -> Result<Option<String>, RepositoryError> {
+    c.map(|c| {
+        serde_json::to_string(&ConnectionRow {
+            scheme: c.scheme.clone(),
+            username: c.username.clone(),
+            port: c.port.get(),
+            database: c.database.clone(),
+            params: c.params.clone(),
+            password_secret: c.password_secret.as_ref().map(|k| k.as_str().to_owned()),
+            url_secret: c.url_secret.as_ref().map(|k| k.as_str().to_owned()),
+        })
+        .map_err(|e| corrupt("connection", e))
+    })
+    .transpose()
+}
+
+fn decode_connection(raw: Option<String>) -> Result<Option<ServiceConnection>, RepositoryError> {
+    let Some(raw) = raw else { return Ok(None) };
+    let row: ConnectionRow = serde_json::from_str(&raw).map_err(|e| corrupt("connection", e))?;
+    let key = |k: Option<String>| {
+        k.map(|k| EnvKey::new(k).map_err(|e| corrupt("connection", e)))
+            .transpose()
+    };
+    Ok(Some(ServiceConnection {
+        scheme: row.scheme,
+        username: row.username,
+        port: NonZeroU16::new(row.port).ok_or_else(|| corrupt("connection", "port 0"))?,
+        database: row.database,
+        params: row.params,
+        password_secret: key(row.password_secret)?,
+        url_secret: key(row.url_secret)?,
+    }))
+}
+
 fn probe_from_row(row: &SqliteRow) -> Result<Option<ProbeSpec>, RepositoryError> {
     let Some(kind) = get::<Option<String>>(row, "probe_kind")? else {
         return Ok(None);
@@ -252,6 +298,7 @@ fn service_from_row(row: &SqliteRow) -> Result<Service, RepositoryError> {
         probe: probe_from_row(row)?,
         migrate_cmd: decode_migrate_cmd(get(row, "migrate_cmd")?)?,
         command: decode_migrate_cmd(get(row, "command")?)?,
+        connection: decode_connection(get(row, "connection")?)?,
         stop_grace: duration(row, "stop_grace_ms")?,
         desired_state: parse::<DesiredState>(row, "desired_state")?,
         shed: get(row, "shed")?,
@@ -304,8 +351,8 @@ impl ServiceRepository for SqliteServiceRepository {
         sqlx::query(
             "INSERT INTO services (id, project_id, name, image, tier, public_port, env, \
              secret_keys, stop_grace_ms, desired_state, shed, created_at, updated_at, \
-             migrate_cmd, placement, volumes, deploy_strategy, command) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             migrate_cmd, placement, volumes, deploy_strategy, command, connection) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(service.id.to_string())
         .bind(service.project_id.to_string())
@@ -325,6 +372,7 @@ impl ServiceRepository for SqliteServiceRepository {
         .bind(volumes::encode(&service.volumes)?)
         .bind(service.deploy_strategy.as_str())
         .bind(encode_migrate_cmd(service.command.as_ref())?)
+        .bind(encode_connection(service.connection.as_ref())?)
         .execute(&mut *tx)
         .await
         .map_err(map_err)?;
@@ -337,7 +385,7 @@ impl ServiceRepository for SqliteServiceRepository {
         let result = sqlx::query(
             "UPDATE services SET name = ?, image = ?, tier = ?, public_port = ?, env = ?, \
              secret_keys = ?, stop_grace_ms = ?, desired_state = ?, shed = ?, updated_at = ?, \
-             migrate_cmd = ?, placement = ?, volumes = ?, deploy_strategy = ?, command = ? WHERE id = ? AND project_id = ?",
+             migrate_cmd = ?, placement = ?, volumes = ?, deploy_strategy = ?, command = ?, connection = ? WHERE id = ? AND project_id = ?",
         )
         .bind(service.name.as_str())
         .bind(service.image.as_str())
@@ -354,6 +402,7 @@ impl ServiceRepository for SqliteServiceRepository {
         .bind(volumes::encode(&service.volumes)?)
         .bind(service.deploy_strategy.as_str())
         .bind(encode_migrate_cmd(service.command.as_ref())?)
+        .bind(encode_connection(service.connection.as_ref())?)
         .bind(service.id.to_string())
         .bind(service.project_id.to_string())
         .execute(&mut *tx)

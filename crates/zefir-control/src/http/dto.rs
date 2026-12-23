@@ -82,9 +82,47 @@ pub struct ServiceDto {
     pub deploy_strategy: &'static str,
     pub created_at: i64,
     pub updated_at: i64,
+    /// How clients of the project connect to it (catalog databases); `null`
+    /// for other services.
+    pub connection: Option<ConnectionDto>,
     /// Each placed node's view of the service (`GET` of one service only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instances: Option<Vec<InstanceDto>>,
+}
+
+/// How a client connects to a service, without the password.
+#[derive(Debug, Serialize)]
+pub struct ConnectionDto {
+    pub scheme: String,
+    /// The host name inside the project network (the service name).
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub database: Option<String>,
+    pub params: Option<String>,
+    /// The URL with `<password>` in place of the password.
+    pub url: String,
+    /// The service secret holding the password.
+    pub password_secret: Option<String>,
+    /// The project secret holding the full URL.
+    pub url_secret: Option<String>,
+}
+
+impl ConnectionDto {
+    fn new(service: &Service) -> Option<Self> {
+        let c = service.connection.as_ref()?;
+        Some(Self {
+            scheme: c.scheme.clone(),
+            host: service.name.to_string(),
+            port: c.port.get(),
+            username: c.username.clone(),
+            database: c.database.clone(),
+            params: c.params.clone(),
+            url: c.display_url(&service.name),
+            password_secret: c.password_secret.as_ref().map(ToString::to_string),
+            url_secret: c.url_secret.as_ref().map(ToString::to_string),
+        })
+    }
 }
 
 /// A service volume, in the shape of the service body's `volumes`.
@@ -169,6 +207,7 @@ impl ServiceDto {
             deploy_strategy: s.deploy_strategy.as_str(),
             created_at: s.created_at.as_millis(),
             updated_at: s.updated_at.as_millis(),
+            connection: ConnectionDto::new(s),
             instances: None,
         }
     }

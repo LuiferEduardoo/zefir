@@ -295,8 +295,14 @@ Service body:
 
 The service response echoes these fields, plus `id`, `project_id`,
 `desired_state`, `shed` (whether the agent of a node it is placed on has it
-[shed](shedding.md) right now; `false` without an agent), `created_at` and
-`updated_at`. Plain `env` is returned as
+[shed](shedding.md) right now; `false` without an agent), `created_at`,
+`updated_at` and `connection`: how other services of the project connect to it,
+for databases created from the [catalog](catalog.md) (`null` otherwise):
+`{scheme, host, port, username, database, params, url, password_secret,
+url_secret}`, where `url` shows `<password>` instead of the password,
+`password_secret` names the service secret holding it and `url_secret` the
+project secret holding the full URL. It is set by the catalog only (not part of
+the request body) and survives a `PUT`. Plain `env` is returned as
 variable **names** only; in a `PUT`, a variable set to `null` keeps its current
 value (so a client can edit a service without knowing every value; `400` if it
 has none).

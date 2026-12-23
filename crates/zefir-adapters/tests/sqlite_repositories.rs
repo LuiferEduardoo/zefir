@@ -68,6 +68,15 @@ fn full_service(project: &Project) -> Service {
     });
     svc.migrate_cmd = Some(vec!["./migrate".into(), "up".into()]);
     svc.command = Some(vec!["serve".into(), "--verbose".into()]);
+    svc.connection = Some(zefir_domain::ServiceConnection {
+        scheme: "postgresql".into(),
+        username: Some("app".into()),
+        port: NonZeroU16::new(5432).unwrap(),
+        database: Some("app".into()),
+        params: Some("sslmode=disable".into()),
+        password_secret: Some(EnvKey::new("POSTGRES_PASSWORD").unwrap()),
+        url_secret: Some(EnvKey::new("DB_URL").unwrap()),
+    });
     svc.volumes = vec![
         zefir_domain::Volume {
             source: "pgdata".parse().unwrap(),

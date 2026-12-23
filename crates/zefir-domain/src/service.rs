@@ -7,8 +7,8 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use crate::{
-    DomainId, EnvKey, Hostname, ImageRef, Placement, ProbeSpec, ProjectId, SecretRef, ServiceId,
-    ServiceName, Timestamp, ValidationError, Volume,
+    DomainId, EnvKey, Hostname, ImageRef, Placement, ProbeSpec, ProjectId, SecretRef,
+    ServiceConnection, ServiceId, ServiceName, Timestamp, ValidationError, Volume,
 };
 
 /// Priority of a service when the node runs out of resources (Priority Shedding, M4).
@@ -273,6 +273,10 @@ pub struct Service {
     /// (see [`crate::resolve`]). Control Plane intent only: agents receive
     /// services without it.
     pub placement: Option<Placement>,
+    /// How clients connect to the service (databases created from the
+    /// catalog). Control Plane metadata only: agents receive services without
+    /// it.
+    pub connection: Option<ServiceConnection>,
     /// Creation time.
     pub created_at: Timestamp,
     /// Last update time.
@@ -312,6 +316,7 @@ impl Service {
             desired_state: DesiredState::default(),
             shed: false,
             placement: None,
+            connection: None,
             created_at,
             updated_at: created_at,
         }
@@ -334,6 +339,9 @@ impl Service {
             && cmd.first().is_none_or(String::is_empty)
         {
             return err("the migration command must name a program".into());
+        }
+        if let Some(connection) = &self.connection {
+            connection.validate()?;
         }
         if let Some(cmd) = &self.command
             && cmd.first().is_none_or(String::is_empty)

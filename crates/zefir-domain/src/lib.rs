@@ -15,6 +15,7 @@ mod alert;
 mod auth;
 mod certificate;
 mod command;
+mod connection;
 mod deploy;
 mod desired;
 mod enroll;
@@ -54,6 +55,7 @@ pub use auth::{
 };
 pub use certificate::{CertificatePolicy, Validity};
 pub use command::AppliedCommand;
+pub use connection::{PASSWORD_PLACEHOLDER, ServiceConnection};
 pub use deploy::{DeployMachine, InvalidTransition};
 pub use desired::{CachedService, DesiredSecret, DesiredService, DesiredSnapshot, DesiredSpec};
 pub use enroll::{EnrollClaim, EnrollError, EnrollGrant, EnrollPolicy, EnrollToken};

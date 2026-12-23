@@ -167,6 +167,7 @@ fn service() -> impl Strategy<Value = Service> {
             desired_state,
             shed,
             placement: None,
+            connection: None,
             created_at,
             updated_at,
         },

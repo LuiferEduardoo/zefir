@@ -85,6 +85,7 @@ fn service(project: &Project) -> Service {
         desired_state: DesiredState::Stopped,
         shed: true,
         placement: None,
+        connection: None,
         created_at: ts(1_700_000_000_001),
         updated_at: ts(1_700_000_000_002),
     }
