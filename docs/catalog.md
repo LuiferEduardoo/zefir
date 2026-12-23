@@ -196,6 +196,7 @@ name = "WordPress"                # product name, not translated
 category = "cms"                  # see below
 website = "https://wordpress.org"
 docs = "https://hub.docker.com/_/wordpress"   # the official doc it was verified against
+logo = "wordpress.svg"            # = "<id>.svg", in catalog/logos/ (see Logos)
 tags = ["blog", "php"]            # search keywords
 
 [description]                     # one sentence, in every dashboard language
@@ -289,7 +290,11 @@ on a broken template) and by the test
 - volume targets are absolute and unique per service; `http` probes have a
   `/path`, `tcp` probes none;
 - the description, notes and input labels exist in every dashboard language
-  (`en`, `es`).
+  (`en`, `es`);
+- `logo` is `<id>.svg`, the file exists in `catalog/logos/` and is listed in
+  `embedded.rs` (`every_template_has_an_embedded_inert_logo`), and it is an
+  inert SVG: no script, `<style>`, `<image>`, `<use>`, link, `href`, `url(…)`,
+  event handler or entity declaration, at most 32 KiB.
 
 Excluded by policy, whatever the product: the Docker socket, privileged mode,
 host networking, extra capabilities, devices, host paths, non-HTTP public
@@ -309,8 +314,30 @@ without version tags.
    `tier = "critical"`, a `tcp` probe and a `[services.connection]` block; give
    apps `depends_on` on their databases. Write `notes` for anything the
    operator must do (first sign-up, default users, limits).
-3. Add the file to `src/templates/embedded.rs` and the table above.
-4. Run `cargo test -p zefir-control templates`.
+3. Add a logo `catalog/logos/<id>.svg` (see [Logos](#logos)).
+4. Add both files to `src/templates/embedded.rs` and the template to the table
+   above.
+5. Run `cargo test -p zefir-control templates`.
+
+### Logos
+
+Every template has a 64×64 SVG badge, compiled into the binary and served by
+`GET /api/v1/templates/{id}/logo` (admin scope, `image/svg+xml`, with a
+Content-Security-Policy that forbids any active content). Nothing is loaded from
+a CDN: the dashboard's CSP only allows images from its own origin.
+
+- **Brand marks** come from [Simple Icons](https://simpleicons.org) 15.0.0,
+  released under **CC0 1.0** (public domain): the icon's path in white or near
+  black on a rounded square of the brand's color from Simple Icons' data.
+- Products Simple Icons does not have (Activepieces, Docmost, Gotify, IT-Tools,
+  linkding, Memos, NocoDB, Open WebUI, pgAdmin, Stirling-PDF, Typesense,
+  Valkey) get a generated **monogram** badge: two letters on a colored rounded
+  square, drawn for Zefir (no third-party artwork).
+- The names and logos are **trademarks of their owners**, used only to identify
+  the product a template deploys; they imply no endorsement (see Simple Icons'
+  [legal disclaimer](https://github.com/simple-icons/simple-icons/blob/develop/DISCLAIMER.md)).
+  An owner who prefers that their mark is not shown can ask for a monogram
+  instead.
 
 ## API
 

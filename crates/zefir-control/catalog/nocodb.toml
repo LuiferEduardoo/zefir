@@ -6,6 +6,7 @@ name = "NocoDB"
 category = "productivity"
 website = "https://nocodb.com"
 docs = "https://nocodb.com/docs/self-hosting/environment-variables"
+logo = "nocodb.svg"
 tags = ["database", "spreadsheet", "airtable", "postgres", "redis"]
 
 [description]

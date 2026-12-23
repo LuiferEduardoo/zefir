@@ -3,6 +3,7 @@ name = "MongoDB"
 category = "database"
 website = "https://www.mongodb.com"
 docs = "https://hub.docker.com/_/mongo"
+logo = "mongodb.svg"
 tags = ["nosql", "document"]
 
 [description]

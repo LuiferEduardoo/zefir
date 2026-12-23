@@ -3,6 +3,7 @@ name = "Typesense"
 category = "search"
 website = "https://typesense.org"
 docs = "https://typesense.org/docs/30.2/api/server-configuration.html"
+logo = "typesense.svg"
 tags = ["search", "full-text", "vector", "api"]
 
 [description]

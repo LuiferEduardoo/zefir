@@ -5,6 +5,7 @@ name = "Metabase"
 category = "analytics"
 website = "https://www.metabase.com"
 docs = "https://www.metabase.com/docs/latest/installation-and-operation/running-metabase-on-docker"
+logo = "metabase.svg"
 tags = ["bi", "dashboards", "sql", "postgres"]
 
 [description]

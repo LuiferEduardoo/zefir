@@ -3,6 +3,7 @@ name = "Prometheus"
 category = "monitoring"
 website = "https://prometheus.io"
 docs = "https://prometheus.io/docs/prometheus/latest/installation/"
+logo = "prometheus.svg"
 tags = ["metrics", "time-series", "observability"]
 
 [description]

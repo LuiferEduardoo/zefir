@@ -3,6 +3,7 @@ name = "MariaDB"
 category = "database"
 website = "https://mariadb.org"
 docs = "https://hub.docker.com/_/mariadb"
+logo = "mariadb.svg"
 tags = ["sql", "relational", "mysql-compatible"]
 
 [description]

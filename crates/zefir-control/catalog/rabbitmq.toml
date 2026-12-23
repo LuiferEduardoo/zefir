@@ -3,6 +3,7 @@ name = "RabbitMQ"
 category = "messaging"
 website = "https://www.rabbitmq.com"
 docs = "https://hub.docker.com/_/rabbitmq"
+logo = "rabbitmq.svg"
 tags = ["amqp", "queue", "broker"]
 
 [description]

@@ -3,6 +3,7 @@ name = "WordPress"
 category = "cms"
 website = "https://wordpress.org"
 docs = "https://hub.docker.com/_/wordpress"
+logo = "wordpress.svg"
 tags = ["blog", "cms", "php", "mysql"]
 
 [description]

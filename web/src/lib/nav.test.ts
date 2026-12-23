@@ -13,10 +13,8 @@ describe('isActive', () => {
 });
 
 describe('NAV', () => {
-	it('links the service catalog next to the projects', () => {
-		const hrefs = NAV.map((item) => item.href);
-		expect(hrefs.indexOf('/catalog')).toBe(hrefs.indexOf('/projects') + 1);
-		expect(isActive('/catalog', '/catalog/postgresql')).toBe(true);
+	it('leaves the catalog out: it is reached from "New service"', () => {
+		expect(NAV.map((item) => item.href)).not.toContain('/catalog');
 	});
 });
 

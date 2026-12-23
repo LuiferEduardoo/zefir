@@ -3,6 +3,7 @@ name = "IT-Tools"
 category = "devtools"
 website = "https://it-tools.tech"
 docs = "https://github.com/CorentinTh/it-tools"
+logo = "it-tools.svg"
 tags = ["utilities", "converters", "developer"]
 
 [description]

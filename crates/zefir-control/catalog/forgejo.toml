@@ -3,6 +3,7 @@ name = "Forgejo"
 category = "devtools"
 website = "https://forgejo.org"
 docs = "https://forgejo.org/docs/latest/admin/installation/docker/"
+logo = "forgejo.svg"
 tags = ["git", "code-hosting", "ci"]
 
 [description]

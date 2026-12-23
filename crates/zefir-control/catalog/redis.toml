@@ -3,6 +3,7 @@ name = "Redis"
 category = "database"
 website = "https://redis.io"
 docs = "https://hub.docker.com/_/redis"
+logo = "redis.svg"
 tags = ["cache", "key-value", "queue"]
 
 [description]

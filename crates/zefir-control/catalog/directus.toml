@@ -5,6 +5,7 @@ name = "Directus"
 category = "cms"
 website = "https://directus.io"
 docs = "https://directus.com/docs/self-hosting/deploying"
+logo = "directus.svg"
 tags = ["headless-cms", "api", "postgres"]
 
 [description]

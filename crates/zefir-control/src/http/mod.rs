@@ -245,6 +245,7 @@ fn admin_routes(svc: &str) -> Router<AppState> {
         .route("/audit", get(admin::audit_log))
         .route("/templates", get(list_templates))
         .route("/templates/{id}", get(get_template))
+        .route("/templates/{id}/logo", get(template_logo))
         .route("/templates/{id}/instantiate", post(instantiate_template))
         .route("/update/check", post(updates::check))
         .route("/update/settings", put(updates::set_settings))
@@ -265,6 +266,28 @@ async fn get_template(
     Path(id): Path<String>,
 ) -> ApiResult<Json<TemplateDto>> {
     Ok(Json(TemplateDto::from(app.template(&id)?)))
+}
+
+/// `GET /templates/{id}/logo`: the template's embedded SVG logo. Served with
+/// a CSP that forbids any active content, although logos are checked to be
+/// inert when the catalog loads.
+async fn template_logo(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    let template = app.template(&id)?;
+    let svg = crate::templates::logo_svg(&template.logo)
+        .ok_or_else(|| AppError::NotFound(format!("logo of template `{id}`")))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        svg,
+    )
+        .into_response())
 }
 
 /// `POST /templates/{id}/instantiate`: creates a project from a template.

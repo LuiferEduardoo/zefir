@@ -3,6 +3,7 @@ name = "ntfy"
 category = "messaging"
 website = "https://ntfy.sh"
 docs = "https://docs.ntfy.sh/install/"
+logo = "ntfy.svg"
 tags = ["notifications", "push", "pubsub"]
 
 [description]

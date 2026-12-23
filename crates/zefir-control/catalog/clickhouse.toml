@@ -3,6 +3,7 @@ name = "ClickHouse"
 category = "database"
 website = "https://clickhouse.com"
 docs = "https://hub.docker.com/r/clickhouse/clickhouse-server"
+logo = "clickhouse.svg"
 tags = ["olap", "analytics", "columnar", "sql"]
 
 [description]

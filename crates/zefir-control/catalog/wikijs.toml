@@ -6,6 +6,7 @@ name = "Wiki.js"
 category = "productivity"
 website = "https://js.wiki"
 docs = "https://github.com/requarks/wiki/blob/scarlett/dev/packer/files/wiki/compose.yaml"
+logo = "wikijs.svg"
 tags = ["wiki", "docs", "knowledge-base", "postgres"]
 
 [description]

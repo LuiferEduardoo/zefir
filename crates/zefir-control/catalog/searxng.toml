@@ -3,6 +3,7 @@ name = "SearXNG"
 category = "search"
 website = "https://docs.searxng.org"
 docs = "https://docs.searxng.org/admin/installation-docker.html"
+logo = "searxng.svg"
 tags = ["metasearch", "privacy", "search-engine"]
 
 [description]

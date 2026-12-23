@@ -6,6 +6,7 @@ name = "Activepieces"
 category = "automation"
 website = "https://www.activepieces.com"
 docs = "https://www.activepieces.com/docs/install/options/docker-compose"
+logo = "activepieces.svg"
 tags = ["workflow", "automation", "postgres", "redis"]
 
 [description]

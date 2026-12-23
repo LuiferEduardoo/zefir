@@ -3,6 +3,7 @@ name = "Memos"
 category = "productivity"
 website = "https://usememos.com"
 docs = "https://usememos.com/docs/installation/docker"
+logo = "memos.svg"
 tags = ["notes", "markdown", "journal"]
 
 [description]

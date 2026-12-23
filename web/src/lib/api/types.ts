@@ -257,6 +257,8 @@ export interface Template {
 	notes: LocalizedText | null;
 	website: string;
 	docs: string;
+	/** The template's SVG logo, served by the Control Plane (absent from older servers). */
+	logo_url?: string;
 	tags: string[];
 	/** True when a service is public: instantiating it requires a domain. */
 	needs_domain: boolean;

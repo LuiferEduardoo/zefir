@@ -3,6 +3,7 @@ name = "MySQL"
 category = "database"
 website = "https://www.mysql.com"
 docs = "https://hub.docker.com/_/mysql"
+logo = "mysql.svg"
 tags = ["sql", "relational"]
 
 [description]

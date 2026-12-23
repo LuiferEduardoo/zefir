@@ -3,6 +3,7 @@ name = "Valkey"
 category = "database"
 website = "https://valkey.io"
 docs = "https://hub.docker.com/r/valkey/valkey"
+logo = "valkey.svg"
 tags = ["cache", "key-value", "redis-compatible"]
 
 [description]

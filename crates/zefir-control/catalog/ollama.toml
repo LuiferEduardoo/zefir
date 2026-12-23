@@ -3,6 +3,7 @@ name = "Ollama"
 category = "ai"
 website = "https://ollama.com"
 docs = "https://hub.docker.com/r/ollama/ollama"
+logo = "ollama.svg"
 tags = ["llm", "ai", "api"]
 
 [description]

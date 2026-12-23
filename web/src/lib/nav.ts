@@ -17,7 +17,6 @@ export const NAV: readonly NavEntry[] = [
 	{ href: '/', key: 'nav.overview' },
 	{ href: '/fleet', key: 'nav.fleet' },
 	{ href: '/projects', key: 'nav.projects' },
-	{ href: '/catalog', key: 'nav.catalog' },
 	{ href: '/deployments', key: 'nav.deployments' },
 	{ href: '/metrics', key: 'nav.metrics' },
 	{ href: '/shedding', key: 'nav.shedding' },

@@ -1,5 +1,5 @@
 //! The template files compiled into the binary. A test checks that every
-//! `catalog/*.toml` file is listed here.
+//! `catalog/*.toml` and `catalog/logos/*.svg` file is listed here.
 
 /// `(id, TOML source)` of every embedded template.
 pub(super) const FILES: &[(&str, &str)] = &[
@@ -60,4 +60,140 @@ pub(super) const FILES: &[(&str, &str)] = &[
     ),
     ("wikijs", include_str!("../../catalog/wikijs.toml")),
     ("wordpress", include_str!("../../catalog/wordpress.toml")),
+];
+
+/// `(file name, SVG source)` of every embedded template logo.
+pub(super) const LOGOS: &[(&str, &str)] = &[
+    (
+        "activepieces.svg",
+        include_str!("../../catalog/logos/activepieces.svg"),
+    ),
+    (
+        "adminer.svg",
+        include_str!("../../catalog/logos/adminer.svg"),
+    ),
+    (
+        "baserow.svg",
+        include_str!("../../catalog/logos/baserow.svg"),
+    ),
+    (
+        "clickhouse.svg",
+        include_str!("../../catalog/logos/clickhouse.svg"),
+    ),
+    (
+        "directus.svg",
+        include_str!("../../catalog/logos/directus.svg"),
+    ),
+    (
+        "docmost.svg",
+        include_str!("../../catalog/logos/docmost.svg"),
+    ),
+    (
+        "forgejo.svg",
+        include_str!("../../catalog/logos/forgejo.svg"),
+    ),
+    ("ghost.svg", include_str!("../../catalog/logos/ghost.svg")),
+    ("gitea.svg", include_str!("../../catalog/logos/gitea.svg")),
+    ("gotify.svg", include_str!("../../catalog/logos/gotify.svg")),
+    (
+        "grafana.svg",
+        include_str!("../../catalog/logos/grafana.svg"),
+    ),
+    (
+        "it-tools.svg",
+        include_str!("../../catalog/logos/it-tools.svg"),
+    ),
+    (
+        "keycloak.svg",
+        include_str!("../../catalog/logos/keycloak.svg"),
+    ),
+    (
+        "linkding.svg",
+        include_str!("../../catalog/logos/linkding.svg"),
+    ),
+    (
+        "listmonk.svg",
+        include_str!("../../catalog/logos/listmonk.svg"),
+    ),
+    (
+        "mariadb.svg",
+        include_str!("../../catalog/logos/mariadb.svg"),
+    ),
+    (
+        "mattermost.svg",
+        include_str!("../../catalog/logos/mattermost.svg"),
+    ),
+    (
+        "meilisearch.svg",
+        include_str!("../../catalog/logos/meilisearch.svg"),
+    ),
+    ("memos.svg", include_str!("../../catalog/logos/memos.svg")),
+    (
+        "metabase.svg",
+        include_str!("../../catalog/logos/metabase.svg"),
+    ),
+    (
+        "mongodb.svg",
+        include_str!("../../catalog/logos/mongodb.svg"),
+    ),
+    ("mysql.svg", include_str!("../../catalog/logos/mysql.svg")),
+    ("n8n.svg", include_str!("../../catalog/logos/n8n.svg")),
+    (
+        "nextcloud.svg",
+        include_str!("../../catalog/logos/nextcloud.svg"),
+    ),
+    ("nocodb.svg", include_str!("../../catalog/logos/nocodb.svg")),
+    ("ntfy.svg", include_str!("../../catalog/logos/ntfy.svg")),
+    ("ollama.svg", include_str!("../../catalog/logos/ollama.svg")),
+    (
+        "open-webui.svg",
+        include_str!("../../catalog/logos/open-webui.svg"),
+    ),
+    (
+        "pgadmin.svg",
+        include_str!("../../catalog/logos/pgadmin.svg"),
+    ),
+    (
+        "plausible.svg",
+        include_str!("../../catalog/logos/plausible.svg"),
+    ),
+    (
+        "postgresql.svg",
+        include_str!("../../catalog/logos/postgresql.svg"),
+    ),
+    (
+        "prometheus.svg",
+        include_str!("../../catalog/logos/prometheus.svg"),
+    ),
+    (
+        "rabbitmq.svg",
+        include_str!("../../catalog/logos/rabbitmq.svg"),
+    ),
+    ("redis.svg", include_str!("../../catalog/logos/redis.svg")),
+    (
+        "searxng.svg",
+        include_str!("../../catalog/logos/searxng.svg"),
+    ),
+    (
+        "stirling-pdf.svg",
+        include_str!("../../catalog/logos/stirling-pdf.svg"),
+    ),
+    (
+        "typesense.svg",
+        include_str!("../../catalog/logos/typesense.svg"),
+    ),
+    (
+        "uptime-kuma.svg",
+        include_str!("../../catalog/logos/uptime-kuma.svg"),
+    ),
+    ("valkey.svg", include_str!("../../catalog/logos/valkey.svg")),
+    (
+        "vaultwarden.svg",
+        include_str!("../../catalog/logos/vaultwarden.svg"),
+    ),
+    ("wikijs.svg", include_str!("../../catalog/logos/wikijs.svg")),
+    (
+        "wordpress.svg",
+        include_str!("../../catalog/logos/wordpress.svg"),
+    ),
 ];

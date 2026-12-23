@@ -7,6 +7,7 @@ name = "Nextcloud"
 category = "storage"
 website = "https://nextcloud.com"
 docs = "https://github.com/nextcloud/docker"
+logo = "nextcloud.svg"
 tags = ["files", "sync", "collaboration", "mariadb", "redis"]
 
 [description]

@@ -3,6 +3,7 @@ name = "pgAdmin"
 category = "admin"
 website = "https://www.pgadmin.org"
 docs = "https://www.pgadmin.org/docs/pgadmin4/latest/container_deployment.html"
+logo = "pgadmin.svg"
 tags = ["postgres", "database", "gui"]
 
 [description]

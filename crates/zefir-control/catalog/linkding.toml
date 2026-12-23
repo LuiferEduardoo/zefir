@@ -3,6 +3,7 @@ name = "linkding"
 category = "productivity"
 website = "https://linkding.link"
 docs = "https://linkding.link/installation/"
+logo = "linkding.svg"
 tags = ["bookmarks", "read-later"]
 
 [description]

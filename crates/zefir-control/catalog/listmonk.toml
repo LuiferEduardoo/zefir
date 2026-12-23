@@ -6,6 +6,7 @@ name = "listmonk"
 category = "communication"
 website = "https://listmonk.app"
 docs = "https://github.com/knadh/listmonk/blob/v6.2.0/docker-compose.yml"
+logo = "listmonk.svg"
 tags = ["newsletter", "mailing-list", "email", "postgres"]
 
 [description]

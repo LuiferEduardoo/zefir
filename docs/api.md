@@ -396,6 +396,7 @@ One-click templates (`admin` scope for every route). See [catalog](catalog.md).
 |---|---|---|---|
 | `GET` | `/templates` | | `200` list, sorted by name |
 | `GET` | `/templates/{id}` | | `200` template; `404` when unknown |
+| `GET` | `/templates/{id}/logo` | | `200` the template's logo (`image/svg+xml`); `404` when unknown |
 | `POST` | `/templates/{id}/instantiate` | see below | `201` instantiation |
 
 A template:
@@ -406,6 +407,7 @@ A template:
   "description": { "en": "…", "es": "…" },
   "notes": { "en": "…", "es": "…" },
   "website": "https://wordpress.org", "docs": "https://hub.docker.com/_/wordpress",
+  "logo_url": "/api/v1/templates/wordpress/logo",
   "tags": ["blog", "php"],
   "needs_domain": true,
   "inputs": [{ "key": "admin_email", "kind": "email", "label": { "en": "…", "es": "…" },

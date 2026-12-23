@@ -3,6 +3,7 @@ name = "Open WebUI"
 category = "ai"
 website = "https://openwebui.com"
 docs = "https://docs.openwebui.com/reference/env-configuration"
+logo = "open-webui.svg"
 tags = ["llm", "chat", "ai", "ollama"]
 
 [description]

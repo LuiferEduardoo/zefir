@@ -16,6 +16,7 @@ const base: Template = {
 	notes: null,
 	website: 'https://www.postgresql.org',
 	docs: 'https://hub.docker.com/_/postgres',
+	logo_url: '/api/v1/templates/postgresql/logo',
 	tags: ['sql'],
 	needs_domain: false,
 	inputs: [],
@@ -33,6 +34,8 @@ describe('CatalogGrid', () => {
 		expect(body).toContain('Database');
 		expect(body).toContain('Needs a domain');
 		expect(body).toContain('Internal only');
+		expect(body).toContain('src="/api/v1/templates/postgresql/logo"');
+		expect(body).toContain('alt=""');
 	});
 
 	it('says when nothing matches', () => {

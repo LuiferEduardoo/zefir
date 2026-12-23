@@ -2280,6 +2280,39 @@ async fn the_catalog_lists_and_shows_templates() {
     );
     let (status, _) = h.api("GET", "/templates/portainer", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Every template has a logo, served as an inert SVG.
+    assert_eq!(wp["logo_url"], "/api/v1/templates/wordpress/logo");
+    let (status, _, svg) = h
+        .call(
+            "GET",
+            "/api/v1/templates/wordpress/logo",
+            None,
+            Some(&h.token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        svg.starts_with("<svg") && svg.contains("WordPress"),
+        "{svg}"
+    );
+    let (status, _, _) = h
+        .call(
+            "GET",
+            "/api/v1/templates/portainer/logo",
+            None,
+            Some(&h.token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = h
+        .call("GET", "/api/v1/templates/wordpress/logo", None, None)
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "admin scope, like the catalog"
+    );
 }
 
 /// Polls `condition` until it holds (5 s at most).

@@ -3,6 +3,7 @@ name = "Baserow"
 category = "productivity"
 website = "https://baserow.io"
 docs = "https://baserow.io/docs/installation/install-with-docker"
+logo = "baserow.svg"
 tags = ["no-code", "database", "spreadsheet", "airtable-alternative"]
 
 [description]

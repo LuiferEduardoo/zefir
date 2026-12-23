@@ -14,7 +14,7 @@ does can be scripted with an [API token](api.md#api-tokens).
 | Fleet | Every node: status, CPU, memory and fullest disk (updated live), agent version, certificate expiry, last contact. **Enroll a node** creates a one-time [enrollment token](multi-server.md#enrollment) and shows the install command once; unused tokens are listed and can be deleted. |
 | Node | One node: session, heartbeats, certificate, tags (edit), the services placed on it, its service health and host metric charts; revoke a remote node. |
 | Projects | Create and delete projects, list their services, manage project secrets. **Rename** on a project's page sets its display name (see below). **New service** offers **From image**, **Database** and **Catalog** (see [service catalog](#service-catalog)); **New from catalog** on the projects list opens the catalog. |
-| Catalog | One-click [templates](catalog.md) for databases and self-hosted apps: search, category filter, a template's services and the form that creates a new project from it, then its generated secrets (shown once) and the progress of its deployments. See [service catalog](#service-catalog). |
+| Catalog | One-click [templates](catalog.md) for databases and self-hosted apps, each with its logo: search, category filter, a template's services and the form that creates a new project from it, then its generated secrets (shown once) and the progress of its deployments. See [service catalog](#service-catalog). |
 | Service | A **Connection** card for databases created from the catalog (see [service catalog](#service-catalog)). Start, stop, restart, deploy an image, roll back (to the previous or any release), optionally narrowed to some of its nodes or tags, edit the configuration (tier, port, domains, environment, secret references, probe, migration command and container command (see [argument fields](#argument-fields)), volumes as `source:/target[:ro]` lines, [placement](multi-server.md#placement)), service secrets, rotate the webhook secret, delete. Shows its placement, each node's instance and its container command when set. Links to its logs and metrics. |
 | Deployments | Recent deployments of every service with their node; a deployment's page follows its progress until it finishes and, for a rollout on several nodes, shows every node's deployment and the rollout's status. When a migration or a candidate fails, the last lines of its output (secrets shown as `***`) appear under the event as a monospace block ([details](deployments.md#output-of-a-failed-step)). |
 | Logs | Live output of a service's containers: every node merged (each line names its node) or one node, follow, last *n* lines, since, stream and text filters, truncated-line markers. |
@@ -44,8 +44,8 @@ keep using the slug, so bookmarks never break. See
 - **From image**: the service form, in this project (any container image).
 - **Database**: the [catalog](catalog.md) filtered to the `database` category
   (`/catalog?category=database`).
-- **Catalog**: every template (`/catalog`, also in the sidebar and as **New
-  from catalog** on the projects list).
+- **Catalog**: every template (`/catalog`, also **New from catalog** on the
+  projects list; it has no sidebar entry).
 
 A template always creates a **new project** (see
 [catalog](catalog.md#using-the-catalog)); to use a database from your own app,

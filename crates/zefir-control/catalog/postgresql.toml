@@ -3,6 +3,7 @@ name = "PostgreSQL"
 category = "database"
 website = "https://www.postgresql.org"
 docs = "https://hub.docker.com/_/postgres"
+logo = "postgresql.svg"
 tags = ["sql", "relational", "postgres"]
 
 [description]

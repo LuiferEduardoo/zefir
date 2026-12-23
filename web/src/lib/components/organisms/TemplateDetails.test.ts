@@ -16,6 +16,7 @@ const template: Template = {
 	notes: { en: 'The first sign-up becomes admin.', es: 'El primer registro es administrador.' },
 	website: 'https://wordpress.org',
 	docs: 'https://hub.docker.com/_/wordpress',
+	logo_url: '/api/v1/templates/wordpress/logo',
 	tags: ['blog', 'php'],
 	needs_domain: true,
 	inputs: [],
@@ -37,6 +38,7 @@ describe('TemplateDetails', () => {
 		expect(body).toContain('public (the domain)');
 		expect(body).toContain('internal');
 		expect(body).toContain('db_password, db_root_password');
+		expect(body).toContain('src="/api/v1/templates/wordpress/logo"');
 	});
 
 	it('uses the Spanish texts of the template', () => {

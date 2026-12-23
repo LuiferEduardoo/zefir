@@ -95,6 +95,7 @@ name = "Demo"
 category = "cms"
 website = "https://example.com"
 docs = "https://example.com/docs"
+logo = "demo.svg"
 
 [description]
 en = "Demo."
@@ -289,4 +290,46 @@ fn url_secret_keys_follow_the_service_name() {
         url_secret_key(&ServiceName::new("pg-main").unwrap()).as_str(),
         "PG_MAIN_URL"
     );
+}
+
+#[test]
+fn every_template_has_an_embedded_inert_logo() {
+    let on_disk: BTreeSet<String> = std::fs::read_dir(catalog_dir().join("logos"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    let embedded: BTreeSet<String> = embedded::LOGOS
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
+    assert_eq!(
+        on_disk, embedded,
+        "list every catalog/logos/*.svg in embedded.rs"
+    );
+    let catalog = Catalog::embedded().unwrap();
+    let used: BTreeSet<String> = catalog.templates().iter().map(|t| t.logo.clone()).collect();
+    assert_eq!(used, embedded, "every logo belongs to one template");
+    for template in catalog.templates() {
+        let svg = logo_svg(&template.logo).unwrap();
+        assert!(check_logo(svg).is_ok(), "{}", template.id);
+        assert!(svg.contains("viewBox=\"0 0 64 64\""), "{}", template.id);
+    }
+}
+
+#[test]
+fn logos_must_be_named_after_the_template_and_inert() {
+    let err = invalid(|t| t.logo = "other.svg".into());
+    assert!(err.contains("logo must be"), "{err}");
+    let ok = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64"/></svg>"#;
+    assert_eq!(check_logo(ok), Ok(()));
+    for bad in [
+        "<div></div>",
+        r"<svg><script>alert(1)</script></svg>",
+        r#"<svg><rect onload="x()"/></svg>"#,
+        r#"<svg><image href="https://example.com/x.png"/></svg>"#,
+        r#"<svg><rect fill="url(https://example.com/#g)"/></svg>"#,
+        r"<svg><foreignObject></foreignObject></svg>",
+    ] {
+        assert!(check_logo(bad).is_err(), "{bad}");
+    }
 }

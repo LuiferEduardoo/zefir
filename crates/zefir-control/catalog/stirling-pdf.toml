@@ -3,6 +3,7 @@ name = "Stirling-PDF"
 category = "productivity"
 website = "https://www.stirlingpdf.com"
 docs = "https://docs.stirlingpdf.com/Server/Install/Docker/"
+logo = "stirling-pdf.svg"
 tags = ["pdf", "ocr", "documents"]
 
 [description]

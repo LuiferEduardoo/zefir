@@ -3,6 +3,7 @@ name = "Gotify"
 category = "messaging"
 website = "https://gotify.net"
 docs = "https://gotify.net/docs/install"
+logo = "gotify.svg"
 tags = ["notifications", "push", "websocket"]
 
 [description]

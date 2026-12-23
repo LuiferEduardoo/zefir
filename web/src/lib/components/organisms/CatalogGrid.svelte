@@ -3,6 +3,7 @@
 	import { categoryLabel, localized } from '../../catalog.ts';
 	import { i18n, t } from '../../i18n/i18n.svelte.ts';
 	import Badge from '../atoms/Badge.svelte';
+	import TemplateLogo from '../atoms/TemplateLogo.svelte';
 
 	interface Props {
 		/** The templates to show (already filtered). */
@@ -20,8 +21,11 @@
 			<li>
 				<a class="card tile" href="/catalog/{encodeURIComponent(template.id)}">
 					<span class="head">
-						<strong class="break">{template.name}</strong>
-						<Badge tone="accent">{categoryLabel(template.category)}</Badge>
+						{#if template.logo_url}<TemplateLogo src={template.logo_url} />{/if}
+						<span class="title">
+							<strong class="break">{template.name}</strong>
+							<Badge tone="accent">{categoryLabel(template.category)}</Badge>
+						</span>
 					</span>
 					<span class="small description">{localized(template.description, i18n.locale)}</span>
 					<span class="small muted">
@@ -55,9 +59,17 @@
 	}
 	.head {
 		display: flex;
+		align-items: center;
+		gap: 0.65rem;
+	}
+	.title {
+		flex: 1 1 auto;
+		min-width: 0;
+		display: flex;
 		align-items: flex-start;
 		justify-content: space-between;
-		gap: 0.5rem;
+		flex-wrap: wrap;
+		gap: 0.25rem 0.5rem;
 	}
 	.description {
 		flex: 1 1 auto;

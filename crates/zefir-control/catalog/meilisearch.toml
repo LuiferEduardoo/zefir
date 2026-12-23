@@ -3,6 +3,7 @@ name = "Meilisearch"
 category = "search"
 website = "https://www.meilisearch.com"
 docs = "https://www.meilisearch.com/docs/resources/self_hosting/configuration/reference"
+logo = "meilisearch.svg"
 tags = ["search", "full-text", "api"]
 
 [description]

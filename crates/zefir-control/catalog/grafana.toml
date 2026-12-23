@@ -3,6 +3,7 @@ name = "Grafana OSS"
 category = "monitoring"
 website = "https://grafana.com/oss/grafana/"
 docs = "https://grafana.com/docs/grafana/latest/setup-grafana/installation/docker/"
+logo = "grafana.svg"
 tags = ["dashboards", "observability", "metrics"]
 
 [description]

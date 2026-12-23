@@ -6,6 +6,7 @@ name = "Keycloak"
 category = "security"
 website = "https://www.keycloak.org"
 docs = "https://www.keycloak.org/server/containers"
+logo = "keycloak.svg"
 tags = ["sso", "identity", "oidc", "saml", "postgres"]
 
 [description]

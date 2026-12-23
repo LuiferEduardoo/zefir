@@ -707,6 +707,8 @@ pub struct TemplateDto {
     pub notes: Option<crate::templates::Localized>,
     pub website: String,
     pub docs: String,
+    /// Where the dashboard loads the template's logo (an SVG).
+    pub logo_url: String,
     pub tags: Vec<String>,
     /// Whether instantiating asks for a domain (the template has a public
     /// service).
@@ -750,6 +752,7 @@ impl From<&crate::templates::Template> for TemplateDto {
             notes: t.notes.clone(),
             website: t.website.clone(),
             docs: t.docs.clone(),
+            logo_url: format!("/api/v1/templates/{}/logo", t.id),
             tags: t.tags.clone(),
             needs_domain: t.public_service().is_some(),
             inputs: t

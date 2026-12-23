@@ -3,6 +3,7 @@ name = "Adminer"
 category = "admin"
 website = "https://www.adminer.org"
 docs = "https://hub.docker.com/_/adminer"
+logo = "adminer.svg"
 tags = ["database", "gui", "sql"]
 
 [description]

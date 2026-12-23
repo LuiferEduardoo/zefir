@@ -3,6 +3,7 @@ name = "Ghost"
 category = "cms"
 website = "https://ghost.org"
 docs = "https://hub.docker.com/_/ghost"
+logo = "ghost.svg"
 tags = ["blog", "newsletter", "publishing", "mysql"]
 
 [description]

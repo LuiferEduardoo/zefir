@@ -6,6 +6,7 @@ name = "Mattermost"
 category = "communication"
 website = "https://mattermost.com"
 docs = "https://github.com/mattermost/docker"
+logo = "mattermost.svg"
 tags = ["chat", "team", "postgres"]
 
 [description]

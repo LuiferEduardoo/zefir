@@ -3,6 +3,7 @@ name = "Gitea"
 category = "devtools"
 website = "https://about.gitea.com"
 docs = "https://docs.gitea.com/installation/install-with-docker"
+logo = "gitea.svg"
 tags = ["git", "code-hosting", "ci"]
 
 [description]

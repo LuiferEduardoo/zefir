@@ -7,6 +7,7 @@ name = "Plausible Analytics"
 category = "analytics"
 website = "https://plausible.io"
 docs = "https://github.com/plausible/community-edition"
+logo = "plausible.svg"
 tags = ["analytics", "privacy", "postgres", "clickhouse"]
 
 [description]

@@ -315,6 +315,9 @@ pub struct Template {
     pub website: String,
     /// The official documentation the template was verified against.
     pub docs: String,
+    /// File name of the template's logo in `catalog/logos/` (`<id>.svg`),
+    /// served by `GET /templates/{id}/logo`.
+    pub logo: String,
     /// Search keywords.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -412,6 +415,9 @@ impl Template {
             if !url.starts_with("https://") {
                 return Err(at(format!("`{url}` must be an https:// URL")));
             }
+        }
+        if self.logo != format!("{}.svg", self.id) {
+            return Err(at(format!("logo must be `{}.svg`", self.id)));
         }
         self.description.validate("description").map_err(at)?;
         if let Some(notes) = &self.notes {
@@ -750,6 +756,58 @@ pub fn embedded_catalog() -> Result<&'static Catalog, String> {
         .map_err(Clone::clone)
 }
 
+/// The SVG source of the embedded logo `file` (`<id>.svg`).
+#[must_use]
+pub fn logo_svg(file: &str) -> Option<&'static str> {
+    embedded::LOGOS
+        .iter()
+        .find(|(name, _)| *name == file)
+        .map(|(_, svg)| *svg)
+}
+
+/// Checks that a logo is a self-contained, inert SVG: an `<svg>` root and no
+/// scripts, event handlers, links, foreign content or external references.
+/// Logos are served from the dashboard's origin, so they must never carry
+/// active content (they are also served with a CSP that forbids it).
+///
+/// # Errors
+///
+/// What is wrong, as a sentence.
+pub fn check_logo(svg: &str) -> Result<(), String> {
+    let trimmed = svg.trim_start();
+    if !trimmed.starts_with("<svg") || !svg.trim_end().ends_with("</svg>") {
+        return Err("must be a single <svg> element".into());
+    }
+    if svg.len() > 32 * 1024 {
+        return Err("must be at most 32 KiB".into());
+    }
+    let lower = svg.to_ascii_lowercase();
+    for forbidden in [
+        "<script",
+        "<foreignobject",
+        "<image",
+        "<use",
+        "<a ",
+        "<style",
+        "href",
+        "url(",
+        "javascript:",
+        "<!entity",
+        "<!doctype",
+    ] {
+        if lower.contains(forbidden) {
+            return Err(format!("must not contain `{forbidden}`"));
+        }
+    }
+    if lower
+        .split(|c: char| c.is_whitespace())
+        .any(|word| word.starts_with("on") && word.contains('='))
+    {
+        return Err("must not contain event handler attributes".into());
+    }
+    Ok(())
+}
+
 /// The embedded templates, validated.
 #[derive(Debug, Clone)]
 pub struct Catalog {
@@ -773,6 +831,10 @@ impl Catalog {
                     return Err(format!("template `{id}`: its id is `{}`", template.id));
                 }
                 template.validate()?;
+                let svg = logo_svg(&template.logo).ok_or_else(|| {
+                    format!("template `{id}`: logo `{}` is missing", template.logo)
+                })?;
+                check_logo(svg).map_err(|e| format!("template `{id}`: logo: {e}"))?;
                 Ok(template)
             })
             .collect::<Result<Vec<_>, String>>()?;

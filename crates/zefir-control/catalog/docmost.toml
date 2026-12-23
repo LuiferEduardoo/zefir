@@ -6,6 +6,7 @@ name = "Docmost"
 category = "productivity"
 website = "https://docmost.com"
 docs = "https://docmost.com/docs/installation"
+logo = "docmost.svg"
 tags = ["wiki", "docs", "collaboration", "postgres", "redis"]
 
 [description]

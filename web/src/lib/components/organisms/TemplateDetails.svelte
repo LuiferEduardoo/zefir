@@ -3,6 +3,7 @@
 	import { categoryLabel, localized } from '../../catalog.ts';
 	import { i18n, t } from '../../i18n/i18n.svelte.ts';
 	import Badge from '../atoms/Badge.svelte';
+	import TemplateLogo from '../atoms/TemplateLogo.svelte';
 	import Notice from '../molecules/Notice.svelte';
 
 	interface Props {
@@ -14,6 +15,7 @@
 
 <div class="stack">
 	<div class="row">
+		{#if template.logo_url}<TemplateLogo src={template.logo_url} size={48} />{/if}
 		<Badge tone="accent">{categoryLabel(template.category)}</Badge>
 		{#each template.tags as tag (tag)}<Badge>{tag}</Badge>{/each}
 	</div>

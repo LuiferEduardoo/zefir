@@ -5,6 +5,7 @@ name = "n8n"
 category = "automation"
 website = "https://n8n.io"
 docs = "https://docs.n8n.io/hosting/installation/server-setups/docker-compose/"
+logo = "n8n.svg"
 tags = ["workflow", "automation", "postgres"]
 
 [description]
