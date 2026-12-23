@@ -279,7 +279,9 @@ pub struct InstallArgs {
     /// names (or project/service) separated by commas [default: none].
     #[arg(long, value_name = "all|none|NAMES")]
     pub migrate: Option<String>,
-    /// Loopback port nginx keeps serving the sites that are not migrated on
+    /// Port nginx keeps serving the sites that are not migrated on, behind
+    /// Caddy (not 80 or 443): on the `zefir-edge` network's gateway address
+    /// for a host nginx, inside the container for an nginx container
     /// [default: 8080].
     #[arg(long, value_name = "PORT")]
     pub nginx_port: Option<u16>,

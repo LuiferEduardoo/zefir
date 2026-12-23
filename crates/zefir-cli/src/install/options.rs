@@ -258,7 +258,9 @@ pub struct InstallOptions {
     pub enrollment: Option<Enrollment>,
     /// What to migrate.
     pub migrate: MigrateChoice,
-    /// The loopback port nginx keeps the sites that are not migrated on.
+    /// The port nginx keeps the sites that are not migrated on, behind Caddy:
+    /// on the `zefir-edge` gateway address (host nginx) or inside the nginx
+    /// container.
     pub nginx_port: NonZeroU16,
     /// Print what would change instead of changing it.
     pub dry_run: bool,
