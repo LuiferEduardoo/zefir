@@ -12,6 +12,7 @@ mod logs;
 mod migrate;
 mod monitor;
 mod nodes;
+mod registries;
 mod secrets;
 mod services;
 mod shedding;
@@ -127,6 +128,9 @@ pub async fn dispatch(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> Res
         Command::Events(args) => logs::events(&mut Ctx::connect(&global, out, err)?, &args).await,
         Command::Secrets(command) => {
             secrets::run(&mut Ctx::connect(&global, out, err)?, command).await
+        }
+        Command::Registries(command) => {
+            registries::run(&mut Ctx::connect(&global, out, err)?, command).await
         }
         Command::Health(args) => {
             monitor::health(&mut Ctx::connect(&global, out, err)?, &args).await

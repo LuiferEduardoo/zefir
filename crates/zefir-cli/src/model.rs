@@ -154,6 +154,17 @@ pub struct Secret {
     pub updated_at: i64,
 }
 
+/// A registry credential (the password is never returned).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Registry {
+    /// Normalized registry host.
+    pub host: String,
+    /// The account.
+    pub username: String,
+    /// Last update (ms).
+    pub updated_at: i64,
+}
+
 /// The `202` answer to a deploy or rollback.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Accepted {

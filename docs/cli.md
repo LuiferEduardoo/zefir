@@ -1,7 +1,7 @@
 # CLI
 
 `zefir` is the command-line client of the Control Plane: it lists, deploys, rolls
-back, starts and stops services, streams logs, manages secrets and the nodes of
+back, starts and stops services, streams logs, manages secrets, registry credentials and the nodes of
 the fleet, and shows health, metrics, alerts and Priority Shedding. It is a token client of the
 [HTTP API](api.md): everything it does, a script can do with `curl`. The
 exception is `zefir install`, which [installs Zefir](installation.md) on the
@@ -55,6 +55,9 @@ Services are always addressed as `<project>/<service>`. Every command has `--hel
 | `secrets list SCOPE` | Secret keys of `project` or `project/service` | `read` |
 | `secrets set SCOPE KEY [--stdin]` | Set a secret (value from stdin or a prompt) | `admin` |
 | `secrets unset SCOPE KEY` | Delete a secret | `admin` |
+| `registries list` | Registry credentials (host, username; never the password) | `admin` |
+| `registries add HOST --username USER [--password-stdin]` | Add or replace a registry credential (password from stdin or a prompt) | `admin` |
+| `registries remove HOST` | Delete a registry credential | `admin` |
 | `health [P/S] [--node N]` | Health of every service a node monitors, or one service | `read` |
 | `metrics [P/S] [--since 1h] [--resolution raw\|1m] [--node N]` | Last / min / avg / max of each host (or service) metric over a range | `read` |
 | `alerts list [--open] [--limit N]` | Alert history, newest first | `read` |
@@ -176,6 +179,24 @@ printf %s "$DB_URL" | zefir secrets set shop DATABASE_URL
 
 New values take effect at the next deployment.
 
+## Private registries
+
+Images in private registries need a credential
+([deployments](deployments.md#private-registries)). Like secret values, the
+password is never an argument: `registries add` reads standard input when it is
+not a terminal (or with `--password-stdin`), dropping one trailing newline, and
+otherwise prompts without echo.
+
+```bash
+zefir registries add ghcr.io --username acme-bot                   # prompts
+printf %s "$GHCR_TOKEN" | zefir registries add ghcr.io -u acme-bot --password-stdin
+zefir registries list
+zefir registries remove ghcr.io
+```
+
+The host is normalized (`https://index.docker.io/v1/` → `docker.io`); one
+credential per host, used by every project from the next deployment.
+
 ## Configuration and profiles
 
 Profiles live in `$XDG_CONFIG_HOME/zefir/config.toml` (default
@@ -221,7 +242,7 @@ log timestamps, which are UTC. `--json` prints the API's raw response instead (s
 | `deployments show` | `{"deployment": …, "events": […]}` |
 | `deploy -f` / `rollback -f` | Only the final rollout (`GET /rollouts/{id}`); the final deployment from a server without rollouts |
 | `logs`, `events` | One JSON object per line (`log` data; `{"event", "data"}`) |
-| `start`, `stop`, `restart`, `secrets unset`, `logout`, `config use\|remove` | Nothing (the API answers `204`) |
+| `start`, `stop`, `restart`, `secrets unset`, `registries remove`, `logout`, `config use\|remove` | Nothing (the API answers `204`) |
 
 ## Errors
 

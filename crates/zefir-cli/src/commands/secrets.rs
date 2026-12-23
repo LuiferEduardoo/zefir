@@ -28,7 +28,7 @@ pub async fn run(ctx: &mut Ctx<'_>, command: SecretsCommand) -> Result<(), CliEr
 }
 
 /// Removes one trailing line ending (`echo value | zefir secrets set …`).
-fn strip_newline(mut value: String) -> String {
+pub(super) fn strip_newline(mut value: String) -> String {
     if value.ends_with('\n') {
         value.pop();
         if value.ends_with('\r') {

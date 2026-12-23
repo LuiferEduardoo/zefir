@@ -18,7 +18,7 @@ use crate::time::parse_duration;
     version,
     about = "Command-line client of the Zefir Control Plane",
     long_about = "Command-line client of the Zefir Control Plane: list, deploy, roll back, \
-                  start/stop/restart services, stream logs, manage secrets and nodes, \
+                  start/stop/restart services, stream logs, manage secrets, registry credentials and nodes, \
                   and watch health, metrics, alerts and Priority Shedding.\n\n\
                   Start with `zefir login --url https://zefir.example.com`.",
     propagate_version = true
@@ -148,6 +148,10 @@ pub enum Command {
     /// Manage secrets (values are write-only).
     #[command(subcommand)]
     Secrets(SecretsCommand),
+    /// Manage private container registry credentials (passwords are
+    /// write-only).
+    #[command(subcommand)]
+    Registries(RegistriesCommand),
     /// Show the health of every monitored service, or of one.
     Health(HealthArgs),
     /// Show host or service metrics over a time range.
@@ -431,6 +435,35 @@ pub struct LogsArgs {
     /// prefixed with its node when there are several].
     #[arg(long, value_name = "NAME")]
     pub node: Option<String>,
+}
+
+/// `zefir registries …`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum RegistriesCommand {
+    /// List the registry credentials (host and username, never the password).
+    #[command(visible_alias = "ls")]
+    List,
+    /// Add or replace the credential of a registry. The password (or token)
+    /// is read from standard input when it is not a terminal (or with
+    /// --password-stdin), otherwise prompted without echo; it is never taken
+    /// from the command line.
+    Add {
+        /// Registry host (`ghcr.io`, `registry.example.com:5000`, `docker.io`).
+        host: String,
+        /// The registry account (for `ghcr.io`, the GitHub user owning the
+        /// token).
+        #[arg(long, short = 'u')]
+        username: String,
+        /// Read the password from standard input even when it is a terminal.
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// Remove the credential of a registry.
+    #[command(visible_alias = "rm")]
+    Remove {
+        /// Registry host.
+        host: String,
+    },
 }
 
 /// `zefir secrets …`.

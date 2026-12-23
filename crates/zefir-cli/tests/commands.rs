@@ -1389,3 +1389,57 @@ async fn merged_logs_name_the_node_on_a_fleet() {
     let requests = mock.requests_to("GET", "/projects/shop/services/api/logs");
     assert_eq!(requests[1].query, "follow=false&node=edge-1");
 }
+
+#[tokio::test]
+async fn registries_list_and_remove() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/registries",
+        vec![
+            Reply::json(
+                200,
+                &json!([{ "host": "ghcr.io", "username": "acme-bot",
+                          "created_at": 0, "updated_at": 0 }]),
+            ),
+            Reply::json(200, &json!([])),
+        ],
+    )
+    .on(
+        "DELETE",
+        "/registries/registry.example.com:5000",
+        vec![Reply::no_content()],
+    );
+    let url = mock.start().await;
+
+    let out = run(&url, &["registries", "list"]).await;
+    let text = out.ok();
+    assert!(text.contains("HOST") && text.contains("ghcr.io") && text.contains("acme-bot"));
+    let empty = run(&url, &["registries", "ls"]).await;
+    assert!(empty.ok().contains("No registry credentials"));
+
+    let removed = run(&url, &["registries", "rm", "registry.example.com:5000"]).await;
+    assert_eq!(
+        removed.ok(),
+        "Removed the credential of registry.example.com:5000.\n"
+    );
+}
+
+#[test]
+fn registries_add_never_takes_the_password_as_an_argument() {
+    // There is no `--password` flag: a value would land in the shell history.
+    let err = Cli::try_parse_from([
+        "zefir",
+        "registries",
+        "add",
+        "ghcr.io",
+        "--username",
+        "bot",
+        "--password",
+        "ghp_x",
+    ])
+    .unwrap_err();
+    assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+    // The username is required.
+    assert!(Cli::try_parse_from(["zefir", "registries", "add", "ghcr.io"]).is_err());
+}

@@ -35,6 +35,7 @@ fn help_lists_the_commands() {
             .and(predicate::str::contains("rollback"))
             .and(predicate::str::contains("logs"))
             .and(predicate::str::contains("secrets"))
+            .and(predicate::str::contains("registries"))
             .and(predicate::str::contains("shedding"))
             .and(predicate::str::contains("nodes")),
     );
@@ -210,5 +211,73 @@ async fn secrets_set_reads_the_value_from_stdin_and_never_prints_it() {
     assert
         .code(1)
         .stderr(predicate::str::contains("the value of EMPTY is empty"));
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn registries_add_reads_the_password_from_stdin_and_never_prints_it() {
+    let mock = Mock::new();
+    mock.on(
+        "PUT",
+        "/registries/ghcr.io",
+        vec![Reply::json(
+            200,
+            &json!({ "host": "ghcr.io", "username": "acme-bot",
+                     "created_at": 0, "updated_at": 0 }),
+        )],
+    );
+    let url = mock.start().await;
+    let home = tempfile::tempdir().unwrap();
+
+    let assert = tokio::task::spawn_blocking({
+        let home = home.path().to_owned();
+        let url = url.clone();
+        move || {
+            zefir(&home)
+                .env("ZEFIR_URL", &url)
+                .env("ZEFIR_TOKEN", "zft_from_env")
+                .args([
+                    "registries",
+                    "add",
+                    "ghcr.io",
+                    "--username",
+                    "acme-bot",
+                    "--password-stdin",
+                ])
+                .write_stdin("ghp_cli-canary\n")
+                .assert()
+        }
+    })
+    .await
+    .unwrap();
+    assert
+        .success()
+        .stdout(predicate::str::contains(
+            "Saved the credential of ghcr.io for acme-bot",
+        ))
+        .stdout(predicate::str::contains("ghp_cli-canary").not())
+        .stderr(predicate::str::contains("ghp_cli-canary").not());
+    let put = &mock.requests_to("PUT", "/registries/ghcr.io")[0];
+    assert_eq!(
+        put.json(),
+        json!({ "username": "acme-bot", "password": "ghp_cli-canary" })
+    );
+
+    // An empty password is refused before any request.
+    let assert = tokio::task::spawn_blocking({
+        let home = home.path().to_owned();
+        move || {
+            zefir(&home)
+                .env("ZEFIR_URL", &url)
+                .args(["registries", "add", "ghcr.io", "-u", "acme-bot"])
+                .write_stdin("\n")
+                .assert()
+        }
+    })
+    .await
+    .unwrap();
+    assert.code(1).stderr(predicate::str::contains(
+        "the password for ghcr.io is empty",
+    ));
     assert_eq!(mock.requests().len(), 1);
 }
