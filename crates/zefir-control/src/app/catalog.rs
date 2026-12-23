@@ -649,12 +649,11 @@ impl ControlPlane {
         let hostnames = input.apply(&mut service)?;
         self.check_hostnames_free(service.id, &hostnames).await?;
         let source = input.source.change()?;
-        if source == SourceChange::Keep
-            && let Some((current, _)) = self.service_source(service.id).await?
-        {
-            // A kept source must still fit the new placement.
-            self.check_source(&service, &SourceChange::Github(current))
-                .await?;
+        if source == SourceChange::Keep && self.service_source(service.id).await?.is_some() {
+            // A kept GitHub source must still fit the new placement (its
+            // installation is checked when it builds, so a service whose
+            // App was uninstalled can still be edited).
+            self.build_node(&service).await?;
         }
         self.check_source(&service, &source).await?;
         service.updated_at = self.clock.now();

@@ -1211,3 +1211,40 @@ async fn builds_left_unfinished_by_a_restart_fail() {
     assert_eq!(build.status, BuildStatus::Failed);
     assert!(build.error.unwrap().contains("restart"));
 }
+
+#[tokio::test]
+async fn a_service_stays_editable_after_its_app_is_uninstalled() {
+    let h = harness().await;
+    let app_id = h.connect().await;
+    h.web_service(&app_id).await;
+    let (status, _) = h
+        .hook(
+            "installation",
+            "d-1",
+            &json!({"action": "deleted", "installation": {"id": 5}}),
+            WEBHOOK_SECRET,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = h
+        .api(
+            "PUT",
+            "/projects/shop/services/web",
+            Some(json!({"port": 8080, "env": {"LOG": "debug"}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["source"]["repository"], "acme/web",
+        "the source is kept"
+    );
+    // Building it now fails clearly.
+    let (status, body) = h
+        .api("POST", "/projects/shop/services/web/builds", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("installation"),
+        "{body}"
+    );
+}
