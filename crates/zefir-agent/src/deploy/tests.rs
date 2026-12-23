@@ -621,6 +621,129 @@ async fn failed_migration_aborts_before_any_candidate() {
     assert_eq!(h.proxy.route(ROUTE), None, "the route was never touched");
 }
 
+fn output_lines(lines: &[&str]) -> Vec<zefir_domain::ports::LogLine> {
+    lines
+        .iter()
+        .map(|line| zefir_domain::ports::LogLine {
+            stream: zefir_domain::ports::LogStream::Stderr,
+            message: format!("{line}\n"),
+            at: None,
+        })
+        .collect()
+}
+
+impl Harness {
+    fn set_role_output(&self, role: &str, lines: &[&str]) {
+        self.runtime
+            .state
+            .lock()
+            .unwrap()
+            .role_logs
+            .insert(role.to_owned(), output_lines(lines));
+    }
+
+    /// The output attached to the deployment's events, by status.
+    async fn outputs(&self, id: DeploymentId) -> Vec<(DeploymentStatus, String)> {
+        self.deployments
+            .events(id)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| e.output.map(|o| (e.status, o)))
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_failed_migration_attaches_its_redacted_output() {
+    let h = harness_with(|def| {
+        def.service.migrate_cmd = Some(vec!["npm run migrations:run:prod".into()]);
+    })
+    .await;
+    h.runtime.state.lock().unwrap().migration_exit = 1;
+    let mut lines: Vec<String> = (1..=60).map(|i| format!("noise {i}")).collect();
+    lines.push("connecting to postgres://u:hunter2@db/app".into());
+    lines.push("Error: relation \"users\" does not exist".into());
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    h.set_role_output(labels::ROLE_MIGRATION, &refs);
+
+    let failed = h.deploy("acme/api:1").await;
+
+    assert_eq!(failed.status, DeploymentStatus::Failed);
+    let outputs = h.outputs(failed.id).await;
+    assert_eq!(outputs.len(), 1, "{outputs:?}");
+    let (status, output) = &outputs[0];
+    assert_eq!(*status, DeploymentStatus::RollingBack);
+    assert!(
+        output.ends_with("Error: relation \"users\" does not exist"),
+        "{output}"
+    );
+    assert!(output.contains("connecting to ***"), "{output}");
+    assert!(
+        !output.contains("hunter2"),
+        "the secret never appears: {output}"
+    );
+    assert_eq!(output.lines().count(), 50, "the last 50 lines");
+    assert!(output.starts_with("noise 13\n"), "{output}");
+    assert_eq!(h.runtime.names(), Vec::<String>::new(), "still removed");
+}
+
+#[tokio::test]
+async fn a_successful_migration_attaches_no_output() {
+    let h = harness_with(|def| {
+        def.service.migrate_cmd = Some(vec!["./migrate".into()]);
+    })
+    .await;
+    h.set_role_output(labels::ROLE_MIGRATION, &["migrated 3 tables"]);
+    let ok = h.deploy("acme/api:1").await;
+    assert_eq!(ok.status, DeploymentStatus::Succeeded);
+    assert_eq!(h.outputs(ok.id).await, []);
+}
+
+#[tokio::test]
+async fn a_candidate_that_never_gets_ready_attaches_its_output() {
+    let h = harness().await;
+    h.runtime
+        .state
+        .lock()
+        .unwrap()
+        .crashing_images
+        .insert("acme/api:1".into());
+    h.set_role_output(
+        labels::ROLE_SERVICE,
+        &[
+            "listening",
+            "panic: DATABASE_URL=postgres://u:hunter2@db/app refused",
+        ],
+    );
+    let failed = h.deploy("acme/api:1").await;
+    assert_eq!(failed.status, DeploymentStatus::Failed);
+    assert_eq!(
+        h.outputs(failed.id).await,
+        [(
+            DeploymentStatus::RollingBack,
+            "listening\npanic: DATABASE_URL=*** refused".to_owned()
+        )]
+    );
+
+    let h = harness().await;
+    h.prober
+        .unhealthy_images
+        .lock()
+        .unwrap()
+        .insert("acme/api:1".into());
+    h.set_role_output(labels::ROLE_SERVICE, &["waiting for the database"]);
+    let failed = h.deploy("acme/api:1").await;
+    assert_eq!(failed.status, DeploymentStatus::Failed);
+    assert_eq!(
+        h.outputs(failed.id).await,
+        [(
+            DeploymentStatus::RollingBack,
+            "waiting for the database".to_owned()
+        )]
+    );
+}
+
 fn ghcr_auth(token: &str) -> RegistryAuth {
     RegistryAuth {
         host: RegistryHost::new("ghcr.io").unwrap(),

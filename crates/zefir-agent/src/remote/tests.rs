@@ -689,6 +689,7 @@ async fn every_deployment_change_writes_a_full_snapshot() {
         deployment_id: deployment.id,
         status: DeploymentStatus::Queued,
         message: "queued".to_owned(),
+        output: None,
         at: n.clock.now(),
     };
     n.deployments.append_event(&event).await.unwrap();

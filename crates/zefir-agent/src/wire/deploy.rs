@@ -106,6 +106,7 @@ impl FromProto<pb::DeploymentEvent> for DeploymentEvent {
             deployment_id: parse("event.deployment_id", &proto.deployment_id)?,
             status: decode_status("event.status", proto.status)?,
             message: proto.message,
+            output: proto.output,
             at: at(proto.at),
         })
     }
@@ -118,6 +119,7 @@ impl IntoProto<pb::DeploymentEvent> for DeploymentEvent {
             status: encode_status(self.status),
             message: self.message,
             at: self.at.as_millis(),
+            output: self.output,
         }
     }
 }

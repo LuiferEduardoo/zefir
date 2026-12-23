@@ -228,6 +228,7 @@ async fn events_are_kept_in_order() {
                 deployment_id: deploy.id,
                 status,
                 message: format!("step {i}"),
+                output: (i == 2).then(|| "Error: boom\nexit 1".to_owned()),
                 at: Timestamp::from_millis(10),
             })
             .await
@@ -239,6 +240,8 @@ async fn events_are_kept_in_order() {
         statuses
     );
     assert_eq!(events[2].message, "step 2");
+    assert_eq!(events[2].output.as_deref(), Some("Error: boom\nexit 1"));
+    assert_eq!(events[0].output, None);
 }
 
 #[tokio::test]
@@ -252,6 +255,7 @@ async fn an_event_is_recorded_once_in_the_control_plane() {
         deployment_id: deploy.id,
         status: DeploymentStatus::Probing,
         message: "probing".into(),
+        output: None,
         at: Timestamp::from_millis(10),
     };
 

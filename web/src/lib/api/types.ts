@@ -366,6 +366,11 @@ export interface Rollout {
 export interface DeploymentEvent {
 	status: DeploymentStatus;
 	message: string;
+	/**
+	 * The redacted tail of a failed container's output (migration or
+	 * candidate); `null`, or absent from older servers, otherwise.
+	 */
+	output?: string | null;
 	at: number;
 }
 

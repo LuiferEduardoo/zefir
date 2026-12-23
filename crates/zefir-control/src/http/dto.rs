@@ -395,6 +395,8 @@ impl RolloutDto {
 pub struct EventDto {
     pub status: &'static str,
     pub message: String,
+    /// The redacted tail of a failed container's output; `null` otherwise.
+    pub output: Option<String>,
     pub at: i64,
 }
 
@@ -403,6 +405,7 @@ impl From<&DeploymentEvent> for EventDto {
         Self {
             status: e.status.as_str(),
             message: e.message.clone(),
+            output: e.output.clone(),
             at: e.at.as_millis(),
         }
     }

@@ -150,6 +150,7 @@ export const en = {
 	'workloads.migrationCommand': 'Migration command',
 	'workloads.migrationHint':
 		'Typed like a shell line (npm run migrate; quotes keep spaces) or one argument per line. Runs in the new image before each deployment.',
+	'workloads.containerOutput': 'Last lines of the container output (secrets hidden)',
 	'workloads.containerCommand': 'Container command',
 	'workloads.containerCommandPlaceholder': "Empty runs the image's CMD",
 	'workloads.containerCommandHint':
@@ -414,6 +415,7 @@ export const es: Translation<typeof en> = {
 	'workloads.migrationCommand': 'Comando de migración',
 	'workloads.migrationHint':
 		'Se escribe como una línea de shell (npm run migrate; las comillas conservan los espacios) o con un argumento por línea. Se ejecuta en la nueva imagen antes de cada despliegue.',
+	'workloads.containerOutput': 'Últimas líneas de la salida del contenedor (secretos ocultos)',
 	'workloads.containerCommand': 'Comando del contenedor',
 	'workloads.containerCommandPlaceholder': 'Vacío ejecuta el CMD de la imagen',
 	'workloads.containerCommandHint':

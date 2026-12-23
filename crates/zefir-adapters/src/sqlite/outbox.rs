@@ -263,6 +263,9 @@ struct DeploymentDto {
 struct DeploymentEventDto {
     status: String,
     message: String,
+    /// Absent in rows written before plan 0008.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output: Option<String>,
     at: i64,
 }
 
@@ -304,6 +307,7 @@ impl From<&DeploymentSnapshot> for SnapshotDto {
                 .map(|e| DeploymentEventDto {
                     status: e.status.as_str().to_owned(),
                     message: e.message.clone(),
+                    output: e.output.clone(),
                     at: e.at.as_millis(),
                 })
                 .collect(),
@@ -344,6 +348,7 @@ impl TryFrom<SnapshotDto> for DeploymentSnapshot {
                     deployment_id: deployment.id,
                     status: field(&e.status)?,
                     message: e.message,
+                    output: e.output,
                     at: Timestamp::from_millis(e.at),
                 })
             })

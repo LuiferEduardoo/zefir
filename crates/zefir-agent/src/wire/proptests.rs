@@ -265,14 +265,22 @@ fn release() -> impl Strategy<Value = Release> {
 }
 
 fn deployment_snapshot() -> impl Strategy<Value = DeploymentSnapshot> {
-    let event = (uuid(), status(), any::<String>(), timestamp()).prop_map(
-        |(deployment_id, status, message, at)| DeploymentEvent {
-            deployment_id: DeploymentId::from_uuid(deployment_id),
-            status,
-            message,
-            at,
-        },
-    );
+    let event = (
+        uuid(),
+        status(),
+        any::<String>(),
+        proptest::option::of(any::<String>()),
+        timestamp(),
+    )
+        .prop_map(
+            |(deployment_id, status, message, output, at)| DeploymentEvent {
+                deployment_id: DeploymentId::from_uuid(deployment_id),
+                status,
+                message,
+                output,
+                at,
+            },
+        );
     (deployment(), vec(event, 0..5), release()).prop_map(|(deployment, events, release)| {
         DeploymentSnapshot {
             deployment,

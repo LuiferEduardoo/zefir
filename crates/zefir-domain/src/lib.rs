@@ -28,6 +28,7 @@ mod name;
 pub mod naming;
 mod node;
 mod outbox;
+pub mod output;
 mod placement;
 mod probe;
 mod project;

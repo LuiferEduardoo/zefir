@@ -45,6 +45,7 @@ fn event(deployment: &Deployment, status: DeploymentStatus, at: i64) -> Deployme
         deployment_id: deployment.id,
         status,
         message: format!("{status}"),
+        output: None,
         at: Timestamp::from_millis(at),
     }
 }

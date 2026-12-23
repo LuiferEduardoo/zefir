@@ -468,7 +468,7 @@ them with `GET /projects/{project}/services/{service}/deployments`. See
 | `GET` | `/projects/{project}/services/{service}/deployments?limit=20` | | `200` list, newest first |
 | `GET` | `/deployments?limit=20` | | `200` recent deployments of every service, newest first; each item also has `"service": {"id", "project", "name"}` |
 | `GET` | `/deployments/{id}` | | `200` deployment |
-| `GET` | `/deployments/{id}/events` | | `200` progress events |
+| `GET` | `/deployments/{id}/events` | | `200` progress events, oldest first: `{"status", "message", "output", "at"}`; `output` is the redacted tail of a failed container's output (see [deployments](deployments.md#output-of-a-failed-step)), `null` otherwise |
 | `GET` | `/rollouts/{id}` | | `200` rollout status and its deployments; `404` unknown |
 | `GET` | `/projects/{project}/services/{service}/releases` | | `200` rollback targets, newest (live) first |
 | `POST` | `/projects/{project}/services/{service}/rollback` | optional `{"release_id"?: "…", "targets"?: {…}}` | `202` the rollout; default target: the previous release |

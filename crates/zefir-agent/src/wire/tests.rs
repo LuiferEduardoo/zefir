@@ -161,6 +161,7 @@ fn snapshot() -> DeploymentSnapshot {
             deployment_id: deployment.id,
             status,
             message: format!("step {i}"),
+            output: (status == DeploymentStatus::RollingBack).then(|| "line 1\nline 2".to_owned()),
             at: ts(i64::try_from(i).unwrap()),
         })
         .collect();

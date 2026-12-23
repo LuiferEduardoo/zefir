@@ -38,13 +38,15 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::TryStreamExt;
 use tokio::time::Instant;
 use tracing::{info, warn};
 use zefir_domain::naming::labels;
+use zefir_domain::output::{OUTPUT_TAIL_BYTES, OUTPUT_TAIL_LINES, output_tail};
 use zefir_domain::ports::{
-    Clock, ContainerState, DeploymentRepository, ImagePruneFilter, Labels, ProbeOutcome,
-    ProbeTarget, Prober, ProxyError, ReleaseRepository, RouteTarget, RuntimeError, SecretCipher,
-    Upstream,
+    Clock, ContainerState, DeploymentRepository, ImagePruneFilter, Labels, LogOptions,
+    ProbeOutcome, ProbeTarget, Prober, ProxyError, ReleaseRepository, RouteTarget, RuntimeError,
+    SecretCipher, Upstream,
 };
 use zefir_domain::{
     DeployMachine, DeployStrategy, Deployment, DeploymentEvent, DeploymentStatus, DesiredState,
@@ -53,6 +55,9 @@ use zefir_domain::{
 
 use crate::spec::{ContainerPlan, ContainerRole, container_spec};
 use crate::{AgentError, ServiceDefinition, ServiceManager};
+
+/// How long reading a failed container's output may take before it is skipped.
+const OUTPUT_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// When to pull an image before a deployment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -202,6 +207,7 @@ impl Deployer {
             digest: None,
             candidate: None,
             migration: None,
+            failure_output: None,
             route_touched: false,
             instance_updated: false,
             previous_stopped: false,
@@ -336,11 +342,21 @@ impl Deployer {
     }
 
     async fn event(&self, deployment: &Deployment, message: String) -> Result<(), AgentError> {
+        self.event_with_output(deployment, message, None).await
+    }
+
+    async fn event_with_output(
+        &self,
+        deployment: &Deployment,
+        message: String,
+        output: Option<String>,
+    ) -> Result<(), AgentError> {
         self.deployments
             .append_event(&DeploymentEvent {
                 deployment_id: deployment.id,
                 status: deployment.status,
                 message,
+                output,
                 at: self.clock.now(),
             })
             .await?;
@@ -354,9 +370,22 @@ impl Deployer {
         error: Option<String>,
         message: &str,
     ) -> Result<(), AgentError> {
+        self.transition_with_output(deployment, to, error, message, None)
+            .await
+    }
+
+    async fn transition_with_output(
+        &self,
+        deployment: &mut Deployment,
+        to: DeploymentStatus,
+        error: Option<String>,
+        message: &str,
+        output: Option<String>,
+    ) -> Result<(), AgentError> {
         deployment.transition(to, self.clock.now(), error)?;
         self.deployments.update(deployment).await?;
-        self.event(deployment, message.to_owned()).await
+        self.event_with_output(deployment, message.to_owned(), output)
+            .await
     }
 
     /// Removes images of this service's old releases that no service retains, and
@@ -454,6 +483,9 @@ struct Run<'a> {
     digest: Option<ImageRef>,
     candidate: Option<String>,
     migration: Option<String>,
+    /// The redacted output tail of the container whose failure ends the run,
+    /// attached to the `rolling_back` event.
+    failure_output: Option<String>,
     /// The proxy route may point at the candidate.
     route_touched: bool,
     /// The live-instance record points at the candidate.
@@ -527,7 +559,13 @@ impl Run<'_> {
             "waiting for the candidate to become ready".to_owned(),
         )
         .await?;
-        let report = self.wait_ready(&name).await?;
+        let report = match self.wait_ready(&name).await {
+            Ok(report) => report,
+            Err(err) => {
+                self.failure_output = self.capture_output(&name).await;
+                return Err(err);
+            }
+        };
         self.note(report).await?;
 
         self.step(
@@ -619,14 +657,71 @@ impl Run<'_> {
         self.migration = Some(name.clone());
         runtime.start_container(&name).await?;
         let code = runtime.wait_container(&name).await?;
+        let output = if code == 0 {
+            None
+        } else {
+            self.capture_output(&name).await
+        };
         runtime.remove_container(&name, true).await?;
         self.migration = None;
         if code != 0 {
+            self.failure_output = output;
             return Err(AgentError::Step(format!(
                 "migration command exited with code {code}"
             )));
         }
         self.note("migrations completed".to_owned()).await
+    }
+
+    /// Reads the last lines of a container's output (bounded in lines, bytes and
+    /// time) with the service's secret values redacted, for the failure event.
+    /// Never fails the deployment: an unreadable output is logged and skipped.
+    async fn capture_output(&self, container: &str) -> Option<String> {
+        let runtime = Arc::clone(self.manager().runtime());
+        let options = LogOptions {
+            follow: false,
+            tail: Some(u32::try_from(OUTPUT_TAIL_LINES).unwrap_or(u32::MAX)),
+            since: None,
+        };
+        let read = runtime
+            .logs(container, options)
+            .map_ok(|line| line.message)
+            .try_collect::<Vec<String>>();
+        let lines = match tokio::time::timeout(OUTPUT_READ_TIMEOUT, read).await {
+            Ok(Ok(lines)) => lines,
+            Ok(Err(err)) => {
+                warn!(deployment = %self.deployment.id, container, error = %err, "could not read the container output");
+                return None;
+            }
+            Err(_) => {
+                warn!(deployment = %self.deployment.id, container, "reading the container output timed out");
+                return None;
+            }
+        };
+        let secrets = self.secret_values();
+        let output = output_tail(&lines, &secrets, OUTPUT_TAIL_LINES, OUTPUT_TAIL_BYTES)?;
+        warn!(deployment = %self.deployment.id, container, output = %output, "output of the failed container (secrets redacted)");
+        Some(output)
+    }
+
+    /// The plaintext values of the service's secrets, only to redact them from
+    /// captured output; wiped from memory when dropped. A secret that cannot be
+    /// opened never reached the container either.
+    fn secret_values(&self) -> Vec<zeroize::Zeroizing<String>> {
+        self.def
+            .secrets
+            .iter()
+            .filter_map(|(key, secret)| {
+                let value = self
+                    .deployer
+                    .cipher
+                    .open(&secret.sealed, &secret.scope.associated_data(key))
+                    .ok()?;
+                std::str::from_utf8(value.expose())
+                    .ok()
+                    .map(|v| zeroize::Zeroizing::new(v.to_owned()))
+            })
+            .collect()
     }
 
     /// Stops the live container before the candidate starts
@@ -850,12 +945,14 @@ impl Run<'_> {
             // state): there is nothing to undo.
             return Err(AgentError::Step(reason));
         }
+        let output = self.failure_output.take();
         self.deployer
-            .transition(
+            .transition_with_output(
                 &mut self.deployment,
                 DeploymentStatus::RollingBack,
                 Some(reason.clone()),
                 &reason,
+                output,
             )
             .await?;
 

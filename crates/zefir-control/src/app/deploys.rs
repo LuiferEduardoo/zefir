@@ -135,6 +135,7 @@ async fn fail_offline(
             deployment_id: id,
             status: DeploymentStatus::Failed,
             message: format!("node {node} is offline"),
+            output: None,
             at: now,
         })
         .await?;
@@ -371,6 +372,7 @@ impl ControlPlane {
                         release.pinned_image(),
                         target.node.name
                     ),
+                    output: None,
                     at: deployment.started_at,
                 })
                 .await?;
@@ -381,6 +383,7 @@ impl ControlPlane {
                         deployment_id: deployment.id,
                         status: DeploymentStatus::Failed,
                         message: format!("node {} is offline", target.node.name),
+                        output: None,
                         at: deployment.started_at,
                     })
                     .await?;

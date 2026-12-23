@@ -1033,6 +1033,7 @@ async fn deploys_are_queued_locked_and_reported() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(events[0]["status"], "queued");
+    assert_eq!(events[0]["output"], Value::Null, "no container output");
 
     let (_, list) = h
         .api(

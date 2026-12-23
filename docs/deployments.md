@@ -294,6 +294,24 @@ The previous container is **never touched** before the cutover succeeds, so it k
 serving throughout. A release that failed is never marked deployed and is not a
 rollback target.
 
+### Output of a failed step
+
+When a migration exits non-zero, or a candidate exits or is not ready in time,
+the agent reads the **last 50 lines** of that container's stdout and stderr (at
+most **8 KiB**, whole lines from the end; 5 s at most) **before** removing it, and
+attaches them to the `rolling_back` event as `output`. The dashboard shows it
+under the event in the deployment's timeline, `zefir deployments show <id>` and
+`zefir deploy` print it, and the agent logs it at `warn`.
+
+Every value of the service's **secrets** is replaced by `***` before the output is
+stored, logged or sent to the Control Plane (longest values first; a value spread
+over several lines is found too). Plain environment variables are configuration
+and are not redacted. If the output cannot be read, the event simply has none:
+reading it never changes the outcome of the deployment.
+
+Agents from before this change never send `output`; the field is optional on the wire and
+in the API, so mixed versions keep working.
+
 ## Manual rollback
 
 Rolling back means **deploying a previous release again**. Each deployed release

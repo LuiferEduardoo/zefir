@@ -71,6 +71,10 @@ pub struct DeploymentEvent {
     pub status: DeploymentStatus,
     /// Human-readable details (never secret values).
     pub message: String,
+    /// The tail of a container's output, when the step that failed ran one (a
+    /// migration, a candidate that never became ready), with the service's
+    /// secret values redacted (see [`crate::output`]).
+    pub output: Option<String>,
     /// When it happened.
     pub at: Timestamp,
 }

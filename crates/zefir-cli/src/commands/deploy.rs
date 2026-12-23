@@ -1,6 +1,7 @@
 //! `deploy`, `rollback`, `deployments`, `rollouts` and `releases`.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::time::Instant;
 
 use serde_json::{Value, json};
@@ -169,6 +170,7 @@ impl Progress {
                     event.status,
                     event.message
                 )?;
+                write_output(ctx.out, event)?;
             }
             *seen = (*seen).max(events.len());
             if d.is_finished() {
@@ -303,6 +305,7 @@ pub async fn follow(ctx: &mut Ctx<'_>, id: &str, args: &FollowArgs) -> Result<()
                     event.status,
                     event.message
                 )?;
+                write_output(ctx.out, event)?;
             }
             ctx.out.flush()?;
         }
@@ -426,6 +429,18 @@ async fn show(ctx: &mut Ctx<'_>, id: &str) -> Result<(), CliError> {
             table.row(vec![fmt_clock(e.at), e.status.clone(), e.message.clone()]);
         }
         table.write(ctx.out)?;
+        for e in events.iter().filter(|e| e.output.is_some()) {
+            writeln!(ctx.out, "\nOutput ({}, {}):", e.status, fmt_clock(e.at))?;
+            write_output(ctx.out, e)?;
+        }
+    }
+    Ok(())
+}
+
+/// Prints the captured container output of an event, if any, indented under it.
+fn write_output(out: &mut dyn Write, event: &DeploymentEvent) -> std::io::Result<()> {
+    for line in event.output.as_deref().unwrap_or_default().lines() {
+        writeln!(out, "    | {line}")?;
     }
     Ok(())
 }

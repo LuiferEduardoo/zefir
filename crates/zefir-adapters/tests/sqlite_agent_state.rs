@@ -420,12 +420,22 @@ fn deployment_snapshot() -> OutboxPayload {
         finished_at: Some(Timestamp::from_millis(19)),
         error: Some("probe failed".into()),
     };
-    let events = vec![DeploymentEvent {
-        deployment_id: deployment.id,
-        status: DeploymentStatus::Pulling,
-        message: "pulling".into(),
-        at: Timestamp::from_millis(12),
-    }];
+    let events = vec![
+        DeploymentEvent {
+            deployment_id: deployment.id,
+            status: DeploymentStatus::Pulling,
+            message: "pulling".into(),
+            output: None,
+            at: Timestamp::from_millis(12),
+        },
+        DeploymentEvent {
+            deployment_id: deployment.id,
+            status: DeploymentStatus::RollingBack,
+            message: "probe failed".into(),
+            output: Some("listening\npanic: ***".into()),
+            at: Timestamp::from_millis(13),
+        },
+    ];
     OutboxPayload::Deployment(DeploymentSnapshot {
         deployment,
         events,
@@ -783,6 +793,7 @@ async fn deployment_and_release_repositories_work_against_agent_db() {
         deployment_id: deployment.id,
         status: DeploymentStatus::Pulling,
         message: "pulling".into(),
+        output: Some("tail of the output".into()),
         at: Timestamp::from_millis(3),
     };
     deployments.append_event(&event).await.unwrap();

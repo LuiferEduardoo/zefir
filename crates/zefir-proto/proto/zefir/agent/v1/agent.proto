@@ -631,6 +631,9 @@ message DeploymentEvent {
   string message = 3;
   // When.
   int64 at = 4;
+  // The tail of a container's output when the step that failed ran one, with
+  // the service's secret values redacted. Absent from older agents.
+  optional string output = 5;
 }
 
 // The full state of a deployment on a node, written to the outbox on every

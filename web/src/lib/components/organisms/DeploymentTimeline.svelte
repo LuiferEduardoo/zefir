@@ -21,6 +21,12 @@
 				<span class="small muted mono when">{formatTimestamp(event.at)}</span>
 				<Badge tone={statusTone(event.status)}>{tv('status', event.status, humanize)}</Badge>
 				<span class="break">{event.message}</span>
+				{#if event.output}
+					<figure>
+						<figcaption class="small muted">{t('workloads.containerOutput')}</figcaption>
+						<pre class="mono output">{event.output}</pre>
+					</figure>
+				{/if}
 			</li>
 		{/each}
 	</ol>
@@ -44,5 +50,22 @@
 	}
 	.when {
 		white-space: nowrap;
+	}
+	figure {
+		flex-basis: 100%;
+		margin: 0.2rem 0 0;
+		min-width: 0;
+	}
+	.output {
+		margin: 0.25rem 0 0;
+		padding: 0.5rem 0.65rem;
+		max-height: 22rem;
+		overflow: auto;
+		font-size: 0.78rem;
+		line-height: 1.45;
+		white-space: pre;
+		background: var(--surface-2);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
 	}
 </style>

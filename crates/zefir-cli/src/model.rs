@@ -284,6 +284,10 @@ pub struct DeploymentEvent {
     pub status: String,
     /// What happened.
     pub message: String,
+    /// The redacted tail of a failed container's output (absent from older
+    /// servers).
+    #[serde(default)]
+    pub output: Option<String>,
     /// When (ms).
     pub at: i64,
 }

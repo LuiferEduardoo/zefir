@@ -71,6 +71,9 @@ pub struct RuntimeState {
     pub unpullable: BTreeSet<String>,
     /// Output of each container, returned by `logs` (honoring `tail`).
     pub logs: BTreeMap<String, Vec<LogLine>>,
+    /// Output of containers without an entry in `logs`, by role label value
+    /// (`service`, `migration`): container names are random per deployment.
+    pub role_logs: BTreeMap<String, Vec<LogLine>>,
     /// Private images: pulling one fails ("unauthorized") unless this exact
     /// credential is passed.
     pub private_images: BTreeMap<String, RegistryAuth>,
@@ -287,10 +290,21 @@ impl ContainerRuntime for FakeRuntime {
         options: LogOptions,
     ) -> BoxStream<'static, Result<LogLine, RuntimeError>> {
         let st = self.state.lock().unwrap();
-        if !st.containers.contains_key(name) {
+        let Some(container) = st.containers.get(name) else {
             return futures_util::stream::iter([Err(Self::missing(name))]).boxed();
-        }
-        let mut lines = st.logs.get(name).cloned().unwrap_or_default();
+        };
+        let mut lines = st
+            .logs
+            .get(name)
+            .or_else(|| {
+                container
+                    .spec
+                    .labels
+                    .get(zefir_domain::naming::labels::ROLE)
+                    .and_then(|role| st.role_logs.get(role))
+            })
+            .cloned()
+            .unwrap_or_default();
         if let Some(tail) = options.tail {
             let skip = lines.len().saturating_sub(tail as usize);
             lines.drain(..skip);

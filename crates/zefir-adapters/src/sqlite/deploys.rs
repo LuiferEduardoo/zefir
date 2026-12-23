@@ -349,12 +349,13 @@ impl DeploymentRepository for SqliteDeploymentRepository {
     /// index and always records the event.
     async fn append_event(&self, event: &DeploymentEvent) -> Result<bool, RepositoryError> {
         let result = sqlx::query(
-            "INSERT INTO deployment_events (deployment_id, status, message, at) \
-             VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+            "INSERT INTO deployment_events (deployment_id, status, message, output, at) \
+             VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(event.deployment_id.to_string())
         .bind(event.status.as_str())
         .bind(&event.message)
+        .bind(event.output.as_deref())
         .bind(event.at.as_millis())
         .execute(&self.pool)
         .await
@@ -364,7 +365,7 @@ impl DeploymentRepository for SqliteDeploymentRepository {
 
     async fn events(&self, id: DeploymentId) -> Result<Vec<DeploymentEvent>, RepositoryError> {
         sqlx::query(
-            "SELECT deployment_id, status, message, at FROM deployment_events \
+            "SELECT deployment_id, status, message, output, at FROM deployment_events \
              WHERE deployment_id = ? ORDER BY id",
         )
         .bind(id.to_string())
@@ -377,6 +378,7 @@ impl DeploymentRepository for SqliteDeploymentRepository {
                 deployment_id: parse(row, "deployment_id")?,
                 status: parse(row, "status")?,
                 message: get(row, "message")?,
+                output: get(row, "output")?,
                 at: timestamp(row, "at")?,
             })
         })
