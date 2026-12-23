@@ -272,6 +272,7 @@ pub async fn show(ctx: &mut Ctx<'_>, target: &ServiceRef) -> Result<(), CliError
             ("Deploys", strategy_label(&service)),
             ("Probe", probe),
             ("Command", argv_label(service.command.as_deref())),
+            ("Connection", connection_label(&service)),
             ("Migrate", argv_label(service.migrate_cmd.as_deref())),
             ("Stop grace", format!("{}s", service.stop_grace_secs)),
             ("Created", fmt_ago(service.created_at, now)),
@@ -291,6 +292,17 @@ pub async fn show(ctx: &mut Ctx<'_>, target: &ServiceRef) -> Result<(), CliError
         table.write(ctx.out)?;
     }
     Ok(())
+}
+
+/// How clients of the project connect (`-` without connection details).
+fn connection_label(service: &Service) -> String {
+    service.connection.as_ref().map_or_else(
+        || "-".to_owned(),
+        |c| match &c.url_secret {
+            Some(key) => format!("{} (full URL: project secret {key})", c.url),
+            None => c.url.clone(),
+        },
+    )
 }
 
 /// An argument vector joined by spaces (`-` without one).

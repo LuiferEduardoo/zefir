@@ -88,6 +88,9 @@ pub struct Service {
     /// Command of the service containers (`None`: the image's `CMD`).
     #[serde(default)]
     pub command: Option<Vec<String>>,
+    /// How clients connect (catalog databases).
+    #[serde(default)]
+    pub connection: Option<Connection>,
     /// `running` or `stopped`.
     pub desired_state: String,
     /// Whether Priority Shedding stopped it.
@@ -561,4 +564,135 @@ pub struct CreatedEnrollToken {
     pub grpc_url: Option<String>,
     /// The `zefir-agent enroll` command line (`None` without a gRPC URL).
     pub install_command: Option<String>,
+}
+
+/// A text in every dashboard language.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Localized {
+    /// English.
+    #[serde(default)]
+    pub en: String,
+}
+
+/// A catalog template.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Template {
+    /// Template id.
+    pub id: String,
+    /// Product name.
+    pub name: String,
+    /// Category.
+    pub category: String,
+    /// One sentence.
+    pub description: Localized,
+    /// What to do after deploying.
+    #[serde(default)]
+    pub notes: Option<Localized>,
+    /// Website.
+    #[serde(default)]
+    pub website: String,
+    /// Official docs.
+    #[serde(default)]
+    pub docs: String,
+    /// Keywords.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Whether deploying asks for a domain.
+    #[serde(default)]
+    pub needs_domain: bool,
+    /// Values asked at creation.
+    #[serde(default)]
+    pub inputs: Vec<TemplateInput>,
+    /// Names of the generated secrets.
+    #[serde(default)]
+    pub secrets: Vec<String>,
+    /// Its services.
+    #[serde(default)]
+    pub services: Vec<TemplateService>,
+}
+
+impl Template {
+    /// Whether `query` (lowercase) is in the id, name, description or tags.
+    #[must_use]
+    pub fn matches(&self, query: &str) -> bool {
+        [&self.id, &self.name, &self.description.en]
+            .into_iter()
+            .chain(&self.tags)
+            .any(|text| text.to_lowercase().contains(query))
+    }
+}
+
+/// A value a template asks for.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TemplateInput {
+    /// Key (`--input key=value`).
+    pub key: String,
+    /// `text` or `email`.
+    pub kind: String,
+    /// Whether a value must be given.
+    pub required: bool,
+}
+
+/// A service of a template.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TemplateService {
+    /// Name.
+    pub name: String,
+    /// Image.
+    pub image: String,
+    /// Container port.
+    pub port: u16,
+    /// Whether it gets the domain.
+    pub public: bool,
+    /// Services deployed before it.
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+}
+
+/// The response of a template instantiation.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Instantiation {
+    /// The new project.
+    pub project: Project,
+    /// Its services.
+    pub services: Vec<Service>,
+    /// Generated values (shown once).
+    #[serde(default)]
+    pub secrets: Vec<GeneratedSecret>,
+    /// Service names by dependency level.
+    #[serde(default)]
+    pub deploy_order: Vec<Vec<String>>,
+}
+
+/// A generated secret, in plaintext (instantiation response only).
+#[derive(Clone, Deserialize)]
+pub struct GeneratedSecret {
+    /// Name in the template.
+    pub name: String,
+    /// The value.
+    pub value: String,
+    /// `<service>/<VARIABLE>` holding it.
+    #[serde(default)]
+    pub used_by: Vec<String>,
+}
+
+impl std::fmt::Debug for GeneratedSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeneratedSecret")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How clients of the project connect to a service.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Connection {
+    /// The URL with `<password>` in place of the password.
+    pub url: String,
+    /// The service secret holding the password.
+    #[serde(default)]
+    pub password_secret: Option<String>,
+    /// The project secret holding the full URL.
+    #[serde(default)]
+    pub url_secret: Option<String>,
 }

@@ -156,6 +156,10 @@ pub enum Command {
     /// write-only).
     #[command(subcommand)]
     Registries(RegistriesCommand),
+    /// Browse the one-click service catalog and deploy a template as a new
+    /// project.
+    #[command(subcommand)]
+    Catalog(CatalogCommand),
     /// Show the health of every monitored service, or of one.
     Health(HealthArgs),
     /// Show host or service metrics over a time range.
@@ -462,6 +466,54 @@ pub struct LogsArgs {
     /// prefixed with its node when there are several].
     #[arg(long, value_name = "NAME")]
     pub node: Option<String>,
+}
+
+/// `zefir catalog …`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum CatalogCommand {
+    /// List the templates.
+    #[command(visible_alias = "ls")]
+    List {
+        /// Only this category (`database`, `cms`, `monitoring`, …).
+        #[arg(long, short)]
+        category: Option<String>,
+        /// Only templates whose id, name, description or tags contain this
+        /// text.
+        #[arg(long, short)]
+        search: Option<String>,
+    },
+    /// Show a template: its services, inputs and notes.
+    Show {
+        /// Template id (`postgresql`, `wordpress`, …).
+        id: String,
+    },
+    /// Create a new project from a template and deploy its services in
+    /// dependency order. Prints the generated secrets once.
+    Deploy(CatalogDeployArgs),
+}
+
+/// `zefir catalog deploy`.
+#[derive(Debug, Clone, Args)]
+pub struct CatalogDeployArgs {
+    /// Template id.
+    pub id: String,
+    /// Name (slug) of the project to create; it must not exist.
+    pub project: String,
+    /// Hostname of the public service (templates with a web interface).
+    #[arg(long, short)]
+    pub domain: Option<String>,
+    /// Display name of the project [default: the template's name].
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Place every service on this node [default: the default node].
+    #[arg(long, value_name = "NAME")]
+    pub node: Option<String>,
+    /// A template input, as `key=value` (repeatable).
+    #[arg(long = "input", short = 'i', value_name = "KEY=VALUE")]
+    pub inputs: Vec<String>,
+    /// Following the deployments.
+    #[command(flatten)]
+    pub follow: FollowArgs,
 }
 
 /// `zefir registries …`.

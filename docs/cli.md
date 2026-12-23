@@ -59,6 +59,9 @@ Services are always addressed as `<project>/<service>`. Every command has `--hel
 | `registries list` | Registry credentials (host, username; never the password) | `admin` |
 | `registries add HOST --username USER [--password-stdin]` | Add or replace a registry credential (password from stdin or a prompt) | `admin` |
 | `registries remove HOST` | Delete a registry credential | `admin` |
+| `catalog list [--category C] [--search TEXT]` | One-click templates of the [service catalog](catalog.md) | `admin` |
+| `catalog show ID` | A template's services, images, inputs and notes | `admin` |
+| `catalog deploy ID PROJECT [--domain D] [--name N] [--node NODE] [-i KEY=VALUE]… [--follow]` | Create a new project from a template and deploy it in dependency order; prints the generated secrets **once** | `admin` |
 | `health [P/S] [--node N]` | Health of every service a node monitors, or one service | `read` |
 | `metrics [P/S] [--since 1h] [--resolution raw\|1m] [--node N]` | Last / min / avg / max of each host (or service) metric over a range | `read` |
 | `alerts list [--open] [--limit N]` | Alert history, newest first | `read` |
@@ -197,6 +200,27 @@ zefir registries remove ghcr.io
 
 The host is normalized (`https://index.docker.io/v1/` → `docker.io`); one
 credential per host, used by every project from the next deployment.
+
+## Catalog
+
+The [service catalog](catalog.md) deploys databases and popular apps as new
+projects:
+
+```bash
+zefir catalog list --category database
+zefir catalog show wordpress
+zefir catalog deploy postgresql pg                       # internal database
+zefir catalog deploy wordpress blog --domain blog.example.com --follow
+zefir catalog deploy pgadmin pga -d pga.example.com -i admin_email=ops@example.com
+```
+
+`catalog deploy` prints the generated passwords and keys **once** (they are
+never shown again: save the ones you need) and, for databases, the connection
+URL with `<password>` in place of the password plus the project secret holding
+the full URL (for example `DB_URL`). With `--follow` it waits until every
+service is deployed, printing each status change, and fails when a deployment
+fails (the services depending on it are not deployed). `--json` prints the raw
+instantiation response, secrets included.
 
 ## Configuration and profiles
 

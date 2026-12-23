@@ -1542,3 +1542,153 @@ fn registries_add_never_takes_the_password_as_an_argument() {
     // The username is required.
     assert!(Cli::try_parse_from(["zefir", "registries", "add", "ghcr.io"]).is_err());
 }
+
+fn template(id: &str, name: &str, category: &str, needs_domain: bool) -> Value {
+    json!({
+        "id": id, "name": name, "category": category,
+        "description": { "en": format!("{name} in one sentence."), "es": "…" },
+        "notes": { "en": "Sign up first.", "es": "…" },
+        "website": "https://example.com", "docs": "https://example.com/docs",
+        "tags": ["sql"], "needs_domain": needs_domain,
+        "inputs": [], "secrets": ["db_password"],
+        "services": [
+            { "name": "db", "image": "postgres:18.7", "port": 5432, "public": false,
+              "depends_on": [], "connection": "postgresql" }
+        ]
+    })
+}
+
+#[tokio::test]
+async fn catalog_list_filters_and_show_prints_services() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/templates",
+        vec![Reply::json(
+            200,
+            &json!([
+                template("postgresql", "PostgreSQL", "database", false),
+                template("wordpress", "WordPress", "cms", true),
+            ]),
+        )],
+    )
+    .on(
+        "GET",
+        "/templates/postgresql",
+        vec![Reply::json(
+            200,
+            &template("postgresql", "PostgreSQL", "database", false),
+        )],
+    );
+    let url = mock.start().await;
+
+    let all = run(&url, &["catalog", "list"]).await;
+    let text = all.ok();
+    assert!(
+        text.contains("postgresql") && text.contains("wordpress"),
+        "{text}"
+    );
+    let dbs = run(&url, &["catalog", "ls", "--category", "database"]).await;
+    assert!(!dbs.ok().contains("wordpress"));
+    let search = run(&url, &["catalog", "list", "--search", "WORDP"]).await;
+    let text = search.ok();
+    assert!(
+        text.contains("wordpress") && !text.contains("postgresql"),
+        "{text}"
+    );
+    let none = run(&url, &["catalog", "list", "-s", "zzz"]).await;
+    assert!(none.ok().contains("No template matches"));
+
+    let show = run(&url, &["catalog", "show", "postgresql"]).await;
+    let text = show.ok();
+    assert!(text.contains("PostgreSQL (postgresql)"), "{text}");
+    assert!(text.contains("every service stays internal"), "{text}");
+    assert!(
+        text.contains("postgres:18.7") && text.contains("internal"),
+        "{text}"
+    );
+    assert!(text.contains("Sign up first."), "{text}");
+}
+
+#[tokio::test]
+async fn catalog_deploy_sends_the_inputs_prints_secrets_once_and_follows() {
+    let mut db = service("s1", "db", "postgres:18.7");
+    db["port"] = Value::Null;
+    db["connection"] = json!({
+        "scheme": "postgresql", "host": "db", "port": 5432, "username": "app",
+        "database": "app", "params": null,
+        "url": "postgresql://app:<password>@db:5432/app",
+        "password_secret": "POSTGRES_PASSWORD", "url_secret": "DB_URL"
+    });
+    let mock = Mock::new();
+    mock.on(
+        "POST",
+        "/templates/pgadmin/instantiate",
+        vec![Reply::json(
+            201,
+            &json!({
+                "project": { "name": "pga", "display_name": "pgAdmin", "created_at": 0 },
+                "services": [db],
+                "secrets": [{ "name": "admin_password", "value": "S3cretValue",
+                              "used_by": ["pgadmin/PGADMIN_DEFAULT_PASSWORD"] }],
+                "deploy_order": [["db"]]
+            }),
+        )],
+    )
+    .on(
+        "GET",
+        "/projects/pga/services/db/deployments",
+        vec![
+            Reply::json(200, &json!([])),
+            Reply::json(200, &json!([deployment("d1", "probing", false, None)])),
+            Reply::json(200, &json!([deployment("d1", "succeeded", true, None)])),
+        ],
+    );
+    let url = mock.start().await;
+
+    let out = run(
+        &url,
+        &[
+            "catalog",
+            "deploy",
+            "pgadmin",
+            "pga",
+            "--domain",
+            "pga.example.com",
+            "--node",
+            "edge-1",
+            "-i",
+            "admin_email=ops@example.com",
+            "--follow",
+            "--poll-interval",
+            "1ms",
+        ],
+    )
+    .await;
+    let text = out.ok();
+    let sent = &mock.requests_to("POST", "/templates/pgadmin/instantiate")[0];
+    let body: Value = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(
+        body,
+        json!({ "project": "pga", "domain": "pga.example.com", "node": "edge-1",
+                "inputs": { "admin_email": "ops@example.com" } })
+    );
+    assert_eq!(text.matches("S3cretValue").count(), 1, "{text}");
+    assert!(text.contains("shown only now"), "{text}");
+    assert!(
+        text.contains("postgresql://app:<password>@db:5432/app"),
+        "{text}"
+    );
+    assert!(
+        text.contains("db: waiting") && text.contains("db: succeeded"),
+        "{text}"
+    );
+    assert!(text.contains("Every service of pga is deployed."), "{text}");
+
+    let bad = run(
+        &url,
+        &["catalog", "deploy", "pgadmin", "pga", "-i", "novalue"],
+    )
+    .await;
+    assert!(bad.failure().contains("key=value"));
+}
