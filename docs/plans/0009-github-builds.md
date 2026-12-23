@@ -1,6 +1,6 @@
 # 0009 — GitHub sources and builds on the server
 
-**Status: APPROVED (2026-12-23) by the owner ("connect with GitHub like Coolify", option C: each service chooses its source). Not implemented yet.**
+**Status: APPROVED (2026-12-23) by the owner ("connect with GitHub like Coolify", option C: each service chooses its source). Implemented (units 1–6 plus follow-up fixes); a real GitHub App round trip was not run (see Verification).**
 
 ## Context
 
@@ -372,15 +372,64 @@ cpus = 0.0              # classic builder only; 0 = unlimited
 | 3 | `feat(adapters): GitHub App client, source tarballs and BuildKit builder` |
 | 4 | `feat(control): connect GitHub apps and build services from pushes` |
 | 5 | `feat(cli): deploy from git and inspect builds` |
+| — | `fix(control): keep a service editable after its GitHub App is uninstalled` |
+| — | `fix(control): bound the source download of a build by its timeout` |
+| — | `docs(development): explain the server build integration test` |
 | 6 | `feat(web): git sources settings, service source and build history` |
+| — | `docs(api): say which App id a GitHub source names` |
 | 7 | `docs(plans): record plan 0009 delivery` |
 
 ## Verification
 
-To be filled in when implemented.
+- `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace`: 1247 passed, 31 ignored (Docker/network tests).
+- `npm run check` (0 errors), `npm run test` (320 passed), `npm run build` in
+  `web/`.
+- Docker: `cargo test -p zefir-agent --test build_e2e -- --ignored` passed on
+  Docker 29.5 (BuildKit through the Engine API with a build secret, a
+  multi-stage Dockerfile from a local GitHub-shaped archive, deployed
+  blue-green behind the test Caddy with `pull_policy = always`, pinned by
+  image id); it leaves no image, container, network or build cache record.
+- The GitHub side is tested against mock GitHub servers: the client
+  (`crates/zefir-adapters/tests/github_client.rs`: JWT, token cache,
+  pagination, archive redirect without the token) and the whole flow through
+  the HTTP API (`crates/zefir-control/tests/github_builds.rs`: manifest and
+  installation callbacks with states, webhook signature, replay and routing,
+  queue, supersession, redaction, pinned deployment, failures, restart).
+  The JWT signature is checked against OpenSSL's for a fixed key.
 
-## Open questions
+Not verified: **a real GitHub App round trip** (manifest creation, install
+redirect, real push deliveries, a private repository's tarball) cannot run
+from the development machine; the manual steps are in
+[`docs/github.md`](../github.md#manual-end-to-end-check). The dashboard was
+not opened in a real browser (SSR and unit tests only). GitHub Enterprise
+Server URLs are untested.
 
-- A real GitHub App round-trip (manifest, install, push) cannot be exercised
-  from the development machine; it is tested against a mock GitHub server.
-  The owner's manual test steps go in the delivery notes.
+## Deviations
+
+- **Builds happen in the Control Plane process on its own node**, through an
+  `ImageBuilder` port wired from `zefir-control` (not through the
+  `NodeAgent` seam): GitHub-source services are restricted to the local node,
+  so there is no remote build path yet.
+- **Placement errors** of a GitHub source on another node answer `409` (the
+  placement resolver's status) when the node does not exist, `400` when it is
+  a different existing node.
+- **`ImageBuilder::remove_image`** was added to the port in unit 4 for the
+  build cleanup (the Control Plane holds no container runtime).
+- **Build log flushing** runs in its own task: awaiting storage inside a
+  `select!` arm while the build steps held the database connection
+  deadlocked a single-connection pool (found by the tests).
+- **The dashboard always sends `source`** on a service update
+  (`{"type": "image"}` for image services).
+- **Build cache cleanup in tests** prunes the records a run created by id, one
+  per call (several `id` values in one filter matched nothing, and bollard
+  cannot encode `/system/df`'s `type` filter).
+
+## Follow-ups
+
+- Builds on remote nodes (a `Build` command in the agent protocol, the
+  archive fetched by the agent with a token handed in the command).
+- Several Git providers (GitLab, Gitea), pull-request previews, Git
+  submodules and LFS, Nixpacks/buildpacks.
+- CPU and memory limits for BuildKit builds (a dedicated BuildKit instance in
+  a container with limits, or a cgroup parent).
