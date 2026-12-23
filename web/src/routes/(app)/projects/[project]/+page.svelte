@@ -10,10 +10,12 @@
 	import Notice from '#lib/components/molecules/Notice.svelte';
 	import PageHeader from '#lib/components/molecules/PageHeader.svelte';
 	import Section from '#lib/components/molecules/Section.svelte';
+	import DisplayNameForm from '#lib/components/organisms/DisplayNameForm.svelte';
 	import SecretsPanel from '#lib/components/organisms/SecretsPanel.svelte';
 	import ServiceForm from '#lib/components/organisms/ServiceForm.svelte';
 	import { draftToBody, emptyDraft, type DraftErrors } from '#lib/service-form.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
+	import { projectNames } from '#lib/stores/projects.svelte.ts';
 	import { api } from '#lib/stores/session.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 
@@ -31,6 +33,8 @@
 	const create = new Action();
 	const secretAction = new Action();
 	const remove = new Action();
+	const rename = new Action();
+	let renaming = $state(false);
 
 	async function load(projectName: string) {
 		loading = true;
@@ -40,6 +44,7 @@
 				api.services.list(projectName),
 				api.secrets.listProject(projectName)
 			]);
+			projectNames.remember(project);
 			loadError = null;
 		} catch (e) {
 			loadError = e;
@@ -80,6 +85,15 @@
 		if (ok) secrets = secrets.filter((s) => s.key !== key);
 	}
 
+	async function saveDisplayName(displayName: string | null) {
+		const saved = await rename.run(() => api.projects.rename(name, displayName));
+		if (!saved) return;
+		project = saved;
+		projectNames.remember(saved);
+		renaming = false;
+		toasts.push(saved.display_name ? `Project ${name} renamed to ${saved.display_name}.` : `Display name of ${name} removed.`);
+	}
+
 	async function deleteProject() {
 		const ok = await remove.run(async () => {
 			await api.projects.remove(name);
@@ -94,8 +108,13 @@
 	const stateTone = (s: Service) => (s.shed ? 'warning' : s.desired_state === 'running' ? 'success' : 'neutral');
 </script>
 
-<PageHeader title={name} breadcrumbs={[{ href: '/projects', label: 'Projects' }]}>
+<PageHeader
+	title={project?.display_name || name}
+	titleNote={project?.display_name ? name : undefined}
+	breadcrumbs={[{ href: '/projects', label: 'Projects' }]}
+>
 	{#snippet actions()}
+		{#if project && !renaming}<Button onclick={() => (renaming = true)}>Rename</Button>{/if}
 		<ConfirmButton
 			question="Delete project {name} and every service in it?"
 			confirmLabel="Delete project"
@@ -105,6 +124,18 @@
 	{/snippet}
 </PageHeader>
 {#if remove.error}<Notice tone="danger">{remove.error}</Notice>{/if}
+{#if project && renaming}
+	<Section title="Display name">
+		<DisplayNameForm
+			{name}
+			value={project.display_name}
+			busy={rename.busy}
+			error={rename.error}
+			onSave={saveDisplayName}
+			onCancel={() => (renaming = false)}
+		/>
+	</Section>
+{/if}
 
 <AsyncState {loading} error={loadError}>
 	{#if project}

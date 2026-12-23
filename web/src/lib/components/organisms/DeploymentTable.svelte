@@ -1,10 +1,10 @@
 <script lang="ts">
 	import type { Deployment, ServiceRef } from '../../api/types.ts';
-	import { servicePath } from '../../api/endpoints.ts';
 	import { deploymentDuration, statusTone } from '../../deployments.ts';
 	import { formatDurationMs, humanize, shortId } from '../../format.ts';
 	import { clock } from '../../stores/clock.svelte.ts';
 	import Badge from '../atoms/Badge.svelte';
+	import ServiceRefLink from '../molecules/ServiceRefLink.svelte';
 	import Time from '../atoms/Time.svelte';
 
 	interface Props {
@@ -57,7 +57,7 @@
 						{#if showService}
 							<td>
 								{#if d.service}
-									<a href={servicePath(d.service.project, d.service.name)}>{d.service.project}/{d.service.name}</a>
+									<ServiceRefLink project={d.service.project} name={d.service.name} />
 								{/if}
 							</td>
 						{/if}

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { validateEnvKey, validatePassword, validateSlug, validateUsername } from './validation.ts';
+import {
+	validateDisplayName,
+	validateEnvKey,
+	validatePassword,
+	validateSlug,
+	validateUsername
+} from './validation.ts';
 
 describe('validation', () => {
 	it('checks usernames', () => {
@@ -36,5 +42,19 @@ describe('validateEnvKey', () => {
 		expect(validateEnvKey('1X')).not.toBeNull();
 		expect(validateEnvKey('A-B')).not.toBeNull();
 		expect(validateEnvKey('A'.repeat(129))).not.toBeNull();
+	});
+});
+
+describe('validateDisplayName', () => {
+	it('accepts empty (cleared) and unicode names up to 64 characters', () => {
+		expect(validateDisplayName('')).toBeNull();
+		expect(validateDisplayName('  Tienda en línea  ')).toBeNull();
+		expect(validateDisplayName('ñ'.repeat(64))).toBeNull();
+	});
+
+	it('rejects long names and control characters', () => {
+		expect(validateDisplayName('x'.repeat(65))).not.toBeNull();
+		expect(validateDisplayName('a\nb')).not.toBeNull();
+		expect(validateDisplayName('a\u001bb')).not.toBeNull();
 	});
 });

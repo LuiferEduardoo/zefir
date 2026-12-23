@@ -1,6 +1,6 @@
 <script lang="ts">
+	import ServiceRefLink from '#lib/components/molecules/ServiceRefLink.svelte';
 	import { page } from '$app/state';
-	import { servicePath } from '#lib/api/endpoints.ts';
 	import type { NodeDetail, ServiceHealth } from '#lib/api/types.ts';
 	import Badge from '#lib/components/atoms/Badge.svelte';
 	import Button from '#lib/components/atoms/Button.svelte';
@@ -179,7 +179,7 @@
 			{#if node.services.length}
 				<ul class="services">
 					{#each node.services as s (s.id)}
-						<li><a href={servicePath(s.project, s.name)}>{s.project}/{s.name}</a></li>
+						<li><ServiceRefLink project={s.project} name={s.name} /></li>
 					{/each}
 				</ul>
 			{:else}

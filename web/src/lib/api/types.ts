@@ -67,7 +67,10 @@ export interface AuditEntry {
 
 export interface Project {
 	id: string;
+	/** Immutable slug used in URLs, container and network names. */
 	name: string;
+	/** Optional label shown instead of `name`; `null` when unset. */
+	display_name?: string | null;
 	internal_network: boolean;
 	created_at: number;
 }

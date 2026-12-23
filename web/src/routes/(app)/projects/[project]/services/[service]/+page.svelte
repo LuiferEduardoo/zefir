@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { projectNames } from '#lib/stores/projects.svelte.ts';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type {
@@ -238,7 +239,7 @@
 	title={serviceName}
 	breadcrumbs={[
 		{ href: '/projects', label: 'Projects' },
-		{ href: `/projects/${encodeURIComponent(projectName)}`, label: projectName }
+		{ href: `/projects/${encodeURIComponent(projectName)}`, label: projectNames.label(projectName) }
 	]}
 >
 	{#snippet actions()}

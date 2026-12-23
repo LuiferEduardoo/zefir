@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { projectNames } from '#lib/stores/projects.svelte.ts';
 	import { page } from '$app/state';
 	import AsyncState from '#lib/components/molecules/AsyncState.svelte';
 	import PageHeader from '#lib/components/molecules/PageHeader.svelte';
@@ -36,10 +37,10 @@
 
 <PageHeader
 	title="Metrics"
-	subtitle="Resource usage of the live container of {projectName}/{serviceName}."
+	subtitle="Resource usage of the live container of {projectNames.label(projectName)}/{serviceName}."
 	breadcrumbs={[
 		{ href: '/projects', label: 'Projects' },
-		{ href: `/projects/${encodeURIComponent(projectName)}`, label: projectName },
+		{ href: `/projects/${encodeURIComponent(projectName)}`, label: projectNames.label(projectName) },
 		{ href: base, label: serviceName }
 	]}
 />

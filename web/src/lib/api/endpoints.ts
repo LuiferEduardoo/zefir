@@ -87,7 +87,11 @@ export function makeApi(client: ApiClient) {
 		projects: {
 			list: () => get<Project[]>('/projects'),
 			get: (project: string) => get<Project>(`/projects/${seg(project)}`),
-			create: (body: { name: string; internal_network: boolean }) => post<Project>('/projects', body),
+			create: (body: { name: string; display_name?: string | null; internal_network: boolean }) =>
+				post<Project>('/projects', body),
+			/** Sets (or, with `null`, removes) the display name; the slug never changes. */
+			rename: (project: string, displayName: string | null) =>
+				patch<Project>(`/projects/${seg(project)}`, { display_name: displayName }),
 			remove: (project: string) => del(`/projects/${seg(project)}`)
 		},
 		services: {

@@ -4,11 +4,13 @@
 	interface Props {
 		title: string;
 		subtitle?: string;
+		/** Shown muted after the title (for example a project's slug). */
+		titleNote?: string;
 		actions?: Snippet;
 		breadcrumbs?: { href: string; label: string }[];
 	}
 
-	let { title, subtitle, actions, breadcrumbs = [] }: Props = $props();
+	let { title, subtitle, titleNote, actions, breadcrumbs = [] }: Props = $props();
 </script>
 
 <svelte:head><title>{title} · Zefir</title></svelte:head>
@@ -22,7 +24,9 @@
 				{/each}
 			</nav>
 		{/if}
-		<h1 class="break">{title}</h1>
+		<h1 class="break">
+			{title}{#if titleNote}<span class="note muted mono">{titleNote}</span>{/if}
+		</h1>
 		{#if subtitle}<p class="muted">{subtitle}</p>{/if}
 	</div>
 	{#if actions}<div class="row">{@render actions()}</div>{/if}
@@ -41,6 +45,11 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.2rem;
+	}
+	.note {
+		margin-left: 0.5rem;
+		font-size: 0.6em;
+		font-weight: normal;
 	}
 	.crumbs {
 		display: flex;

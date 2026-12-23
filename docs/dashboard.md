@@ -13,7 +13,7 @@ does can be scripted with an [API token](api.md#api-tokens).
 | Overview | Nodes (from [`/nodes`](api.md#nodes): session status and heartbeats, updated live), service health, open alerts, recent deployments and a live activity feed from [`/events`](api.md#live-events-sse). |
 | Fleet | Every node: status, CPU, memory and fullest disk (updated live), agent version, certificate expiry, last contact. **Enroll a node** creates a one-time [enrollment token](multi-server.md#enrollment) and shows the install command once; unused tokens are listed and can be deleted. |
 | Node | One node: session, heartbeats, certificate, tags (edit), the services placed on it, its service health and host metric charts; revoke a remote node. |
-| Projects | Create and delete projects, list their services, manage project secrets. |
+| Projects | Create and delete projects, list their services, manage project secrets. **Rename** on a project's page sets its display name (see below). |
 | Service | Start, stop, restart, deploy an image, roll back (to the previous or any release), optionally narrowed to some of its nodes or tags, edit the configuration (tier, port, domains, environment, secret references, probe, migration command, volumes as `source:/target[:ro]` lines, [placement](multi-server.md#placement)), service secrets, rotate the webhook secret, delete. Shows its placement and each node's instance. Links to its logs and metrics. |
 | Deployments | Recent deployments of every service with their node; a deployment's page follows its progress until it finishes and, for a rollout on several nodes, shows every node's deployment and the rollout's status. |
 | Logs | Live output of a service's containers: every node merged (each line names its node) or one node, follow, last *n* lines, since, stream and text filters, truncated-line markers. |
@@ -22,6 +22,18 @@ does can be scripted with an [API token](api.md#api-tokens).
 | Alerts | Alert history (paginated, firing only) and Telegram/Discord/Slack channels: add, enable/disable, minimum severity, replace credentials, send a test, delete. |
 | Settings | Your password and sessions (revoke the others), users, API tokens, registries and the audit log. |
 | Registries | Settings page for private container registry credentials (for example a `ghcr.io` token with `read:packages`), shared by every project: list (host, username, last update), add or replace, remove. The agent uses the credential whose host matches the image's registry (`docker.io` for images without one); changes apply at the next deployment. |
+
+### Project display names
+
+A project has an immutable name (its slug, for example `shop`), used in URLs,
+container and network names and webhook URLs, and an optional **display name**
+(for example `Online Shop`) set when it is created or later with **Rename** on
+its page. Wherever a project is named (the projects list, the project page
+header, service breadcrumbs, and the deployments, health, shedding and node
+tables) the dashboard shows the display name with the slug muted next to it, or
+just the slug when there is none. Saving an empty display name removes it. Links
+keep using the slug, so bookmarks never break. See
+[`PATCH /projects/{project}`](api.md#projects) and `zefir projects rename`.
 
 A light and a dark theme follow the system preference; the button at the bottom of
 the sidebar switches between system, light and dark (remembered in the browser).
@@ -156,7 +168,7 @@ web/src/
 │   ├── api/          # typed client (CSRF, 401 hook, Retry-After), endpoints, types, SSE parsing
 │   ├── charts/       # scales, ticks and SVG paths for the hand-written charts
 │   ├── components/   # atoms → molecules → organisms (presentational, props in / events out)
-│   ├── stores/       # session, live events, theme, toasts (Svelte 5 runes)
+│   ├── stores/       # session, live events, project display names, theme, toasts (Svelte 5 runes)
 │   └── *.ts          # pure logic: forms → API bodies, metrics, logs, formatting
 └── routes/
     ├── (auth)/       # login, first-run setup

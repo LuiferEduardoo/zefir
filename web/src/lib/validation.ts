@@ -41,3 +41,17 @@ export function validateEnvKey(value: string): string | null {
 	if (!ENV_KEY.test(value)) return 'Use letters, digits and _, not starting with a digit (at most 128).';
 	return null;
 }
+
+export const DISPLAY_NAME_MAX = 64;
+
+/**
+ * Project display names: optional (empty clears it), otherwise 1-64
+ * characters without control characters once trimmed.
+ */
+export function validateDisplayName(value: string): string | null {
+	const v = value.trim();
+	if ([...v].length > DISPLAY_NAME_MAX) return `Use at most ${DISPLAY_NAME_MAX} characters.`;
+	// eslint-disable-next-line no-control-regex
+	if (/[\u0000-\u001f\u007f-\u009f]/.test(v)) return 'Do not use line breaks or control characters.';
+	return null;
+}

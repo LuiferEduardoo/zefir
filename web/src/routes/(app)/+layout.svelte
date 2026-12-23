@@ -7,6 +7,7 @@
 	import { activity } from '#lib/stores/activity.svelte.ts';
 	import { clock } from '#lib/stores/clock.svelte.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
+	import { projectNames } from '#lib/stores/projects.svelte.ts';
 	import { api, loginUrl, session } from '#lib/stores/session.svelte.ts';
 	import { theme } from '#lib/stores/theme.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
@@ -19,6 +20,7 @@
 		clock.start();
 		activity.start();
 		live.connect();
+		void projectNames.load(() => api.projects.list());
 		return () => {
 			live.disconnect();
 			activity.stop();

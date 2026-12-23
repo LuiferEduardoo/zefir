@@ -1,6 +1,6 @@
 <script lang="ts">
+	import ServiceRefLink from '#lib/components/molecules/ServiceRefLink.svelte';
 	import { page } from '$app/state';
-	import { servicePath } from '#lib/api/endpoints.ts';
 	import type { Deployment, DeploymentEvent, Rollout } from '#lib/api/types.ts';
 	import Badge from '#lib/components/atoms/Badge.svelte';
 	import Time from '#lib/components/atoms/Time.svelte';
@@ -75,7 +75,7 @@
 					<div>
 						<dt>Service</dt>
 						<dd>
-							<a href={servicePath(serviceRef.project, serviceRef.name)}>{serviceRef.project}/{serviceRef.name}</a>
+							<ServiceRefLink project={serviceRef.project} name={serviceRef.name} />
 						</dd>
 					</div>
 				{/if}

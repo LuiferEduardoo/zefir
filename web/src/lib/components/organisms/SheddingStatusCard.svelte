@@ -3,6 +3,8 @@
 	import { servicePath } from '../../api/endpoints.ts';
 	import { phaseLabel } from '../../shedding-form.ts';
 	import Badge from '../atoms/Badge.svelte';
+	import ServiceRefLink from '../molecules/ServiceRefLink.svelte';
+	import { projectNames } from '../../stores/projects.svelte.ts';
 	import Time from '../atoms/Time.svelte';
 
 	interface Props {
@@ -14,7 +16,6 @@
 	const phaseTone = $derived(
 		status.phase === 'normal' ? 'success' : status.phase === 'recovering' ? 'info' : 'warning'
 	);
-	const link = (s: { project: string; name: string }) => servicePath(s.project, s.name);
 </script>
 
 <div class="stack">
@@ -28,7 +29,7 @@
 	{#if status.last_action}
 		<p class="small">
 			Last action: <strong>{status.last_action.kind}</strong>
-			{status.last_action.services.map((s) => `${s.project}/${s.name}`).join(', ') || '—'},
+			{status.last_action.services.map((s) => `${projectNames.label(s.project)}/${s.name}`).join(', ') || '—'},
 			<Time at={status.last_action.at} />
 		</p>
 	{/if}
@@ -45,7 +46,7 @@
 						<tr>
 							<td>{i + 1}</td>
 							<td>
-								<a href={link(s)}>{s.project}/{s.name}</a>
+								<ServiceRefLink project={s.project} name={s.name} />
 								{#if status.pinned.includes(s.id)}<Badge tone="info">pinned</Badge>{/if}
 							</td>
 							<td>{s.tier}</td>
@@ -59,9 +60,10 @@
 
 	{#if status.restored.length}
 		<p class="small">
-			Restored this cycle: {#each status.restored as s, i (s.id)}{#if i > 0}, {/if}<a href={link(s)}
-					>{s.project}/{s.name}</a
-				>{/each}
+			Restored this cycle: {#each status.restored as s, i (s.id)}{#if i > 0}, {/if}<ServiceRefLink
+					project={s.project}
+					name={s.name}
+				/>{/each}
 		</p>
 	{/if}
 	{#if status.pinned.length}

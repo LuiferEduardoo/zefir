@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Project } from '#lib/api/types.ts';
 	import Button from '#lib/components/atoms/Button.svelte';
+	import ProjectName from '#lib/components/atoms/ProjectName.svelte';
 	import Time from '#lib/components/atoms/Time.svelte';
 	import AsyncState from '#lib/components/molecules/AsyncState.svelte';
 	import Notice from '#lib/components/molecules/Notice.svelte';
@@ -8,9 +9,10 @@
 	import Section from '#lib/components/molecules/Section.svelte';
 	import TextField from '#lib/components/molecules/TextField.svelte';
 	import { Action } from '#lib/stores/action.svelte.ts';
+	import { projectNames } from '#lib/stores/projects.svelte.ts';
 	import { api } from '#lib/stores/session.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
-	import { validateSlug } from '#lib/validation.ts';
+	import { DISPLAY_NAME_MAX, validateDisplayName, validateSlug } from '#lib/validation.ts';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
 
@@ -20,6 +22,8 @@
 	let loadError = $state<unknown>(null);
 
 	let name = $state('');
+	let displayName = $state('');
+	const displayNameError = $derived(validateDisplayName(displayName));
 	let internalNetwork = $state(false);
 	let touched = $state(false);
 	const nameError = $derived(touched ? validateSlug(name) : null);
@@ -28,6 +32,7 @@
 	async function load() {
 		try {
 			projects = await api.projects.list();
+			projectNames.setAll(projects);
 			const lists = await Promise.all(projects.map((p) => api.services.list(p.name).catch(() => [])));
 			counts = Object.fromEntries(projects.map((p, i) => [p.name, lists[i].length]));
 			loadError = null;
@@ -41,11 +46,13 @@
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
 		touched = true;
-		if (validateSlug(name)) return;
+		if (validateSlug(name) || displayNameError) return;
+		const label = displayName.trim();
 		const project = await create.run(() =>
-			api.projects.create({ name: name.trim(), internal_network: internalNetwork })
+			api.projects.create({ name: name.trim(), display_name: label || null, internal_network: internalNetwork })
 		);
 		if (project) {
+			projectNames.remember(project);
 			toasts.push(`Project ${project.name} created.`);
 			await goto(`/projects/${encodeURIComponent(project.name)}`);
 		}
@@ -66,7 +73,11 @@
 				<tbody>
 					{#each projects as project (project.id)}
 						<tr>
-							<td><a href="/projects/{encodeURIComponent(project.name)}">{project.name}</a></td>
+							<td>
+								<a href="/projects/{encodeURIComponent(project.name)}"
+									><ProjectName name={project.name} displayName={project.display_name} /></a
+								>
+							</td>
 							<td>{counts[project.name] ?? '—'}</td>
 							<td>{project.internal_network ? 'yes' : 'no'}</td>
 							<td class="small"><Time at={project.created_at} /></td>
@@ -87,6 +98,13 @@
 				hint="Lowercase letters, digits and '-', up to 20 characters."
 				error={nameError}
 				bind:value={name}
+			/>
+			<TextField
+				label="Display name (optional)"
+				maxlength={DISPLAY_NAME_MAX}
+				hint="A label shown instead of the name; it can be changed later."
+				error={displayNameError}
+				bind:value={displayName}
 			/>
 		</div>
 		<label class="row small">

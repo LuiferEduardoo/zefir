@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { ServiceHealth } from '../../api/types.ts';
-	import { servicePath } from '../../api/endpoints.ts';
 	import Badge from '../atoms/Badge.svelte';
+	import ServiceRefLink from '../molecules/ServiceRefLink.svelte';
 	import Time from '../atoms/Time.svelte';
 
 	interface Props {
@@ -26,7 +26,7 @@
 					<tr>
 						<td>
 							{#if h.service}
-								<a href={servicePath(h.service.project, h.service.name)}>{h.service.project}/{h.service.name}</a>
+								<ServiceRefLink project={h.service.project} name={h.service.name} />
 							{/if}
 						</td>
 						<td>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { projectNames } from '#lib/stores/projects.svelte.ts';
 	import { page } from '$app/state';
 	import { API_BASE } from '#lib/api/client.ts';
 	import { streams } from '#lib/api/endpoints.ts';
@@ -77,10 +78,10 @@
 
 <PageHeader
 	title="Logs"
-	subtitle="Output of the live containers of {projectName}/{serviceName}{node ? ` on ${node}` : ''}."
+	subtitle="Output of the live containers of {projectNames.label(projectName)}/{serviceName}{node ? ` on ${node}` : ''}."
 	breadcrumbs={[
 		{ href: '/projects', label: 'Projects' },
-		{ href: `/projects/${encodeURIComponent(projectName)}`, label: projectName },
+		{ href: `/projects/${encodeURIComponent(projectName)}`, label: projectNames.label(projectName) },
 		{ href: base, label: serviceName }
 	]}
 />
