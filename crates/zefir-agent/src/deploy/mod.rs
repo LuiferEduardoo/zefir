@@ -6,7 +6,8 @@
 //!
 //! 1. **Pulling**: ensure networks, pull the image (per [`PullPolicy`], with
 //!    the request's registry credential when it is for the image's registry) and resolve
-//!    its registry digest.
+//!    its registry digest. An image built on this node
+//!    ([`ImageRef::is_local_build`]) is never pulled: it must be present.
 //! 2. **Migrating** (only with `migrate_cmd`): run the command to completion in an
 //!    ephemeral container of the new image, with the service's environment and
 //!    networks. A non-zero exit aborts the deployment.
@@ -594,6 +595,9 @@ impl Run<'_> {
 
     async fn pull(&mut self, image: &ImageRef) -> Result<(), AgentError> {
         let runtime = self.manager().runtime();
+        if image.is_local_build() {
+            return self.use_local_build(image).await;
+        }
         let pull = match self.deployer.options.pull_policy {
             PullPolicy::Always => true,
             PullPolicy::IfMissing => !runtime.image_exists(image).await?,
@@ -631,6 +635,21 @@ impl Run<'_> {
         if let Some(digest) = &self.digest {
             self.note(format!("resolved {image} to {digest}")).await?;
         }
+        Ok(())
+    }
+
+    /// An image built on this node (plan 0009) is never pulled, whatever the
+    /// pull policy: no registry has it. It must be present; a bare image id
+    /// is the release's digest, so rollbacks run exactly that image.
+    async fn use_local_build(&mut self, image: &ImageRef) -> Result<(), AgentError> {
+        if !self.manager().runtime().image_exists(image).await? {
+            return Err(AgentError::Step(format!(
+                "built image {image} is missing on this node; build the commit again"
+            )));
+        }
+        self.note(format!("using {image} built on this node (not pulled)"))
+            .await?;
+        self.digest = ImageRef::image_id(image.as_str()).ok();
         Ok(())
     }
 

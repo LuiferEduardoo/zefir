@@ -1217,3 +1217,60 @@ async fn recovery_starts_a_live_container_a_stop_first_deployment_stopped() {
         "{events:#?}"
     );
 }
+
+/// A release of an image built on this node: the tag as the requested image,
+/// the image id as its digest (what the Control Plane records, plan 0009).
+fn built_release(def: &ServiceDefinition, id: &str) -> Release {
+    let mut release = Release::new(
+        ReleaseId::generate(),
+        def.service.id,
+        ImageRef::new("zefir-build/shop/api:0123456789ab").unwrap(),
+        Timestamp::from_millis(1_000),
+    );
+    release.digest = Some(ImageRef::image_id(id).unwrap());
+    release
+}
+
+#[tokio::test]
+async fn locally_built_images_are_never_pulled() {
+    let h = harness().await;
+    let id = format!("sha256:{}", "ab".repeat(32));
+    h.runtime.state.lock().unwrap().images.insert(id.clone());
+    let release = built_release(&h.def, &id);
+    h.releases.insert(&release).await.unwrap();
+    h.clock.advance(Duration::from_secs(1));
+    let request = h
+        .queue_release(release.clone(), DeployTrigger::Webhook)
+        .await;
+
+    let done = h.deployer.run(request).await.unwrap();
+
+    assert_eq!(done.status, DeploymentStatus::Succeeded, "{:?}", done.error);
+    assert!(
+        !h.take_ops().iter().any(|op| op.starts_with("pull ")),
+        "a local build must not be pulled"
+    );
+    assert_eq!(h.live().await.image.as_str(), id);
+    let stored = h.releases.get(release.id).await.unwrap().unwrap();
+    assert_eq!(
+        stored.digest.as_ref().map(ImageRef::as_str),
+        Some(id.as_str())
+    );
+    assert!(h.messages(done.id).await.contains("not pulled"));
+}
+
+#[tokio::test]
+async fn a_missing_local_build_fails_without_pulling() {
+    let h = harness().await;
+    let release = built_release(&h.def, &format!("sha256:{}", "cd".repeat(32)));
+    h.releases.insert(&release).await.unwrap();
+    h.clock.advance(Duration::from_secs(1));
+    let request = h.queue_release(release, DeployTrigger::Manual).await;
+
+    let failed = h.deployer.run(request).await.unwrap();
+
+    assert_eq!(failed.status, DeploymentStatus::Failed);
+    assert!(failed.error.unwrap().contains("missing on this node"));
+    assert!(!h.take_ops().iter().any(|op| op.starts_with("pull ")));
+    assert_eq!(h.runtime.names(), Vec::<String>::new());
+}

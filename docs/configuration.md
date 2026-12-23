@@ -87,7 +87,7 @@ sustain_secs = 300
 | `caddy.acme_email` | `ZEFIR_ACME_EMAIL` | — | Let's Encrypt account email. |
 | `caddy.acme_ca` | `ZEFIR_ACME_CA` | Let's Encrypt | ACME directory URL. |
 | `caddy.internal_tls` | — | `false` | Use Caddy's internal CA (private networks, tests). |
-| `deploy.pull_policy` | `ZEFIR_PULL_POLICY` | `always` | `always`, `if-missing` or `never`. |
+| `deploy.pull_policy` | `ZEFIR_PULL_POLICY` | `always` | `always`, `if-missing` or `never`. Images built on the server (`zefir-build/…`) are never pulled. |
 | `deploy.readiness_timeout_secs` | `ZEFIR_READINESS_TIMEOUT_SECS` | `120` | Time a candidate has to pass its readiness probes. |
 | `deploy.probe_interval_ms` | — | `1000` | Time between readiness probes. |
 | `deploy.drain_delay_secs` | — | `2` | Delay between cutover and stopping the old container. |
