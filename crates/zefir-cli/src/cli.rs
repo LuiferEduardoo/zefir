@@ -135,7 +135,8 @@ pub enum Command {
     Stop(NodeTargetArgs),
     /// Restart a service.
     Restart(NodeTargetArgs),
-    /// Deploy an image to a service (blue-green).
+    /// Deploy an image to a service (blue-green), or build its GitHub source
+    /// on the server and deploy it (`--from-git`).
     Deploy(DeployArgs),
     /// Roll a service back to a previous release.
     Rollback(RollbackArgs),
@@ -145,6 +146,10 @@ pub enum Command {
     /// Inspect rollouts (a deploy or rollback across a service's nodes).
     #[command(subcommand)]
     Rollouts(RolloutsCommand),
+    /// List and inspect builds of services built from GitHub, and stream
+    /// their logs.
+    #[command(subcommand)]
+    Builds(BuildsCommand),
     /// List a service's releases (rollback targets), newest first.
     Releases(TargetArgs),
     /// Print a service's container output.
@@ -442,8 +447,18 @@ pub struct DeployArgs {
     #[arg(value_name = "PROJECT/SERVICE")]
     pub target: ServiceRef,
     /// Image to deploy [default: the service's configured image].
-    #[arg(long, short)]
+    #[arg(long, short, conflicts_with = "from_git")]
     pub image: Option<String>,
+    /// Build the service's GitHub source on the server (the branch's latest
+    /// commit, or `--commit`), then deploy the image.
+    #[arg(long)]
+    pub from_git: bool,
+    /// The commit (SHA or ref) to build [default: the branch's latest].
+    #[arg(long, value_name = "SHA", requires = "from_git")]
+    pub commit: Option<String>,
+    /// Build only: do not deploy the image.
+    #[arg(long, requires = "from_git", conflicts_with = "targets")]
+    pub no_deploy: bool,
     /// Only some of the service's nodes: `node=<name>` (repeat for several
     /// nodes) or `tag=<tag>` (repeat: nodes with all the tags) [default:
     /// every node its placement selects].
@@ -497,6 +512,31 @@ pub enum RolloutsCommand {
     /// Show a rollout and the deployment on each of its nodes.
     Show {
         /// Rollout id.
+        id: String,
+    },
+}
+
+/// `zefir builds …`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum BuildsCommand {
+    /// List recent builds, newest first.
+    #[command(visible_alias = "ls")]
+    List {
+        /// Only this service's builds (`<project>/<service>`).
+        #[arg(value_name = "PROJECT/SERVICE")]
+        target: Option<ServiceRef>,
+        /// How many to list.
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+    },
+    /// Show a build: commit, image, status, error.
+    Show {
+        /// Build id.
+        id: String,
+    },
+    /// Print a build's log; a running build's is followed until it ends.
+    Logs {
+        /// Build id.
         id: String,
     },
 }

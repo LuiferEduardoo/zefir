@@ -13,7 +13,7 @@ use crate::time::{fmt_clock, fmt_utc, now_ms, parse_since};
 
 /// Reads an SSE response, calling `handle` for each event until it returns
 /// `Some(result)` or the stream ends (`None`).
-async fn read_events<F>(
+pub(super) async fn read_events<F>(
     ctx: &mut Ctx<'_>,
     response: reqwest::Response,
     url: &str,
@@ -42,7 +42,7 @@ where
     Ok(None)
 }
 
-fn bad_event(event: &SseEvent, err: &serde_json::Error) -> CliError {
+pub(super) fn bad_event(event: &SseEvent, err: &serde_json::Error) -> CliError {
     CliError::from(ApiError::Decode {
         url: "the server".to_owned(),
         message: format!("{} event: {err}", event.event),

@@ -7,6 +7,7 @@
 //! [`Client`] and the output streams.
 
 mod auth;
+mod builds;
 mod catalog;
 mod deploy;
 mod logs;
@@ -115,7 +116,13 @@ pub async fn dispatch(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> Res
             let ctx = &mut Ctx::connect(&global, out, err)?;
             services::action(ctx, &args.target, args.node.as_deref(), "restart").await
         }
+        Command::Deploy(args) if args.from_git => {
+            builds::deploy_from_git(&mut Ctx::connect(&global, out, err)?, &args).await
+        }
         Command::Deploy(args) => deploy::deploy(&mut Ctx::connect(&global, out, err)?, &args).await,
+        Command::Builds(command) => {
+            builds::run(&mut Ctx::connect(&global, out, err)?, command).await
+        }
         Command::Rollback(args) => {
             deploy::rollback(&mut Ctx::connect(&global, out, err)?, &args).await
         }

@@ -1829,3 +1829,200 @@ async fn update_settings_merge_and_validate() {
     let shown = run(&url, &["update", "settings"]).await;
     assert_eq!(shown.ok(), "Mode: notify (window 03:00-05:00 UTC)\n");
 }
+
+fn build(id: &str, status: &str, rollout: Option<&str>, error: Option<&str>) -> Value {
+    json!({
+        "id": id, "service_id": "s1", "status": status, "trigger": "manual",
+        "commit": { "sha": "0123456789abcdef0123456789abcdef01234567", "short_sha": "0123456789ab",
+                    "message": "feat: ship it\n\nbody", "author": "Ada" },
+        "branch": "main", "deploy": true,
+        "image": "zefir-build/shop/api:0123456789ab", "image_id": "sha256:abc",
+        "release_id": null, "rollout_id": rollout, "error": error,
+        "created_at": 1_767_225_600_000_i64, "started_at": 1_767_225_601_000_i64,
+        "finished_at": 1_767_225_631_000_i64
+    })
+}
+
+#[tokio::test]
+async fn deploy_from_git_queues_a_build_of_the_branch_or_a_commit() {
+    let mock = Mock::new();
+    mock.on(
+        "POST",
+        "/projects/shop/services/api/builds",
+        vec![Reply::json(202, &build("b1", "queued", None, None))],
+    );
+    let url = mock.start().await;
+
+    let out = run(&url, &["deploy", "shop/api", "--from-git"]).await;
+    let text = out.ok();
+    assert!(
+        text.contains("Build b1 of shop/api (0123456789ab feat: ship it) is queued")
+            && text.contains("zefir builds logs b1"),
+        "{text}"
+    );
+    run(
+        &url,
+        &[
+            "deploy",
+            "shop/api",
+            "--from-git",
+            "--commit",
+            "abc123",
+            "--no-deploy",
+        ],
+    )
+    .await
+    .ok();
+    let bodies: Vec<Value> = mock
+        .requests_to("POST", "/projects/shop/services/api/builds")
+        .iter()
+        .map(support::Recorded::json)
+        .collect();
+    assert_eq!(bodies[0], json!({ "deploy": true }));
+    assert_eq!(bodies[1], json!({ "deploy": false, "commit": "abc123" }));
+
+    // `--image` and `--from-git` exclude each other; `--commit` needs `--from-git`.
+    for argv in [
+        ["zefir", "deploy", "shop/api", "--from-git", "--image", "x"].as_slice(),
+        ["zefir", "deploy", "shop/api", "--commit", "abc"].as_slice(),
+    ] {
+        assert!(Cli::try_parse_from(argv).is_err(), "{argv:?}");
+    }
+}
+
+#[tokio::test]
+async fn deploy_from_git_follow_streams_the_build_then_follows_the_rollout() {
+    let mock = Mock::new();
+    mock.on(
+        "POST",
+        "/projects/shop/services/api/builds",
+        vec![Reply::json(202, &build("b1", "queued", None, None))],
+    )
+    .on(
+        "GET",
+        "/builds/b1/logs",
+        vec![Reply::sse(
+            "event: log\ndata: {\"line\":\"#1 [1/2] FROM node:22\"}\n\n\
+             event: log\ndata: {\"line\":\"#2 npm ci token=***\"}\n\n\
+             event: end\ndata: {\"status\":\"succeeded\",\"error\":null,\"rollout_id\":\"r1\"}\n\n",
+        )],
+    )
+    .on(
+        "GET",
+        "/rollouts/r1",
+        vec![Reply::json(
+            200,
+            &rollout(
+                "succeeded",
+                &[rollout_deployment("d1", "local", "succeeded", None)],
+            ),
+        )],
+    )
+    .on(
+        "GET",
+        "/deployments/d1/events",
+        vec![Reply::json(200, &json!([event("succeeded", "live")]))],
+    );
+    let url = mock.start().await;
+
+    let out = run(&url, &["deploy", "shop/api", "--from-git", "-f"]).await;
+    let text = out.ok();
+    assert!(
+        text.contains("Build b1 of shop/api (0123456789ab feat: ship it):"),
+        "{text}"
+    );
+    assert!(text.contains("#2 npm ci token=***"), "{text}");
+    assert!(text.contains("Rollout r1:"), "{text}");
+    assert!(text.contains("Deployment d1 on local succeeded"), "{text}");
+}
+
+#[tokio::test]
+async fn builds_list_show_and_logs() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/projects/shop/services/api/builds",
+        vec![Reply::json(200, &json!([build("b2", "building", None, None)]))],
+    )
+    .on(
+        "GET",
+        "/builds",
+        vec![Reply::json(200, &json!([]))],
+    )
+    .on(
+        "GET",
+        "/builds/b1",
+        vec![Reply::json(200, &build("b1", "failed", None, Some("exit code 2")))],
+    )
+    .on(
+        "GET",
+        "/builds/b1/logs",
+        vec![Reply::sse(
+            "event: log\ndata: {\"line\":\"#3 ERROR: exit code: 2\"}\n\n\
+             event: end\ndata: {\"status\":\"failed\",\"error\":\"exit code 2\",\"rollout_id\":null}\n\n",
+        )],
+    );
+    let url = mock.start().await;
+
+    let text = run(&url, &["builds", "ls", "shop/api", "--limit", "5"])
+        .await
+        .ok()
+        .to_owned();
+    let row = text.lines().nth(1).unwrap();
+    assert!(
+        row.contains("b2")
+            && row.contains("building")
+            && row.contains("0123456789ab")
+            && row.contains("feat: ship it")
+            && row.contains("Ada"),
+        "{text}"
+    );
+    assert_eq!(
+        mock.requests_to("GET", "/projects/shop/services/api/builds")[0].query,
+        "limit=5"
+    );
+    assert_eq!(run(&url, &["builds", "list"]).await.ok(), "No builds.\n");
+
+    let text = run(&url, &["builds", "show", "b1"]).await.ok().to_owned();
+    assert!(
+        text.contains("exit code 2") && text.contains("30s"),
+        "{text}"
+    );
+    assert!(text.contains("zefir-build/shop/api:0123456789ab"), "{text}");
+
+    let logs = run(&url, &["builds", "logs", "b1"]).await;
+    assert_eq!(logs.out, "#3 ERROR: exit code: 2\n");
+    assert_eq!(logs.failure(), "build b1 failed: exit code 2");
+}
+
+#[tokio::test]
+async fn services_show_prints_the_github_source_and_last_build() {
+    let mut api = service("s1", "api", "zefir-build/shop/api:0123456789ab");
+    api["source"] = json!({ "type": "github", "repository": "acme/api", "branch": "main",
+        "dockerfile": "Dockerfile", "context": ".", "auto_deploy": true });
+    api["last_build"] = build("b1", "succeeded", Some("r1"), None);
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/projects/shop/services/api",
+        vec![Reply::json(200, &api)],
+    )
+    .on(
+        "GET",
+        "/projects/shop/services/api/health",
+        vec![Reply::json(
+            200,
+            &json!({ "state": "unknown", "monitored": false }),
+        )],
+    );
+    let url = mock.start().await;
+    let text = run(&url, &["services", "show", "shop/api"])
+        .await
+        .ok()
+        .to_owned();
+    assert!(text.contains("github acme/api@main (Dockerfile)"), "{text}");
+    assert!(
+        text.contains("succeeded 0123456789ab feat: ship it (Ada,"),
+        "{text}"
+    );
+}

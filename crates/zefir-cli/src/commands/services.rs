@@ -255,6 +255,8 @@ pub async fn show(ctx: &mut Ctx<'_>, target: &ServiceRef) -> Result<(), CliError
             ("Service", target.to_string()),
             ("Id", service.id.clone()),
             ("Image", service.image.clone()),
+            ("Source", source_label(&service)),
+            ("Last build", last_build_label(&service, now)),
             ("State", state_label(&service)),
             ("Health", health),
             ("Tier", service.tier.clone()),
@@ -308,6 +310,41 @@ fn connection_label(service: &Service) -> String {
 /// An argument vector joined by spaces (`-` without one).
 fn argv_label(argv: Option<&[String]>) -> String {
     argv.map_or_else(|| "-".to_owned(), |argv| argv.join(" "))
+}
+
+/// Where a service's image comes from.
+fn source_label(service: &Service) -> String {
+    match &service.source {
+        Some(s) if s.kind == "github" => format!(
+            "github {}@{} ({}{})",
+            s.repository.as_deref().unwrap_or("?"),
+            s.branch.as_deref().unwrap_or("?"),
+            s.dockerfile.as_deref().unwrap_or("Dockerfile"),
+            if s.auto_deploy == Some(false) {
+                ", deploy on push off"
+            } else {
+                ""
+            }
+        ),
+        _ => "image".to_owned(),
+    }
+}
+
+/// A service's last build: status, commit and when (`-` without one).
+fn last_build_label(service: &Service, now: i64) -> String {
+    service.last_build.as_ref().map_or_else(
+        || "-".to_owned(),
+        |b| {
+            format!(
+                "{} {} {} ({}, {})",
+                b.status,
+                b.commit.short_sha,
+                b.commit.title(),
+                b.commit.author.as_deref().unwrap_or("unknown author"),
+                fmt_ago(b.created_at, now)
+            )
+        },
+    )
 }
 
 /// A service's placement (`default node` without one).

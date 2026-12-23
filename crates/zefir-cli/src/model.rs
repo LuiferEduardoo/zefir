@@ -103,6 +103,12 @@ pub struct Service {
     /// default node.
     #[serde(default)]
     pub placement: Option<String>,
+    /// Where its image comes from (older servers send none: an image).
+    #[serde(default)]
+    pub source: Option<Source>,
+    /// Its last build (services built from GitHub).
+    #[serde(default)]
+    pub last_build: Option<Build>,
     /// Mounted storage, in order.
     #[serde(default)]
     pub volumes: Vec<Volume>,
@@ -290,6 +296,117 @@ pub struct DeploymentEvent {
     pub output: Option<String>,
     /// When (ms).
     pub at: i64,
+}
+
+/// A commit a build was made from.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Commit {
+    /// Full SHA.
+    pub sha: String,
+    /// The first 12 characters.
+    pub short_sha: String,
+    /// Message.
+    #[serde(default)]
+    pub message: Option<String>,
+    /// Author's name.
+    #[serde(default)]
+    pub author: Option<String>,
+}
+
+impl Commit {
+    /// The first line of the message, or `-`.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        self.message
+            .as_deref()
+            .and_then(|m| m.lines().next())
+            .unwrap_or("-")
+    }
+}
+
+/// A build of a service's GitHub source.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Build {
+    /// Build id.
+    pub id: String,
+    /// The service built.
+    pub service_id: String,
+    /// `queued`, `fetching`, `building`, `succeeded`, `failed` or
+    /// `cancelled`.
+    pub status: String,
+    /// `push` or `manual`.
+    pub trigger: String,
+    /// The commit.
+    pub commit: Commit,
+    /// Its branch.
+    pub branch: String,
+    /// Deploy once built.
+    #[serde(default)]
+    pub deploy: bool,
+    /// Image tag.
+    #[serde(default)]
+    pub image: Option<String>,
+    /// Image id the release pins.
+    #[serde(default)]
+    pub image_id: Option<String>,
+    /// The rollout that deploys it.
+    #[serde(default)]
+    pub rollout_id: Option<String>,
+    /// Why it failed (or why its deployment was not queued).
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Queued at (ms).
+    pub created_at: i64,
+    /// Started at (ms).
+    #[serde(default)]
+    pub started_at: Option<i64>,
+    /// Finished at (ms).
+    #[serde(default)]
+    pub finished_at: Option<i64>,
+}
+
+impl Build {
+    /// `true` once it can no longer change.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        matches!(self.status.as_str(), "succeeded" | "failed" | "cancelled")
+    }
+}
+
+/// The `end` event of a build log stream.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BuildEnd {
+    /// The build's final status.
+    pub status: String,
+    /// Its error, if any.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// The rollout deploying it, if any.
+    #[serde(default)]
+    pub rollout_id: Option<String>,
+}
+
+/// A service's source: `{"type": "image"}` or a GitHub repository.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Source {
+    /// `image` or `github`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// `owner/name` (GitHub).
+    #[serde(default)]
+    pub repository: Option<String>,
+    /// Branch (GitHub).
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// Dockerfile path (GitHub).
+    #[serde(default)]
+    pub dockerfile: Option<String>,
+    /// Build context (GitHub).
+    #[serde(default)]
+    pub context: Option<String>,
+    /// Build and deploy every push (GitHub).
+    #[serde(default)]
+    pub auto_deploy: Option<bool>,
 }
 
 /// A release (rollback target).

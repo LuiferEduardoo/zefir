@@ -47,6 +47,10 @@ Services are always addressed as `<project>/<service>`. Every command has `--hel
 | `services show P/S` | A service's configuration (env and secret **names** only, volumes in `source:target[:ro]` form), placement, health and each node's instance | `read` |
 | `start\|stop\|restart P/S [--node N]` | Lifecycle actions, on every node of the service or on one | `deploy` |
 | `deploy P/S [-i IMAGE] [--target T]… [-f]` | Deploy an image; without `--image`, redeploy the configured one | `deploy` |
+| `deploy P/S --from-git [--commit SHA] [--no-deploy] [-f]` | Build the service's [GitHub source](github.md) on the server (the branch's latest commit, or `SHA`) and deploy it; `-f` streams the build log, then follows the rollout | `deploy` |
+| `builds list [P/S] [--limit N]` | Recent builds (all services, or one): status, commit, message, author, trigger | `read` |
+| `builds show ID` | A build: commit, branch, image and image id, rollout, error, duration | `read` |
+| `builds logs ID` | A build's log (secret values already `***`); a running build's is followed until it ends, and a failed build exits with status 1 | `read` |
 | `rollback P/S [--release ID] [--target T]… [-f]` | Roll back to the previous release, or to `ID` | `deploy` |
 | `deployments list [P/S] [--limit N]` | Recent deployments (all services, or one) | `read` |
 | `deployments show ID` | A deployment and its progress events | `read` |
@@ -226,6 +230,27 @@ the full URL (for example `DB_URL`). With `--follow` it waits until every
 service is deployed, printing each status change, and fails when a deployment
 fails (the services depending on it are not deployed). `--json` prints the raw
 instantiation response, secrets included.
+
+## Builds from GitHub
+
+Services whose [source](github.md) is a GitHub repository are built on the
+server on every push. From a terminal:
+
+```bash
+zefir deploy shop/web --from-git --follow          # build the branch's head, then deploy
+zefir deploy shop/web --from-git --commit 4f2a9c1  # rebuild and redeploy an older commit
+zefir deploy shop/web --from-git --no-deploy       # build only
+zefir builds list shop/web
+zefir builds logs <build-id>
+zefir rollback shop/web                            # the previous build's image, no rebuild
+```
+
+`--from-git` cannot be combined with `--image`. With `--follow` the build's
+log is streamed until it ends, then the rollout that deploys the image is
+followed like `deploy --follow`; the command exits with status 1 when the
+build or a deployment fails (or the deployment could not be queued: another
+one is running, the service is shed). `services show` prints the source and
+the last build.
 
 ## Updates
 
