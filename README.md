@@ -28,6 +28,7 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 - **Optional migration step** (ephemeral container) before traffic is switched.
 - **Persistent volumes**: named Docker volumes and bind mounts (read-only or not), reused in place and never deleted; bind mounts of the Docker socket, Zefir's state and system directories are refused.
 - **Encrypted secrets** (`.env`) stored in SQLite with XChaCha20-Poly1305 and injected at container start.
+- **Private registries**: per-registry credentials (a `ghcr.io` token, a self-hosted registry), sealed like secrets, write-only, and handed to the node only for the pull of a deployment (`zefir registries add`).
 - **Automatic image pruning** so the disk never fills up silently.
 
 ### Priority Shedding
@@ -55,7 +56,7 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 - **One-line install**: `curl … | sudo sh -s -- --domain …` installs Docker when missing, verifies the static binaries against `SHA256SUMS`, checks the domain's DNS, and ends with the dashboard on `https://<domain>/` (Let's Encrypt) and a one-time setup token.
 - **`zefir install`**: a full-screen installer (or flags for automation) for all-in-one or agent mode: system checks, Caddy, configuration and hardened systemd units.
 - **`install.sh`** also installs and enrolls a node with the command the Control Plane prints.
-- **Migration from Docker + nginx**: takes over existing containers (env, secrets, volumes, domains), hands ports 80/443 from nginx to Caddy service by service, backs everything up, and `zefir migrate rollback` undoes it.
+- **Migration from Docker + nginx**: takes over existing containers (env, secrets, volumes, domains, `docker login` registry credentials), hands ports 80/443 from nginx to Caddy service by service, backs everything up, and `zefir migrate rollback` undoes it.
 
 ### Operations
 - **Live logs**, start/stop/restart/force-redeploy from the dashboard or the `zefir` CLI.
@@ -79,7 +80,7 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | `zefir-proto` | Agent ↔ Control Plane gRPC protocol (`zefir.agent.v1`) |
 | `zefir-agent` | Per-server agent: blue-green deployer, service lifecycle, crash recovery, monitoring loops (metrics, health, crash loops, heartbeats), Priority Shedding; `zefir-agent enroll` and `zefir-agent run` for a remote node |
 | `zefir-control` | Control Plane: HTTP API, signed webhooks, tokens, deploy queue, alert routing, live events and shedding controls (`--with-agent` all-in-one mode), the mTLS gRPC listener of remote agents, the internal CA and node enrollment, placement and rollouts, and `GET /install.sh` |
-| `zefir-cli` | `zefir` command-line client: profiles, services, deploys and rollbacks (following the rollout on every node), logs, secrets, health, metrics, alerts, shedding, nodes and enrollment tokens; `zefir install` (installer TUI) and the Docker + nginx migration (`zefir migrate rollback`/`finalize`) |
+| `zefir-cli` | `zefir` command-line client: profiles, services, deploys and rollbacks (following the rollout on every node), logs, secrets, registry credentials, health, metrics, alerts, shedding, nodes and enrollment tokens; `zefir install` (installer TUI) and the Docker + nginx migration (`zefir migrate rollback`/`finalize`) |
 | `web/` | SvelteKit dashboard, embedded in `zefir-control` |
 | `deploy/` | `install.sh` (node installer, POSIX `sh`) and the hardened `zefir-agent` and `zefir-control` systemd units |
 
@@ -210,9 +211,9 @@ See [`docs/development.md`](docs/development.md) for details.
 - [Priority Shedding](docs/shedding.md) — tiers, hysteresis, defaults, interactions with deploys and health checks, tuning
 - [Dashboard](docs/dashboard.md) — pages, sign-in, write-only values, building and serving
 - [HTTP API](docs/api.md) — endpoints, authentication, webhook, live events
-- [CLI](docs/cli.md) — profiles, deploys with follow, logs, secrets, health, alerts, shedding and nodes from a terminal
+- [CLI](docs/cli.md) — profiles, deploys with follow, logs, secrets, registry credentials, health, alerts, shedding and nodes from a terminal
 - [Configuration](docs/configuration.md) — file, environment variables, commands
-- [Security](docs/security.md) — secrets, webhook signatures, tokens, notification credentials, Admin API exposure
+- [Security](docs/security.md) — secrets, registry credentials, webhook signatures, tokens, notification credentials, Admin API exposure
 - [Networking, domains & TLS](docs/networking.md) — isolation model and Caddy integration
 - [Multi-server](docs/multi-server.md) — remote agents over mutual TLS, enrollment and certificate renewal, the `install.sh` node installer and its systemd unit, manual PKI walkthrough, `zefir-agent run`
 - [Development](docs/development.md) — setup, commands, test conventions

@@ -165,22 +165,7 @@ impl TestScope {
                 .remove_volume(&volume.name, None::<RemoveVolumeOptions>)
                 .await;
         }
-        // Local tags created by `tag_image` live under `<prefix>/`: untag them.
-        let all_images = self
-            .docker
-            .list_images(None::<ListImagesOptions>)
-            .await
-            .unwrap_or_default();
-        let own_tags = all_images
-            .iter()
-            .flat_map(|image| &image.repo_tags)
-            .filter(|tag| tag.starts_with(&format!("{}/", self.prefix)));
-        for tag in own_tags {
-            let _ = self
-                .docker
-                .remove_image(tag, None::<RemoveImageOptions>, None)
-                .await;
-        }
+        self.untag_own_images().await;
         let images = self
             .docker
             .list_images(Some(ListImagesOptions {
@@ -200,6 +185,29 @@ impl TestScope {
                     }),
                     None,
                 )
+                .await;
+        }
+    }
+
+    /// Removes the local tags created by `tag_image`, under `<prefix>/` (or
+    /// `<registry>/<prefix>/` for images pushed to a test registry).
+    async fn untag_own_images(&self) {
+        let all_images = self
+            .docker
+            .list_images(None::<ListImagesOptions>)
+            .await
+            .unwrap_or_default();
+        let own_tags = all_images
+            .iter()
+            .flat_map(|image| &image.repo_tags)
+            .filter(|tag| {
+                tag.starts_with(&format!("{}/", self.prefix))
+                    || tag.contains(&format!("/{}/", self.prefix))
+            });
+        for tag in own_tags {
+            let _ = self
+                .docker
+                .remove_image(tag, None::<RemoveImageOptions>, None)
                 .await;
         }
     }
