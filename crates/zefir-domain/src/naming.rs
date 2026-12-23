@@ -29,6 +29,8 @@ pub mod labels {
     pub const ROLE_SERVICE: &str = "service";
     /// [`ROLE`] value of an ephemeral migration container.
     pub const ROLE_MIGRATION: &str = "migration";
+    /// The build that produced an image (built on the server, plan 0009).
+    pub const BUILD: &str = "dev.zefir.build";
     /// Marks resources created by automated tests (`"true"`).
     pub const TEST: &str = "dev.zefir.test";
 }

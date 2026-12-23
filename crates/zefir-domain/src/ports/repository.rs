@@ -9,12 +9,13 @@ use thiserror::Error;
 use crate::monitor::{MetricSubject, Rollup};
 use crate::shedding::{ShedPolicy, ShedSnapshot};
 use crate::{
-    AlertChannel, AlertChannelId, AlertRecord, ApiToken, ApiTokenId, AuditEntry, Deployment,
-    DeploymentEvent, DeploymentId, DomainId, EnrollToken, EnrollTokenId, EnvKey, Hostname,
-    ImageRef, Node, NodeCertificate, NodeId, NodeName, NodeRecord, NodeStatus, NodeTag, Project,
-    ProjectId, ProjectName, RegistryCredential, RegistryHost, Release, ReleaseId, RolloutId,
-    SealedSecret, Secret, SecretScope, Service, ServiceDomain, ServiceId, ServiceInstance,
-    ServiceName, Session, SessionId, Timestamp, User, UserId, Username,
+    AlertChannel, AlertChannelId, AlertRecord, ApiToken, ApiTokenId, AuditEntry, Build, BuildId,
+    Deployment, DeploymentEvent, DeploymentId, DomainId, EnrollToken, EnrollTokenId, EnvKey,
+    GitSource, GithubApp, GithubAppId, GithubInstallation, GithubState, Hostname, ImageRef, Node,
+    NodeCertificate, NodeId, NodeName, NodeRecord, NodeStatus, NodeTag, Project, ProjectId,
+    ProjectName, RegistryCredential, RegistryHost, Release, ReleaseId, RolloutId, SealedSecret,
+    Secret, SecretScope, Service, ServiceDomain, ServiceId, ServiceInstance, ServiceName, Session,
+    SessionId, Timestamp, User, UserId, Username,
 };
 
 /// A persistence failure.
@@ -544,4 +545,96 @@ pub trait ShedStateRepository: Send + Sync {
     async fn load_policy(&self) -> Result<Option<ShedPolicy>, RepositoryError>;
     /// Stores (or, with `None`, clears) the policy override.
     async fn save_policy(&self, policy: Option<ShedPolicy>) -> Result<(), RepositoryError>;
+}
+
+/// Stores GitHub Apps, their installations, pending browser `state` values
+/// and the delivery ids of accepted webhooks (plan 0009).
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait GithubRepository: Send + Sync {
+    /// Records a newly connected app. GitHub app ids are unique.
+    async fn insert_app(&self, app: &GithubApp) -> Result<(), RepositoryError>;
+    /// Every app, oldest first.
+    async fn list_apps(&self) -> Result<Vec<GithubApp>, RepositoryError>;
+    /// One app.
+    async fn get_app(&self, id: GithubAppId) -> Result<Option<GithubApp>, RepositoryError>;
+    /// The app with GitHub's numeric id `app_id`.
+    async fn find_app(&self, app_id: u64) -> Result<Option<GithubApp>, RepositoryError>;
+    /// Forgets an app and its installations; `false` if it was unknown.
+    async fn delete_app(&self, id: GithubAppId) -> Result<bool, RepositoryError>;
+    /// Inserts or updates an installation (keeping its creation time).
+    async fn upsert_installation(
+        &self,
+        installation: &GithubInstallation,
+    ) -> Result<(), RepositoryError>;
+    /// One installation.
+    async fn get_installation(
+        &self,
+        id: u64,
+    ) -> Result<Option<GithubInstallation>, RepositoryError>;
+    /// The installations of an app, by account.
+    async fn list_installations(
+        &self,
+        app: GithubAppId,
+    ) -> Result<Vec<GithubInstallation>, RepositoryError>;
+    /// Forgets an installation; `false` if it was unknown.
+    async fn delete_installation(&self, id: u64) -> Result<bool, RepositoryError>;
+    /// Records a pending `state`.
+    async fn insert_state(&self, state: &GithubState) -> Result<(), RepositoryError>;
+    /// Removes and returns the `state` with this hash (single use), whether
+    /// or not it expired.
+    async fn take_state(&self, hash: &[u8]) -> Result<Option<GithubState>, RepositoryError>;
+    /// Records a webhook delivery id; `false` if it was already recorded.
+    async fn record_delivery(&self, id: &str, at: Timestamp) -> Result<bool, RepositoryError>;
+    /// Forgets a delivery id (its handling failed, so GitHub may retry it).
+    async fn forget_delivery(&self, id: &str) -> Result<(), RepositoryError>;
+    /// Forgets delivery ids recorded before `before` and states that expired
+    /// before `now`; returns how many rows were removed.
+    async fn purge(&self, before: Timestamp, now: Timestamp) -> Result<u64, RepositoryError>;
+}
+
+/// Stores the [`GitSource`] of services built from GitHub (one per service at
+/// most; a service without one deploys images).
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait GitSourceRepository: Send + Sync {
+    /// The source of a service, if it builds from Git.
+    async fn get(&self, service: ServiceId) -> Result<Option<GitSource>, RepositoryError>;
+    /// Sets (or replaces) the source of a service.
+    async fn set(&self, service: ServiceId, source: &GitSource) -> Result<(), RepositoryError>;
+    /// Removes the source of a service; `false` if it had none.
+    async fn delete(&self, service: ServiceId) -> Result<bool, RepositoryError>;
+    /// Every service built from the repository with GitHub id `repository_id`.
+    async fn list_by_repository(
+        &self,
+        repository_id: u64,
+    ) -> Result<Vec<(ServiceId, GitSource)>, RepositoryError>;
+    /// `true` if a service uses the app.
+    async fn uses_app(&self, app: GithubAppId) -> Result<bool, RepositoryError>;
+}
+
+/// Stores [`Build`]s and the stored tail of their logs.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait BuildRepository: Send + Sync {
+    /// Records a new build.
+    async fn insert(&self, build: &Build) -> Result<(), RepositoryError>;
+    /// Saves a build's state.
+    async fn update(&self, build: &Build) -> Result<(), RepositoryError>;
+    /// One build.
+    async fn get(&self, id: BuildId) -> Result<Option<Build>, RepositoryError>;
+    /// The last `limit` builds of a service, newest first.
+    async fn list_by_service(
+        &self,
+        service: ServiceId,
+        limit: usize,
+    ) -> Result<Vec<Build>, RepositoryError>;
+    /// The last `limit` builds of every service, newest first.
+    async fn list_recent(&self, limit: usize) -> Result<Vec<Build>, RepositoryError>;
+    /// Builds that are not finished (queued or running), oldest first.
+    async fn list_unfinished(&self) -> Result<Vec<Build>, RepositoryError>;
+    /// Replaces the stored log of a build.
+    async fn set_log(&self, id: BuildId, log: &str) -> Result<(), RepositoryError>;
+    /// The stored log of a build (empty when none was stored).
+    async fn log(&self, id: BuildId) -> Result<String, RepositoryError>;
 }

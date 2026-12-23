@@ -87,6 +87,37 @@ impl ImageRef {
     pub fn has_digest(&self) -> bool {
         self.0.contains('@')
     }
+
+    /// A local image id (`sha256:<64 hex>`), as Docker reports it for a
+    /// built image. Container creation accepts it in place of a reference.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ValidationError`] unless `id` is `sha256:` and 64 hex
+    /// characters.
+    pub fn image_id(id: &str) -> Result<Self, ValidationError> {
+        let valid = id
+            .strip_prefix("sha256:")
+            .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !valid {
+            return Err(ValidationError::new(
+                "image id",
+                id,
+                "must be `sha256:` and 64 hex characters",
+            ));
+        }
+        Self::new(id.to_ascii_lowercase())
+    }
+
+    /// Returns `true` for an image that only exists on the node that built
+    /// it and must never be pulled: a reference under
+    /// [`crate::BUILD_IMAGE_NAMESPACE`] (`zefir-build/…`) or a bare image id
+    /// (`sha256:<64 hex>`).
+    #[must_use]
+    pub fn is_local_build(&self) -> bool {
+        let namespace = format!("{}/", crate::BUILD_IMAGE_NAMESPACE);
+        self.0.starts_with(&namespace) || Self::image_id(&self.0).is_ok()
+    }
 }
 
 impl fmt::Display for ImageRef {
@@ -133,6 +164,30 @@ mod tests {
             ("postgres@sha256:0123abcd", "postgres"),
         ] {
             assert_eq!(ImageRef::new(reference).unwrap().repository(), repository);
+        }
+    }
+
+    #[test]
+    fn local_builds_are_recognized() {
+        let id = format!("sha256:{}", "AB".repeat(32));
+        let image = ImageRef::image_id(&id).unwrap();
+        assert_eq!(image.as_str(), id.to_ascii_lowercase());
+        assert!(image.is_local_build());
+        assert!(
+            ImageRef::new("zefir-build/shop/web:abc")
+                .unwrap()
+                .is_local_build()
+        );
+        for remote in [
+            "nginx",
+            "zefir-builds/x",
+            "ghcr.io/zefir-build/x",
+            "sha256:abc",
+        ] {
+            assert!(!ImageRef::new(remote).unwrap().is_local_build(), "{remote}");
+        }
+        for bad in ["sha256:abc", "sha512:00", &"a".repeat(71)] {
+            assert!(ImageRef::image_id(bad).is_err(), "{bad}");
         }
     }
 

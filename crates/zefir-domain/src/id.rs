@@ -132,6 +132,18 @@ define_id!(
 );
 
 define_id!(
+    /// Identifies a [`crate::Build`] (an image built from a Git commit).
+    BuildId,
+    "build id"
+);
+define_id!(
+    /// Identifies a [`crate::GithubApp`] in Zefir (GitHub's own numeric app
+    /// id is [`crate::GithubApp::app_id`]).
+    GithubAppId,
+    "GitHub app id"
+);
+
+define_id!(
     /// Identifies a [`crate::User`].
     UserId,
     "user id"

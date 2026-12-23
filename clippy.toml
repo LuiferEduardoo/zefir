@@ -2,3 +2,5 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-print-in-tests = true
+# Product names written as plain words in doc comments.
+doc-valid-idents = ["BuildKit", "GitHub", ".."]
