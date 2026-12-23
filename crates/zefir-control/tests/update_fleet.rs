@@ -21,6 +21,7 @@ use zefir_adapters::sqlite::{
     SqliteServiceRepository, SqliteSessionRepository, SqliteUpdateRepository, SqliteUserRepository,
     SqliteWebhookRepository,
 };
+use zefir_adapters::update::encode_run;
 use zefir_agent::wire::{AgentMessage, CommandKind, ControlMessage, Reply, ReplyResult, RequestId};
 use zefir_control::app::{
     AgentUpdateState, ApplyOutcome, ControlOptions, ControlPlane, Repositories, UpdateFiles,
@@ -28,7 +29,8 @@ use zefir_control::app::{
 };
 use zefir_control::fleet::FleetConfig;
 use zefir_domain::NodeId;
-use zefir_domain::update::{SELF_UPDATE_CAPABILITY, Version};
+use zefir_domain::Timestamp;
+use zefir_domain::update::{SELF_UPDATE_CAPABILITY, UpdatePhase, UpdateRun, Version};
 
 use support::{Cp, CpDb, Network, ScriptedAgent, eventually, fleet_config};
 
@@ -43,7 +45,7 @@ struct Harness {
     asked: Asked,
     agents: Vec<JoinHandle<()>>,
     _cp: Cp,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 fn repositories(db: &CpDb) -> Repositories {
@@ -122,7 +124,7 @@ impl Harness {
             asked: Arc::default(),
             agents: Vec::new(),
             _cp: cp,
-            _dir: dir,
+            dir,
         };
         (harness, nodes)
     }
@@ -328,6 +330,33 @@ async fn the_rollout_stops_at_a_node_that_does_not_come_back() {
     let edge2 = status.agents.iter().find(|a| a.node == "edge-2").unwrap();
     assert_eq!(edge2.state, AgentUpdateState::Behind, "never asked");
     assert_eq!(h.asked.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn after_its_own_update_the_control_plane_updates_agents_that_reconnect() {
+    let (mut h, nodes) = Harness::new(&["edge-1"], Duration::from_secs(5)).await;
+    // The updater restarted this Control Plane on the new version.
+    let mut run = UpdateRun::start(
+        "1-1".to_owned(),
+        Version::parse("1.0.0").unwrap(),
+        Some(Version::parse(TARGET).unwrap()),
+        Timestamp::from_millis(1_000),
+    );
+    run.phase = UpdatePhase::Succeeded;
+    std::fs::write(h.dir.path().join("status.json"), encode_run(&run)).unwrap();
+    // First tick: the agent has not reconnected yet.
+    let reported = h.app.update_tick().await.unwrap();
+    assert_eq!(reported.map(|r| r.phase), Some(UpdatePhase::Succeeded));
+    assert!(h.asked.lock().unwrap().is_empty());
+
+    h.agent("edge-1", nodes["edge-1"], "1.0.0", true, Behaviour::Updates)
+        .await;
+    h.app.update_tick().await.unwrap();
+    h.rollout_done().await;
+    assert_eq!(
+        *h.asked.lock().unwrap(),
+        [("edge-1".to_owned(), TARGET.to_owned())]
+    );
 }
 
 #[tokio::test]

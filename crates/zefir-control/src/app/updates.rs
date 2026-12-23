@@ -68,7 +68,13 @@ pub(super) struct Updates {
     lock: tokio::sync::Mutex<()>,
     /// The agent rollout: the last one's results, and whether it runs.
     rollout: std::sync::Mutex<AgentRollout>,
+    /// Since when the agents should follow this Control Plane's own update.
+    agents_due: std::sync::Mutex<Option<Timestamp>>,
 }
+
+/// How long after its own update the Control Plane keeps trying to start the
+/// agent rollout (the agents reconnect after its restart).
+const AGENTS_DUE_FOR: Duration = Duration::from_mins(30);
 
 /// The agent rollout (kept in memory: a restart starts a new one when agents
 /// still lag).
@@ -216,6 +222,12 @@ impl Updates {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn agents_due(&self) -> std::sync::MutexGuard<'_, Option<Timestamp>> {
+        self.agents_due
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn record_result(&self, result: &AgentUpdate) {
         self.rollout()
             .results
@@ -227,6 +239,7 @@ impl Updates {
             ports,
             lock: tokio::sync::Mutex::new(()),
             rollout: std::sync::Mutex::new(AgentRollout::default()),
+            agents_due: std::sync::Mutex::new(None),
         }
     }
 }
@@ -488,12 +501,21 @@ impl ControlPlane {
         if ports.feed.is_some() && settings.mode != UpdateMode::Off && due {
             self.check_for_updates().await?;
         }
-        // This Control Plane runs the version it updated to: the agents follow.
+        // This Control Plane runs the version it updated to: the agents
+        // follow. They reconnect after its restart, so the rollout is tried at
+        // every tick for a while rather than once.
         if let Some(run) = &reported
             && run.phase == UpdatePhase::Succeeded
             && run.to.as_ref() == Some(&ports.current)
         {
-            self.start_agent_rollout(updates).await?;
+            *updates.agents_due() = Some(now);
+        }
+        let due_since = *updates.agents_due();
+        if let Some(since) = due_since {
+            let expired = now.duration_since(since) > AGENTS_DUE_FOR;
+            if expired || self.start_agent_rollout(updates).await? {
+                *updates.agents_due() = None;
+            }
         }
         self.schedule(updates).await?;
         Ok(reported)

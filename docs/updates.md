@@ -115,7 +115,8 @@ zefir update apply-staged --release-url file:///srv/zefir-releases   # <base>/v0
 ## Several nodes
 
 After the Control Plane runs the new version (its updater reported
-`succeeded`), it updates the agents of the other nodes, **one node at a time,
+`succeeded`), it updates the agents of the other nodes (retried every minute
+for 30 minutes, while they reconnect after its restart), **one node at a time,
 in name order**:
 
 1. Offline nodes are skipped and reported (`offline`); agents without the
