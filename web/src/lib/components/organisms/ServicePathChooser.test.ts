@@ -11,3 +11,14 @@ describe('ServicePathChooser', () => {
 		expect(body).toContain('new project');
 	});
 });
+
+describe('ServicePathChooser with GitHub', () => {
+	it('offers "From GitHub" only when GitHub sources are available', () => {
+		const without = render(ServicePathChooser, { props: { onFromImage: () => {}, onCancel: () => {} } }).body;
+		expect(without).not.toContain('From GitHub');
+		const withGithub = render(ServicePathChooser, {
+			props: { onFromImage: () => {}, onFromGithub: () => {}, onCancel: () => {} }
+		}).body;
+		expect(withGithub).toContain('From GitHub');
+	});
+});

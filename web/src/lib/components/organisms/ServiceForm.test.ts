@@ -1,6 +1,7 @@
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 import { emptyDraft } from '../../service-form.ts';
+import { i18n } from '../../i18n/i18n.svelte.ts';
 import ServiceForm from './ServiceForm.svelte';
 
 const noop = () => {};
@@ -59,5 +60,63 @@ describe('ServiceForm', () => {
 		expect(body).toMatch(/<li class="chip mono[^"]*program[^"]*"[^>]*>npm<\/li>/);
 		expect(body).toContain('>migrations:run:prod</li>');
 		expect(body).toContain('Container command');
+	});
+});
+
+describe('ServiceForm with GitHub sources', () => {
+	const github = {
+		installations: [{ id: 42, appId: 'a1', label: 'acme', suspended: false }],
+		repositories: [{ id: 7, full_name: 'acme/web', default_branch: 'main', private: true }],
+		branches: ['main', 'dev'],
+		loadingRepositories: false,
+		loadingBranches: false,
+		error: null,
+		onInstallation: noop,
+		onRepository: noop
+	};
+
+	it('hides the source selector when GitHub sources are unavailable', () => {
+		const { body } = render(ServiceForm, {
+			props: { draft: emptyDraft(), mode: 'create', errors: {}, busy: false, error: null, onSubmit: noop }
+		});
+		expect(body).not.toContain('GitHub repository');
+	});
+
+	it('shows the GitHub fields and makes the image optional', () => {
+		const draft = emptyDraft('github');
+		draft.source = { ...draft.source, installationId: 42, appId: 'a1', repository: 'acme/web', repositoryId: 7, branch: 'main' };
+		const { body } = render(ServiceForm, {
+			props: { draft, mode: 'create', errors: { 'source.branch': 'Choose a branch.' }, busy: false, error: null, onSubmit: noop, github }
+		});
+		expect(body).toContain('GitHub repository');
+		expect(body).toContain('>Installation<');
+		expect(body).toContain('acme/web (private)');
+		expect(body).toContain('<option value="dev">');
+		expect(body).toContain('placeholder="Dockerfile"');
+		expect(body).toContain('Build arguments');
+		expect(body).toContain('Build secrets');
+		expect(body).toContain('Deploy on push');
+		expect(body).toContain('Choose a branch.');
+		expect(body).toContain('Optional: zefir-build/');
+	});
+
+	it('shows the image fields only, with the selector, for an image service', () => {
+		const { body } = render(ServiceForm, {
+			props: { draft: emptyDraft(), mode: 'create', errors: {}, busy: false, error: null, onSubmit: noop, github }
+		});
+		expect(body).toContain('GitHub repository');
+		expect(body).not.toContain('>Installation<');
+		expect(body).toContain('Default image for deployments.');
+	});
+
+	it('speaks Spanish', () => {
+		i18n.locale = 'es';
+		const { body } = render(ServiceForm, {
+			props: { draft: emptyDraft('github'), mode: 'create', errors: {}, busy: false, error: null, onSubmit: noop, github }
+		});
+		i18n.locale = 'en';
+		expect(body).toContain('Repositorio de GitHub');
+		expect(body).toContain('Contexto de construcción');
+		expect(body).toContain('Desplegar con cada push');
 	});
 });

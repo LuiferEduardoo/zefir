@@ -43,6 +43,7 @@ export const en = {
 	'nav.users': 'Users',
 	'nav.tokens': 'API tokens',
 	'nav.registries': 'Registries',
+	'nav.gitSources': 'Git sources',
 	'nav.audit': 'Audit log',
 	'nav.updates': 'Updates',
 
@@ -136,6 +137,7 @@ export const es: Translation<typeof en> = {
 	'nav.users': 'Usuarios',
 	'nav.tokens': 'Tokens de API',
 	'nav.registries': 'Registros de contenedores',
+	'nav.gitSources': 'Orígenes Git',
 	'nav.audit': 'Registro de auditoría',
 	'nav.updates': 'Actualizaciones',
 

@@ -111,6 +111,11 @@ export interface ServiceBody {
 	placement?: string | null;
 	/** Absent (or `null`) in a `PUT` keeps the current volumes; `[]` removes them. */
 	volumes?: Volume[] | null;
+	/**
+	 * Where the image comes from. Absent in a `PUT` keeps the current source;
+	 * `null` or `{type: 'image'}` switches back to images.
+	 */
+	source?: ServiceSourceBody | null;
 }
 
 /** Storage mounted into a service's containers. */
@@ -150,6 +155,10 @@ export interface Service {
 	updated_at: number;
 	/** Each placed node's view of the service (`GET` of one service only). */
 	instances?: ServiceInstance[];
+	/** Where the image comes from (absent on older servers: images). */
+	source?: ServiceSource;
+	/** The last build of a service built from GitHub; `null` otherwise. */
+	last_build?: Build | null;
 }
 
 /** How clients connect to a service (set by the catalog for databases). */
@@ -747,4 +756,128 @@ export interface UpdateStatus {
 	skipped_version: string | null;
 	agents: AgentUpdate[];
 	agents_updating: boolean;
+}
+
+// ---- GitHub sources and builds -------------------------------------------
+
+/** A service built on the server from a GitHub repository. */
+export interface GithubSource {
+	type: 'github';
+	/** Zefir's id of the GitHub App. */
+	app_id: string;
+	/** GitHub's installation id. */
+	installation_id: number;
+	/** `owner/name`. */
+	repository: string;
+	/** GitHub's repository id. */
+	repository_id: number;
+	branch: string;
+	/** Relative to the repository root; default `Dockerfile` in the context. */
+	dockerfile?: string;
+	/** Build context directory; default the repository root. */
+	context?: string;
+	/** Plain configuration (`ARG` values), never secrets. */
+	build_args?: Record<string, string>;
+	/** Secret keys mounted with `RUN --mount=type=secret,id=<key>`. */
+	build_secrets?: string[];
+	/** Build and deploy every push (default `true`). */
+	auto_deploy?: boolean;
+}
+
+export type ServiceSource = { type: 'image' } | GithubSource;
+
+/** The `source` of a service body. */
+export type ServiceSourceBody = ServiceSource;
+
+/** `GET /github`. */
+export interface GithubOverview {
+	/** `[builds] enabled`. */
+	enabled: boolean;
+	/** Whether this Control Plane can build (all-in-one). */
+	builds: boolean;
+	/** `auth.public_url`; GitHub needs it to reach Zefir. */
+	public_url: string | null;
+	/** Where GitHub delivers pushes. */
+	webhook_url: string | null;
+	apps: GithubApp[];
+}
+
+/** A connected GitHub App (never its key or secrets). */
+export interface GithubApp {
+	/** Zefir's id. */
+	id: string;
+	/** GitHub's numeric app id. */
+	app_id: number;
+	slug: string;
+	name: string;
+	owner: string;
+	html_url: string;
+	created_at: number;
+	installations: GithubInstallation[];
+}
+
+export interface GithubInstallation {
+	/** GitHub's installation id. */
+	id: number;
+	account: string;
+	/** `User` or `Organization`. */
+	account_type: string;
+	/** `all` or `selected`. */
+	repository_selection: string;
+	suspended: boolean;
+	updated_at: number;
+}
+
+/** `POST /github/apps/manifest`: submitted as a form to `post_url`. */
+export interface GithubManifest {
+	post_url: string;
+	manifest: Record<string, unknown>;
+	state: string;
+}
+
+/** A repository an installation can read. */
+export interface GithubRepository {
+	id: number;
+	full_name: string;
+	default_branch: string;
+	private: boolean;
+}
+
+export const BUILD_STATUSES = ['queued', 'fetching', 'building', 'succeeded', 'failed', 'cancelled'] as const;
+export type BuildStatus = (typeof BUILD_STATUSES)[number];
+
+export interface BuildCommit {
+	sha: string;
+	short_sha: string;
+	message: string | null;
+	author: string | null;
+}
+
+/** A build of a GitHub-source service. */
+export interface Build {
+	id: string;
+	service_id: string;
+	status: BuildStatus;
+	trigger: 'push' | 'manual';
+	commit: BuildCommit;
+	branch: string;
+	/** Deploy the image once built. */
+	deploy: boolean;
+	/** `zefir-build/<project>/<service>:<sha12>`. */
+	image: string | null;
+	image_id: string | null;
+	release_id: string | null;
+	/** The rollout that deploys the image. */
+	rollout_id: string | null;
+	error: string | null;
+	created_at: number;
+	started_at: number | null;
+	finished_at: number | null;
+}
+
+/** The `end` event of a build log stream. */
+export interface BuildLogEnd {
+	status: BuildStatus | null;
+	error: string | null;
+	rollout_id: string | null;
 }

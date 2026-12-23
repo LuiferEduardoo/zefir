@@ -5,10 +5,12 @@
 	interface Props {
 		/** Opens the image form of this project. */
 		onFromImage: () => void;
+		/** Opens the form with a GitHub source; absent when GitHub sources are unavailable. */
+		onFromGithub?: () => void;
 		onCancel: () => void;
 	}
 
-	let { onFromImage, onCancel }: Props = $props();
+	let { onFromImage, onFromGithub, onCancel }: Props = $props();
 </script>
 
 <div class="stack chooser">
@@ -18,6 +20,12 @@
 			<strong>{t('catalog.fromImage')}</strong>
 			<span class="small muted">{t('catalog.fromImageHint')}</span>
 		</button>
+		{#if onFromGithub}
+			<button type="button" class="path" onclick={onFromGithub}>
+				<strong>{t('git.fromGithub')}</strong>
+				<span class="small muted">{t('git.fromGithubHint')}</span>
+			</button>
+		{/if}
 		<a class="path" href="/catalog?category=database">
 			<strong>{t('catalog.database')}</strong>
 			<span class="small muted">{t('catalog.databaseHint')}</span>

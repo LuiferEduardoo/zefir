@@ -2,6 +2,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Service } from './api/types.ts';
 import { i18n } from './i18n/i18n.svelte.ts';
 import {
+	emptySource,
+	formatBuildArgs,
+	parseBuildArgs,
+	pickInstallation,
+	pickRepository,
+	sourceFromService,
+	sourceToBody,
+	validateRepoPath,
 	describePlacement,
 	draftFromService,
 	draftToBody,
@@ -71,7 +79,9 @@ describe('service form', () => {
 			volumes: [
 				{ source: 'pgdata', target: '/var/lib/data', read_only: false },
 				{ source: '/etc/localtime', target: '/etc/localtime', read_only: true }
-			]
+			],
+			// An update always says where the image comes from.
+			source: { type: 'image' }
 		});
 	});
 
@@ -212,5 +222,155 @@ describe('service form in Spanish', () => {
 		const { errors } = draftToBody({ ...emptyDraft(), name: 'api', port: '70000' }, 'create');
 		expect(errors.image).toBe('La imagen es obligatoria.');
 		expect(errors.port).toBe('Se requiere un puerto entre 1 y 65535.');
+	});
+});
+
+const githubService: Service = {
+	...service,
+	image: 'zefir-build/shop/web:0123456789ab',
+	source: {
+		type: 'github',
+		app_id: 'app-1',
+		installation_id: 42,
+		repository: 'acme/web',
+		repository_id: 7,
+		branch: 'main',
+		dockerfile: 'apps/web/Dockerfile',
+		context: 'apps/web',
+		build_args: { NODE_ENV: 'production', B: 'x=y' },
+		build_secrets: ['NPM_TOKEN'],
+		auto_deploy: false
+	}
+};
+
+describe('GitHub source', () => {
+	afterEach(() => {
+		i18n.locale = 'en';
+	});
+
+	const picked = () => {
+		const source = emptySource('github');
+		pickInstallation(source, { id: 42, appId: 'app-1' });
+		pickRepository(source, { id: 7, full_name: 'acme/web', default_branch: 'trunk', private: true });
+		return source;
+	};
+
+	it('creates a service from GitHub without an image', () => {
+		const draft = { ...emptyDraft('github'), name: 'web', source: picked() };
+		const { body, errors } = draftToBody(draft, 'create');
+		expect(errors).toEqual({});
+		expect(body?.image).toBe('');
+		expect(body?.source).toEqual({
+			type: 'github',
+			app_id: 'app-1',
+			installation_id: 42,
+			repository: 'acme/web',
+			repository_id: 7,
+			branch: 'trunk',
+			build_args: {},
+			build_secrets: [],
+			auto_deploy: true
+		});
+	});
+
+	it('still requires an image for an image service, and sends no source on creation', () => {
+		const { errors } = draftToBody({ ...emptyDraft(), name: 'api' }, 'create');
+		expect(errors.image).toBe('The image is required.');
+		const { body } = draftToBody({ ...emptyDraft(), name: 'api', image: 'nginx' }, 'create');
+		expect(body && 'source' in body).toBe(false);
+	});
+
+	it('asks for an installation, a repository and a branch', () => {
+		const { body, errors } = draftToBody({ ...emptyDraft('github'), name: 'web' }, 'create');
+		expect(body).toBeNull();
+		expect(errors['source.installation']).toBe('Choose an installation.');
+		expect(errors['source.repository']).toBe('Choose a repository.');
+		expect(errors['source.branch']).toBe('Choose a branch.');
+		expect(errors.image).toBeUndefined();
+	});
+
+	it('picking an installation forgets the repository and the branch', () => {
+		const source = picked();
+		pickInstallation(source, { id: 43, appId: 'app-2' });
+		expect(source).toMatchObject({ installationId: 43, appId: 'app-2', repository: '', repositoryId: null, branch: '' });
+	});
+
+	it('round-trips an existing source, defaults shown empty', () => {
+		const draft = draftFromService(githubService);
+		expect(draft.source).toEqual({
+			kind: 'github',
+			appId: 'app-1',
+			installationId: 42,
+			repository: 'acme/web',
+			repositoryId: 7,
+			branch: 'main',
+			// `<context>/Dockerfile` is the default.
+			dockerfile: '',
+			context: 'apps/web',
+			buildArgs: 'B=x=y\nNODE_ENV=production',
+			buildSecrets: ['NPM_TOKEN'],
+			autoDeploy: false
+		});
+		const { body, errors } = draftToBody(draft, 'update');
+		expect(errors).toEqual({});
+		expect(body?.source).toEqual({
+			type: 'github',
+			app_id: 'app-1',
+			installation_id: 42,
+			repository: 'acme/web',
+			repository_id: 7,
+			branch: 'main',
+			context: 'apps/web',
+			build_args: { B: 'x=y', NODE_ENV: 'production' },
+			build_secrets: ['NPM_TOKEN'],
+			auto_deploy: false
+		});
+	});
+
+	it('keeps a Dockerfile that is not the default, and the root context empty', () => {
+		const source = sourceFromService({ ...githubService.source!, dockerfile: 'docker/web.Dockerfile', context: '.' } as Service['source']);
+		expect(source.dockerfile).toBe('docker/web.Dockerfile');
+		expect(source.context).toBe('');
+		expect(sourceFromService(undefined).kind).toBe('image');
+		expect(sourceFromService({ type: 'image' }).kind).toBe('image');
+	});
+
+	it('switches a GitHub service back to images on update', () => {
+		const draft = draftFromService(githubService);
+		draft.source.kind = 'image';
+		expect(draftToBody(draft, 'update').body?.source).toEqual({ type: 'image' });
+	});
+
+	it('validates paths, build arguments and build secrets', () => {
+		const source = picked();
+		source.dockerfile = '../Dockerfile';
+		source.context = '/srv';
+		source.buildArgs = 'GOOD=1\nnot an arg';
+		source.buildSecrets = ['NPM_TOKEN', 'bad key'];
+		const { source: body, errors } = sourceToBody(source);
+		expect(body).toBeNull();
+		expect(Object.keys(errors).sort()).toEqual([
+			'source.buildArgs',
+			'source.buildSecrets.1',
+			'source.context',
+			'source.dockerfile'
+		]);
+		expect(errors['source.buildArgs']).toBe('Use KEY=value: not an arg');
+	});
+
+	it('parses and formats build arguments', () => {
+		expect(parseBuildArgs('A=1\n\n  B = two=2 \n')).toEqual({ args: { A: '1', B: ' two=2' }, error: null });
+		expect(parseBuildArgs('A=1\nA=2').error).toBe('The build argument A appears twice.');
+		expect(formatBuildArgs({ Z: '1', A: '' })).toBe('A=\nZ=1');
+		expect(validateRepoPath('')).toBeNull();
+		expect(validateRepoPath('apps/web')).toBeNull();
+		expect(validateRepoPath('apps//web')).not.toBeNull();
+		expect(validateRepoPath('apps/web/')).not.toBeNull();
+	});
+
+	it('explains errors in Spanish', () => {
+		i18n.locale = 'es';
+		const { errors } = sourceToBody(emptySource('github'));
+		expect(errors['source.repository']).toBe('Hay que elegir un repositorio.');
 	});
 });

@@ -45,7 +45,7 @@ export const NAV_GROUPS: readonly NavGroupEntry[] = [
 		key: 'nav.groupWorkloads',
 		items: [
 			// The catalog has no entry: it is reached from "New service".
-			{ href: '/projects', key: 'nav.projects', icon: 'folder', also: ['/catalog'] },
+			{ href: '/projects', key: 'nav.projects', icon: 'folder', also: ['/catalog', '/builds'] },
 			{ href: '/deployments', key: 'nav.deployments', icon: 'rocket' }
 		]
 	},
@@ -71,6 +71,7 @@ export const SETTINGS_NAV: readonly NavEntry[] = [
 	{ href: '/settings/users', key: 'nav.users' },
 	{ href: '/settings/tokens', key: 'nav.tokens' },
 	{ href: '/settings/registries', key: 'nav.registries' },
+	{ href: '/settings/git-sources', key: 'nav.gitSources' },
 	{ href: '/settings/updates', key: 'nav.updates' },
 	{ href: '/settings/audit', key: 'nav.audit' }
 ];

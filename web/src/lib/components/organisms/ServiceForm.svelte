@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { TIERS } from '../../api/types.ts';
 	import { t, tv } from '../../i18n/i18n.svelte.ts';
+	import type { GithubFormOptions } from '../../github-picker.svelte.ts';
 	import type { DraftErrors, ServiceDraft } from '../../service-form.ts';
 	import Button from '../atoms/Button.svelte';
 	import ArgvField from '../molecules/ArgvField.svelte';
@@ -9,6 +10,7 @@
 	import ListEditor from '../molecules/ListEditor.svelte';
 	import Notice from '../molecules/Notice.svelte';
 	import TextField from '../molecules/TextField.svelte';
+	import GitSourceFields from './GitSourceFields.svelte';
 
 	interface Props {
 		draft: ServiceDraft;
@@ -21,6 +23,11 @@
 		/** Known node names and tags, suggested in the placement fields. */
 		nodeNames?: readonly string[];
 		nodeTags?: readonly string[];
+		/**
+		 * GitHub sources are available: offer the source selector with these
+		 * pickers. A service already built from GitHub shows it anyway.
+		 */
+		github?: GithubFormOptions;
 	}
 
 	let {
@@ -32,8 +39,12 @@
 		onSubmit,
 		onCancel,
 		nodeNames = [],
-		nodeTags = []
+		nodeTags = [],
+		github
 	}: Props = $props();
+
+	const showSource = $derived(!!github || draft.source.kind === 'github');
+	const fromGithub = $derived(draft.source.kind === 'github');
 
 	const uid = $props.id();
 
@@ -44,6 +55,25 @@
 </script>
 
 <form class="stack" onsubmit={submit} novalidate>
+	{#if showSource}
+		<fieldset class="stack probe">
+			<legend>{t('git.source')}</legend>
+			<div class="row sources" role="radiogroup" aria-label={t('git.source')}>
+				<label class="row small">
+					<input type="radio" name="source-{uid}" value="image" bind:group={draft.source.kind} />
+					{t('git.sourceImage')}
+				</label>
+				<label class="row small">
+					<input type="radio" name="source-{uid}" value="github" bind:group={draft.source.kind} />
+					{t('git.sourceGithub')}
+				</label>
+			</div>
+			<span class="small muted">{fromGithub ? t('git.sourceGithubHint') : t('git.sourceImageHint')}</span>
+			{#if fromGithub}
+				<GitSourceFields bind:source={draft.source} {errors} {github} />
+			{/if}
+		</fieldset>
+	{/if}
 	<div class="grid two">
 		{#if mode === 'create'}
 			<TextField
@@ -57,10 +87,10 @@
 		{/if}
 		<TextField
 			label={t('workloads.image')}
-			required
+			required={!fromGithub}
 			spellcheck={false}
-			placeholder="ghcr.io/acme/api:1.4.0"
-			hint={t('workloads.imageHint')}
+			placeholder={fromGithub ? '' : 'ghcr.io/acme/api:1.4.0'}
+			hint={fromGithub ? t('git.imageOptional') : t('workloads.imageHint')}
 			error={errors.image}
 			bind:value={draft.image}
 		/>
@@ -247,6 +277,9 @@
 	}
 	.probe {
 		gap: 0.6rem;
+	}
+	.sources {
+		gap: 1rem;
 	}
 	legend {
 		font-size: 0.85rem;

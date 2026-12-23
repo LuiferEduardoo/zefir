@@ -4,7 +4,7 @@
 // returned by the API, so existing variables are sent as `null` ("keep the
 // current value") unless the user typed a new value.
 
-import type { Service, ServiceBody, Tier, Volume } from './api/types.ts';
+import type { GithubRepository, GithubSource, Service, ServiceBody, ServiceSourceBody, Tier, Volume } from './api/types.ts';
 import { formatArgv, parseArgv, programHasWhitespace } from './argv.ts';
 import { t } from './i18n/i18n.svelte.ts';
 import { parseSlugList } from './nodes.ts';
@@ -59,6 +59,164 @@ export interface EnvRow {
 	existing: boolean;
 }
 
+/** Where the image comes from: built elsewhere, or built here from GitHub. */
+export type SourceKind = 'image' | 'github';
+
+export interface SourceDraft {
+	kind: SourceKind;
+	/** Zefir's id of the App owning the installation. */
+	appId: string;
+	/** GitHub's installation id; `null` until one is picked. */
+	installationId: number | null;
+	/** `owner/name`. */
+	repository: string;
+	/** GitHub's repository id; `null` until a repository is picked. */
+	repositoryId: number | null;
+	branch: string;
+	/** '' for the default (`Dockerfile` in the context). */
+	dockerfile: string;
+	/** '' for the repository root. */
+	context: string;
+	/** One `KEY=value` per line. */
+	buildArgs: string;
+	/** Secret keys mounted during the build. */
+	buildSecrets: string[];
+	autoDeploy: boolean;
+}
+
+export function emptySource(kind: SourceKind = 'image'): SourceDraft {
+	return {
+		kind,
+		appId: '',
+		installationId: null,
+		repository: '',
+		repositoryId: null,
+		branch: '',
+		dockerfile: '',
+		context: '',
+		buildArgs: '',
+		buildSecrets: [],
+		autoDeploy: true
+	};
+}
+
+/** The editing model of a service's source (images when absent). */
+export function sourceFromService(source: Service['source']): SourceDraft {
+	if (source?.type !== 'github') return emptySource();
+	return {
+		kind: 'github',
+		appId: source.app_id,
+		installationId: source.installation_id,
+		repository: source.repository,
+		repositoryId: source.repository_id,
+		branch: source.branch,
+		// The server fills the defaults in: show them as defaults again.
+		dockerfile: source.dockerfile && source.dockerfile !== defaultDockerfile(source.context) ? source.dockerfile : '',
+		context: source.context && source.context !== '.' ? source.context : '',
+		buildArgs: formatBuildArgs(source.build_args ?? {}),
+		buildSecrets: [...(source.build_secrets ?? [])],
+		autoDeploy: source.auto_deploy ?? true
+	};
+}
+
+/** Picks an installation: its App, and no repository or branch yet. */
+export function pickInstallation(source: SourceDraft, option: { id: number; appId: string } | null): void {
+	source.installationId = option?.id ?? null;
+	source.appId = option?.appId ?? '';
+	source.repository = '';
+	source.repositoryId = null;
+	source.branch = '';
+}
+
+/** Picks a repository and, as its branch, the repository's default branch. */
+export function pickRepository(source: SourceDraft, repository: GithubRepository | null): void {
+	source.repository = repository?.full_name ?? '';
+	source.repositoryId = repository?.id ?? null;
+	source.branch = repository?.default_branch ?? '';
+}
+
+/** `Dockerfile` inside `context` (the repository root when empty or `.`). */
+function defaultDockerfile(context: string | undefined): string {
+	return !context || context === '.' ? 'Dockerfile' : `${context}/Dockerfile`;
+}
+
+/** Build arguments as `KEY=value` lines, sorted by key. */
+export function formatBuildArgs(args: Record<string, string>): string {
+	return Object.keys(args)
+		.sort()
+		.map((key) => `${key}=${args[key]}`)
+		.join('\n');
+}
+
+/** Parses `KEY=value` lines (blank lines skipped); the value may contain `=`. */
+export function parseBuildArgs(text: string): { args: Record<string, string>; error: string | null } {
+	const args: Record<string, string> = {};
+	for (const raw of text.split('\n')) {
+		const line = raw.trim();
+		if (!line) continue;
+		const eq = line.indexOf('=');
+		const key = (eq === -1 ? line : line.slice(0, eq)).trim();
+		if (eq === -1 || validateEnvKey(key)) return { args, error: t('git.buildArgFormat', { line }) };
+		if (key in args) return { args, error: t('git.buildArgDuplicate', { key }) };
+		args[key] = line.slice(eq + 1);
+	}
+	return { args, error: null };
+}
+
+/**
+ * A path inside the repository as the server accepts it: relative, no `..`,
+ * no empty segments. '' is "the default".
+ */
+export function validateRepoPath(path: string): string | null {
+	if (!path) return null;
+	if (path.startsWith('/') || path.split('/').some((part) => part === '' || part === '..'))
+		return t('git.pathRelative');
+	return null;
+}
+
+/** Validates a source draft and builds the `source` of the body. */
+export function sourceToBody(draft: SourceDraft): { source: ServiceSourceBody | null; errors: DraftErrors } {
+	const errors: DraftErrors = {};
+	if (draft.kind === 'image') return { source: { type: 'image' }, errors };
+
+	if (draft.installationId === null || !draft.appId) errors['source.installation'] = t('git.pickInstallation');
+	if (!draft.repository || draft.repositoryId === null) errors['source.repository'] = t('git.pickRepository');
+	const branch = draft.branch.trim();
+	if (!branch) errors['source.branch'] = t('git.pickBranch');
+
+	const dockerfile = draft.dockerfile.trim();
+	const context = draft.context.trim().replace(/^\.\/?$/, '');
+	const dockerfileError = validateRepoPath(dockerfile);
+	if (dockerfileError) errors['source.dockerfile'] = dockerfileError;
+	const contextError = validateRepoPath(context);
+	if (contextError) errors['source.context'] = contextError;
+
+	const { args, error: argsError } = parseBuildArgs(draft.buildArgs);
+	if (argsError) errors['source.buildArgs'] = argsError;
+
+	const secrets = draft.buildSecrets.map((s) => s.trim()).filter(Boolean);
+	secrets.forEach((key, i) => {
+		const keyError = validateEnvKey(key);
+		if (keyError) errors[`source.buildSecrets.${i}`] = keyError;
+	});
+
+	if (Object.keys(errors).length) return { source: null, errors };
+	const source: GithubSource = {
+		type: 'github',
+		app_id: draft.appId,
+		installation_id: draft.installationId as number,
+		repository: draft.repository,
+		repository_id: draft.repositoryId as number,
+		branch,
+		build_args: args,
+		build_secrets: [...new Set(secrets)],
+		auto_deploy: draft.autoDeploy
+	};
+	if (dockerfile) source.dockerfile = dockerfile;
+	if (context) source.context = context;
+	return { source, errors };
+}
+
 export interface ServiceDraft {
 	name: string;
 	image: string;
@@ -89,11 +247,12 @@ export interface ServiceDraft {
 	/** One `source:target` per line, `:ro` appended when read-only. */
 	volumes: string;
 	placement: PlacementDraft;
+	source: SourceDraft;
 }
 
 export type DraftErrors = Partial<Record<string, string>>;
 
-export function emptyDraft(): ServiceDraft {
+export function emptyDraft(source: SourceKind = 'image'): ServiceDraft {
 	return {
 		name: '',
 		image: '',
@@ -116,7 +275,8 @@ export function emptyDraft(): ServiceDraft {
 		migrateCmd: '',
 		command: '',
 		volumes: '',
-		placement: { kind: 'default', node: '', tags: '' }
+		placement: { kind: 'default', node: '', tags: '' },
+		source: emptySource(source)
 	};
 }
 
@@ -150,7 +310,8 @@ export function draftFromService(service: Service): ServiceDraft {
 		migrateCmd: formatArgv(service.migrate_cmd),
 		command: formatArgv(service.command),
 		volumes: (service.volumes ?? []).map(formatVolume).join('\n'),
-		placement: parsePlacement(service.placement)
+		placement: parsePlacement(service.placement),
+		source: sourceFromService(service.source)
 	};
 }
 
@@ -209,7 +370,8 @@ export function draftToBody(
 	} else {
 		body.name = draft.name;
 	}
-	if (!body.image) errors.image = t('workloads.imageRequired');
+	// A GitHub-built service gets `zefir-build/<project>/<service>` by default.
+	if (!body.image && draft.source.kind === 'image') errors.image = t('workloads.imageRequired');
 	body.tier = draft.tier;
 
 	if (draft.port.trim()) {
@@ -299,6 +461,12 @@ export function draftToBody(
 	const placement = placementValue(draft.placement);
 	if (placement.error) errors.placement = placement.error;
 	else if (placement.value !== null || mode === 'update') body.placement = placement.value;
+
+	// A new image service needs no source; an update always sends it, so
+	// switching back to images is explicit.
+	const source = sourceToBody(draft.source);
+	Object.assign(errors, source.errors);
+	if (source.source && (draft.source.kind === 'github' || mode === 'update')) body.source = source.source;
 
 	return { body: Object.keys(errors).length ? null : body, errors };
 }

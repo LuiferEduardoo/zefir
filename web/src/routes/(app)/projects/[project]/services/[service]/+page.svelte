@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type {
+		Build,
 		Deployment,
 		DeploymentAccepted,
 		DeploymentTargets,
@@ -20,13 +21,17 @@
 	import SecretOnce from '#lib/components/molecules/SecretOnce.svelte';
 	import TargetsPicker from '#lib/components/molecules/TargetsPicker.svelte';
 	import Section from '#lib/components/molecules/Section.svelte';
+	import BuildTable from '#lib/components/organisms/BuildTable.svelte';
 	import ConnectionCard from '#lib/components/organisms/ConnectionCard.svelte';
+	import GitSourceSummary from '#lib/components/organisms/GitSourceSummary.svelte';
 	import DeploymentTable from '#lib/components/organisms/DeploymentTable.svelte';
 	import ReleaseList from '#lib/components/organisms/ReleaseList.svelte';
 	import SecretsPanel from '#lib/components/organisms/SecretsPanel.svelte';
 	import ServiceForm from '#lib/components/organisms/ServiceForm.svelte';
 	import ServiceSummary from '#lib/components/organisms/ServiceSummary.svelte';
+	import { anyBuildRunning } from '#lib/builds.ts';
 	import { isTerminal, rolloutSummary, targetsBody } from '#lib/deployments.ts';
+	import { GithubPicker } from '#lib/github-picker.svelte.ts';
 	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import { activeNodes } from '#lib/nodes.ts';
 	import { poll } from '#lib/poll.ts';
@@ -58,13 +63,24 @@
 	let targetsError = $state<string | null>(null);
 	/** Registered nodes, suggested by the placement field. */
 	let fleet = $state<NodeInfo[]>([]);
+	/** Builds of a service built from GitHub, newest first. */
+	let builds = $state<Build[]>([]);
+	/** The source pickers of the edit form, when GitHub sources are available. */
+	const github = new GithubPicker(api.github);
 
 	const control = new Action();
 	const deploy = new Action();
 	const save = new Action();
 	const secretAction = new Action();
+	const build = new Action();
 
 	const running = $derived(deployments.some((d) => !isTerminal(d.status)));
+	const gitSource = $derived(service?.source?.type === 'github' ? service.source : null);
+	const building = $derived(anyBuildRunning(builds));
+
+	async function refreshBuilds() {
+		builds = service?.source?.type === 'github' ? await api.builds.listForService(projectName, serviceName, 20) : [];
+	}
 
 	async function refreshDeployments() {
 		[deployments, releases] = await Promise.all([
@@ -87,6 +103,7 @@
 				api.secrets.listService(projectName, serviceName).then((s) => (secrets = s))
 			]);
 			image = service?.image ?? '';
+			await refreshBuilds().catch(() => {});
 			loadError = null;
 		} catch (e) {
 			loadError = e;
@@ -117,6 +134,28 @@
 			}
 		}, 2000);
 	});
+
+	// Follow a running build, then the deployment it starts.
+	$effect(() => {
+		if (!building) return;
+		return poll(async () => {
+			await refreshBuilds();
+			if (!anyBuildRunning(builds)) {
+				await Promise.all([refreshService(), refreshDeployments()]);
+				return false;
+			}
+		}, 2000);
+	});
+
+	/** Builds the branch's head (or `commit`) and deploys it. */
+	async function triggerBuild(commit?: string) {
+		const queued = await build.run(() =>
+			api.builds.create(projectName, serviceName, commit ? { commit } : {})
+		);
+		if (!queued) return;
+		toasts.push(t('git.buildQueued'));
+		builds = [queued, ...builds.filter((b) => b.id !== queued.id)];
+	}
 
 	onMount(() =>
 		live.subscribe((event) => {
@@ -193,6 +232,10 @@
 			.list()
 			.then((nodes) => (fleet = activeNodes(nodes)))
 			.catch(() => {});
+		const source = draft.source;
+		void github.load().then((available) => {
+			if (available) github.prefill(source);
+		});
 	}
 
 	async function saveService() {
@@ -204,6 +247,7 @@
 		if (updated) {
 			service = updated;
 			editing = false;
+			await refreshBuilds().catch(() => {});
 			toasts.push(t('workloads.serviceSaved'));
 		}
 	}
@@ -286,6 +330,26 @@
 			</Section>
 		{/if}
 
+		{#if gitSource}
+			<Section title={t('git.buildsTitle')}>
+				{#snippet actions()}
+					<Button variant="primary" busy={build.busy} disabled={building} onclick={() => triggerBuild()}
+						>{t('git.deployLatest')}</Button
+					>
+				{/snippet}
+				<GitSourceSummary source={gitSource} lastBuild={builds[0] ?? service.last_build ?? null} />
+				{#if building}<Notice>{t('git.buildRunning')}</Notice>{/if}
+				{#if build.error}<Notice tone="danger">{build.error}</Notice>{/if}
+				<BuildTable
+					{builds}
+					repository={gitSource.repository}
+					service={{ project: projectName, name: serviceName }}
+					busy={build.busy}
+					onRedeploy={(b) => triggerBuild(b.commit.sha)}
+				/>
+			</Section>
+		{/if}
+
 		<Section title={t('workloads.deploy')}>
 			<form class="deploy" onsubmit={triggerDeploy}>
 				<label class="sr-only" for="deploy-image">{t('workloads.image')}</label>
@@ -337,6 +401,7 @@
 					onCancel={() => (editing = false)}
 					nodeNames={fleet.map((n) => n.name)}
 					nodeTags={[...new Set(fleet.flatMap((n) => n.tags))].sort()}
+					github={github.available ? github : undefined}
 				/>
 			{:else}
 				<dl class="config small">

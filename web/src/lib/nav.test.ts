@@ -31,6 +31,7 @@ describe('NAV_GROUPS', () => {
 		const projects = NAV.find((item) => item.href === '/projects')!;
 		expect(isItemActive(projects, '/catalog')).toBe(true);
 		expect(isItemActive(projects, '/catalog/redis')).toBe(true);
+		expect(isItemActive(projects, '/builds/b1')).toBe(true);
 		expect(isItemActive(projects, '/deployments')).toBe(false);
 	});
 
@@ -47,6 +48,7 @@ describe('SETTINGS_NAV', () => {
 	it('links every settings page once', () => {
 		const hrefs = SETTINGS_NAV.map((item) => item.href);
 		expect(hrefs).toContain('/settings/registries');
+		expect(hrefs).toContain('/settings/git-sources');
 		expect(new Set(hrefs).size).toBe(hrefs.length);
 	});
 });

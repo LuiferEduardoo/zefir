@@ -14,12 +14,14 @@
 	import SecretsPanel from '#lib/components/organisms/SecretsPanel.svelte';
 	import ServiceForm from '#lib/components/organisms/ServiceForm.svelte';
 	import ServicePathChooser from '#lib/components/organisms/ServicePathChooser.svelte';
-	import { draftToBody, emptyDraft, type DraftErrors } from '#lib/service-form.ts';
+	import { GithubPicker } from '#lib/github-picker.svelte.ts';
+	import { draftToBody, emptyDraft, type DraftErrors, type SourceKind } from '#lib/service-form.ts';
 	import { t, tv } from '#lib/i18n/i18n.svelte.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { projectNames } from '#lib/stores/projects.svelte.ts';
 	import { api } from '#lib/stores/session.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
+	import { onMount } from 'svelte';
 
 	const name = $derived(page.params.project ?? '');
 
@@ -39,6 +41,16 @@
 	const remove = new Action();
 	const rename = new Action();
 	let renaming = $state(false);
+	/** GitHub sources, when the server has them (admin only: hidden otherwise). */
+	const github = new GithubPicker(api.github);
+	onMount(() => void github.load());
+
+	function startCreating(kind: SourceKind) {
+		choosing = false;
+		creating = true;
+		draft = emptyDraft(kind);
+		errors = {};
+	}
 
 	async function load(projectName: string) {
 		loading = true;
@@ -158,10 +170,8 @@
 		{/snippet}
 		{#if choosing}
 			<ServicePathChooser
-				onFromImage={() => {
-					choosing = false;
-					creating = true;
-				}}
+				onFromImage={() => startCreating('image')}
+				onFromGithub={github.available ? () => startCreating('github') : undefined}
 				onCancel={() => (choosing = false)}
 			/>
 		{:else if creating}
@@ -172,6 +182,7 @@
 				busy={create.busy}
 				error={create.error}
 				onSubmit={createService}
+				github={github.available ? github : undefined}
 				onCancel={() => {
 					creating = false;
 					draft = emptyDraft();

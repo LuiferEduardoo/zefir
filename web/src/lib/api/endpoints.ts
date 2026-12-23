@@ -9,6 +9,7 @@ import type {
 	ApiToken,
 	AuditEntry,
 	AuthStatus,
+	Build,
 	CreatedApiToken,
 	CreatedEnrollToken,
 	Deployment,
@@ -19,6 +20,10 @@ import type {
 	InstantiateBody,
 	EnrollToken,
 	EnrollTokenBody,
+	GithubApp,
+	GithubManifest,
+	GithubOverview,
+	GithubRepository,
 	MaskedSecret,
 	MetricSeries,
 	NodeDetail,
@@ -195,6 +200,30 @@ export function makeApi(client: ApiClient) {
 			apply: () => post<UpdateStatus>('/update/apply'),
 			setSettings: (settings: UpdateSettings) => put<UpdateSettings>('/update/settings', settings)
 		},
+		github: {
+			/** Whether GitHub sources are available, the URLs and the connected Apps (admin). */
+			overview: () => get<GithubOverview>('/github'),
+			/** A manifest to submit to GitHub as a form (dashboard session only). */
+			manifest: (organization?: string) =>
+				post<GithubManifest>('/github/apps/manifest', organization ? { organization } : {}),
+			/** The GitHub URL that installs the App. */
+			install: (id: string) => post<{ url: string }>(`/github/apps/${seg(id)}/install`),
+			sync: (id: string) => post<GithubApp>(`/github/apps/${seg(id)}/sync`),
+			remove: (id: string) => del<{ removed: boolean; note: string }>(`/github/apps/${seg(id)}`),
+			repositories: (installation: number) =>
+				get<GithubRepository[]>(`/github/installations/${seg(String(installation))}/repositories`),
+			branches: (installation: number, repository: string) =>
+				get<string[]>(`/github/installations/${seg(String(installation))}/branches`, { repository })
+		},
+		builds: {
+			/** Builds the source branch's head (or `commit`) and, by default, deploys it. */
+			create: (project: string, service: string, body: { commit?: string; deploy?: boolean } = {}) =>
+				post<Build>(`${servicePath(project, service)}/builds`, body),
+			listForService: (project: string, service: string, limit = 20) =>
+				get<Build[]>(`${servicePath(project, service)}/builds`, { limit }),
+			list: (limit = 20) => get<Build[]>('/builds', { limit }),
+			get: (id: string) => get<Build>(`/builds/${seg(id)}`)
+		},
 		shedding: {
 			status: () => get<SheddingStatus>('/shedding/status'),
 			policy: () => get<SheddingPolicyResponse>('/shedding/policy'),
@@ -212,6 +241,8 @@ export type Api = ReturnType<typeof makeApi>;
 /** SSE endpoint URLs (consumed with `EventSource`). */
 export const streams = {
 	events: (base: string) => `${base}/events`,
+	/** A build's log: the stored lines, then new ones until it ends. */
+	buildLogs: (base: string, id: string) => `${base}/builds/${seg(id)}/logs`,
 	logs: (
 		base: string,
 		project: string,
