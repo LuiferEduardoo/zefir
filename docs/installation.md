@@ -1,64 +1,341 @@
 # Installation
 
-`zefir install` sets up Zefir on a Linux server with systemd and Docker, as a
-hardened systemd service, in one of two modes:
+Zefir installs as a hardened systemd service, in one of two modes:
 
 | Mode | Runs | Use it for |
 |---|---|---|
 | `all-in-one` | `zefir-control serve --with-agent` (`zefir-control.service`): the API, the dashboard and the embedded agent | A single server, or the first server of a fleet |
 | `agent` | `zefir-agent run` (`zefir-agent.service`), enrolled with an existing Control Plane | Every other server of a fleet ([multi-server](multi-server.md)) |
 
-Run it as root. With a terminal it is a full-screen installer; with flags
-(and `--yes`) it runs unattended. **Nothing on the host changes before the
-summary is confirmed** (or `--yes` is given); `--dry-run` prints every change
-instead of making it.
+Pick your path:
 
-> The release workflow exists but has not published a release yet (see
-> [known limitations](#known-limitations)): until then, build the binaries
-> [from source](#from-source) and run `zefir install`.
+| Your server | Go to |
+|---|---|
+| New, nothing on ports 80/443 | [Fresh server](#fresh-server) |
+| Already runs nginx in front of Docker containers | [Server with nginx and Docker apps](#server-with-nginx-and-docker-apps) |
+| Joins an existing Zefir fleet | [Another server joining the fleet](#another-server-joining-the-fleet) |
 
-## Quick path
+> **Versions.** `v0.1.0` is the first published release. Registry
+> credentials (`zefir registries`, the `docker login` import), the
+> installer's refusal when ports 80/443 are taken, the agent's wait for
+> Caddy at startup and the dashboard's service-link fix landed after it:
+> use a newer release, or [build from source](#from-source).
 
-**A single server** (all-in-one). Before you start: a server with systemd
-(Ubuntu 22.04/24.04 or Debian 12/13 are tested), an A record of the domain
-pointing to it, and ports 80 and 443 open to the Internet (also in the cloud
-provider's firewall or security group):
+## Fresh server
+
+### 1. Before you start
+
+| Requirement | Check |
+|---|---|
+| Linux with systemd, run as root | Tested: Ubuntu 22.04/24.04, Debian 12/13. Best effort: Rocky Linux/AlmaLinux 9, Fedora. Others get a warning and continue. |
+| `x86_64` or `aarch64` | `uname -m` |
+| A DNS **A** (and only if the server has IPv6, **AAAA**) record for the dashboard domain, pointing to the server, **before** installing | `getent hosts cp.example.com` |
+| Ports 80 and 443 open to the Internet, **also in the cloud provider's firewall or security group** | Let's Encrypt validates through them |
+| Ports 80, 443, 8443 and 8444 free on the server | `ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 or sport = :8444 )'` |
+| At least 1 GiB free in `/var/lib/zefir` (5 GiB recommended) | `df -h /var/lib` |
+
+Docker is installed when missing (Docker's convenience script on
+Ubuntu/Debian). Port 8444 (the gRPC listener for agents) only needs to be
+reachable by your other servers.
+
+### 2. Install
 
 ```bash
-# Unattended:
 curl -fsSL https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh \
   | sudo sh -s -- --domain cp.example.com --acme-email ops@example.com
-
-# Or interactive (it asks for the domain and the email):
-curl -fsSL https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh | sudo sh
-
-# Then open the https://cp.example.com/ link it prints and paste the setup
-# token it prints to create the first administrator.
 ```
 
-From binaries built from source, the same installation is:
+Without `--domain`, it starts the [interactive installer](#the-interactive-installer),
+which asks for the domain and the email.
+
+### 3. What you will see
+
+Abridged, in order:
+
+```text
+zefir-install: Ubuntu 24.04.1 LTS: supported
+zefir-install: running: /usr/local/bin/zefir install --mode all-in-one --domain cp.example.com --acme-email ops@example.com --yes
+Checks
+  [ ok ] architecture  x86_64
+  [ ok ] privileges    running as root
+  [ ok ] port 80       free
+  …
+  [ ok ] dns           cp.example.com resolves to this server (203.0.113.10)
+…
+[1/…] …                              # each step of the summary
+  waiting for zefir-control on http://127.0.0.1:8443/healthz
+  reading the setup token in /var/lib/zefir/setup-token
+  waiting for the certificate of cp.example.com (Let's Encrypt, up to 90 s)
+Zefir is running.
+
+  Dashboard:    https://cp.example.com/
+  Setup token:  Jq3…
+
+Open the dashboard and paste the setup token to create the first administrator.
+The token works once and changes if zefir-control restarts before you use it
+(read it again with: sudo cat /var/lib/zefir/setup-token).
+```
+
+A `[FAIL]` check stops the installer before it changes anything (see
+[troubleshooting](#troubleshooting)). Each wait lasts at most 90 seconds;
+only the first one (`/healthz`) is fatal.
+
+### 4. Create the first administrator
+
+1. Open `https://cp.example.com/`. With no user yet, the dashboard sends you
+   to `/setup`.
+2. Fill in **Setup token** (the one printed), **Admin username** (`admin` by
+   default), **Password** (at least 12 characters) and **Confirm password**.
+3. Submit: you are signed in. The token works once; the file is removed as
+   soon as a user exists.
+
+Lost the token? `sudo cat /var/lib/zefir/setup-token`. Prefer the command
+line?
 
 ```bash
-sudo zefir install                       # interactive
-sudo zefir install --mode all-in-one --domain cp.example.com \
-  --acme-email ops@example.com --yes
+sudo -u zefir zefir-control --config /etc/zefir/zefir.toml user create --username admin
 ```
 
-**Another server joining the fleet** (agent): on the Control Plane create an
-enrollment token, then run the command it prints on the new server:
+If the message says **the certificate is not issued yet**, see
+[certificate not issued](#certificate-not-issued). Meanwhile the dashboard is
+reachable through an SSH tunnel:
+
+```bash
+ssh -N -L 8443:127.0.0.1:8443 root@server   # then open http://127.0.0.1:8443/
+```
+
+### 5. Next steps
+
+Go to [after installing](#after-installing): CLI login, CI, private images.
+
+## Server with nginx and Docker apps
+
+Zefir's Caddy needs ports 80 and 443. When nginx holds them, the installer
+**refuses** unless at least one container is migrated, so that nginx hands
+the ports over to Caddy. Nothing changes before that check:
+
+```text
+Caddy cannot be started, and the Control Plane does not run without it: port 80 is held by nginx on the host; port 443 is held by nginx on the host. Free ports 80 and 443 (stop or reconfigure what holds them) and run `zefir install` again, or migrate nginx's containers with `--migrate all` (or `--migrate <container>,…`; the migration screen of the terminal interface) so nginx hands ports 80/443 over to Caddy. Nothing was changed.
+```
+
+When anything other than nginx holds 80 or 443, a migration cannot help:
+free the ports first.
+
+What a migration does, in short ([full guide](migration.md)):
+
+- Each selected container becomes a Zefir service: same image, environment
+  (credentials become sealed secrets), volumes (mounted in place, never
+  copied) and the domains of its nginx sites.
+- Caddy takes 80/443. nginx keeps serving the sites you did not migrate,
+  in plain HTTP, behind Caddy on `--nginx-port` (default 8080).
+- Old containers are **stopped, not removed**. Everything changed is backed
+  up first, under `/var/lib/zefir/migration/<timestamp>/`.
+
+### 1. Back up your databases
+
+Zefir mounts the same volumes and never deletes them, but a migration
+restarts every selected container (databases use `stop-first`, so they are
+down until the new container passes its probe). Take a real dump first:
+
+```bash
+docker exec <postgres-container> pg_dumpall -U postgres > /root/pg-backup.sql
+docker exec <mysql-container> sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --all-databases' > /root/mysql-backup.sql
+```
+
+### 2. Make private images pullable
+
+Zefir pulls through the Docker Engine API, which never reads
+`~/.docker/config.json`. The migration therefore **imports root's
+`docker login` credentials** from `/root/.docker/config.json`, for the
+registries of the selected images, unless Zefir already has one:
+
+```bash
+# As root, with a GitHub token that has the read:packages scope
+echo "$GHCR_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
+```
+
+Only plain `auths` entries are imported. Entries kept by a credential helper
+(`credsStore`, `credHelpers`) or holding an identity token are skipped, and
+an image that cannot be pulled fails its deployment (that service is
+restored).
+
+When the Control Plane already runs (a later migration, or an agent node of
+an existing fleet), you can add the credential directly instead:
+
+```bash
+zefir registries add ghcr.io --username <github-user>   # prompts for the token (read:packages)
+```
+
+### 3. Install the binaries, then preview
+
+`install.sh --dry-run` only prints the `zefir install` command it would
+run; it does not show the migration. Install the binaries first, then
+preview with `zefir install --dry-run`:
+
+```bash
+# Installs the binaries and opens the interactive installer: press q to quit
+curl -fsSL https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh | sudo sh
+
+# Preview: checks, candidates, summary and every change, nothing applied
+sudo zefir install --mode all-in-one --domain cp.example.com \
+  --acme-email ops@example.com --migrate all --no-tui --dry-run
+```
+
+Read the preview:
+
+| Look for | Meaning |
+|---|---|
+| `[ready]` | Maps 1:1 to a Zefir service. |
+| `[review]` and its findings | Something nginx did is not replicated (extra `location`s, auth, headers, static files…): see [what needs manual review](migration.md#what-needs-manual-review). |
+| `[unsupported]` | Never migrated (host networking, privileged, no image reference…). |
+| `migration: would migrate \`shop-api-1\` as shop/api` | The service each container becomes. |
+| `… is stop-first (…): it is down from stopping … until its new container is ready` | That service (a database) has downtime during its cutover. |
+
+**Migrate a Compose project's services together.** Migrated services do not
+join the old Compose network: they reach each other by **Zefir service
+name** on their project network. A service that calls a sibling by its
+Compose name breaks when only one of them is migrated, and breaks too if
+the preview shows the sibling renamed (slugs are lowercase, at most 20
+characters, `-2` when taken).
+
+### 4. Migrate
+
+```bash
+# Everything that can be migrated
+sudo zefir install --mode all-in-one --domain cp.example.com \
+  --acme-email ops@example.com --migrate all --yes
+
+# Or by container name or project/service
+sudo zefir install --mode all-in-one --domain cp.example.com \
+  --acme-email ops@example.com --migrate shop/api,shop/db,blog --yes
+```
+
+Or run `sudo zefir install` and pick services on the **Migration** screen
+(Space ticks, **Migrate all**, **Choose services**, **Skip**).
+
+`--nginx-port PORT` (default 8080, never 80 or 443) is the port nginx keeps
+serving the non-migrated sites on, behind Caddy. It is **not** a loopback
+port:
+
+| nginx runs | It listens on |
+|---|---|
+| On the host | `<zefir-edge gateway>:<nginx-port>` (for example `172.18.0.1:8080`): reachable from the host and from containers, not from outside |
+| In a container that does not publish 80/443 | `<nginx-port>` inside the container, which joins the `zefir-edge` network |
+| In a container that publishes 80/443 | Nothing: Docker cannot unpublish a port, so the container is stopped and every site it serves must be migrated |
+
+Change it only when the port is taken on that address.
+
+### 5. Read the result
+
+The final message ends with one sentence per outcome:
+
+```text
+Zefir is running. … Migrated: shop-api-1, blog. Restored shop-db-1: <reason>. Registry credentials imported from `docker login`: ghcr.io (manage them with `zefir registries`). Backup: /var/lib/zefir/migration/20261223T042640Z.
+```
+
+| Word | Meaning |
+|---|---|
+| `Migrated` | Served by Zefir now; the old container is stopped. |
+| `Restored <name>: <reason>` | That service failed: its Zefir service was deleted (volumes kept), the old container and its nginx sites are back. Fix the reason before migrating it again. |
+| `Backup` | Where `rollback` and `finalize` read from. |
+
+Then check each domain in a browser and in the dashboard.
+
+### 6. Undo or finish
+
+```bash
+sudo zefir migrate rollback    # back to nginx and the old containers
+sudo zefir migrate finalize    # once everything works: remove the stopped old containers
+```
+
+`rollback` deletes the services the migration created (never volumes),
+stops Caddy if the migration started it, restarts the old containers and
+restores nginx. `finalize` removes the old containers (volumes, images and
+nginx files stay); a rollback after it cannot bring them back. Both take
+`--backup DIR` (default: the latest migration) and `--yes`. Details:
+[rollback](migration.md#rollback), [finalize](migration.md#finalize).
+
+The migration's own admin API token, `zefir-migration` (7 days), should be
+[revoked](#known-limitations) when you are done.
+
+## Another server joining the fleet
+
+On the Control Plane create an enrollment token, then run the command it
+prints on the new server, as root:
 
 ```bash
 zefir nodes token create --name edge-1 --tag prod
-# on the new server, as root:
-curl -fsSL https://zefir.example.com/install.sh \
+# on the new server:
+curl -fsSL https://cp.example.com/install.sh \
   | ZEFIR_ENROLL_TOKEN=zfe_… sh -s -- --cp https://cp.example.com:8444 --ca-sha256 3b1f…
 ```
+
+See [enrollment tokens](#enrollment-tokens) and
+[multi-server](multi-server.md#install-script).
+
+## After installing
+
+### Use the CLI
+
+1. Create an API token (shown once): in the dashboard, **Settings** → API
+   tokens, or on the server:
+
+   ```bash
+   sudo -u zefir zefir-control --config /etc/zefir/zefir.toml token create --name laptop
+   ```
+
+   The scope defaults to `admin`; add `--scope deploy` (or `read`) for a
+   narrower one.
+
+2. Save it in a CLI profile (checked against the server first; prompts for
+   the token without echo):
+
+   ```bash
+   zefir login --url https://cp.example.com
+   zefir login --url https://cp.example.com --profile prod --token-stdin < token.txt
+   zefir whoami
+   ```
+
+   Profiles live in `~/.config/zefir/config.toml` of the user running
+   `zefir`. See [CLI](cli.md).
+
+### Private images
+
+Add a credential once per registry (needs an `admin` token):
+
+```bash
+zefir registries add ghcr.io --username <github-user>   # token with read:packages
+zefir registries list
+```
+
+Or in the dashboard (**Settings**). See
+[private registries](deployments.md#private-registries).
+
+### Deploy from CI
+
+1. Create the service's webhook signing secret (shown once; calling again
+   rotates it). In the dashboard: the service page → **Deploy webhook** →
+   **Rotate webhook secret**. Or through the API:
+
+   ```bash
+   curl -s -X POST -H "Authorization: Bearer $ZEFIR_TOKEN" \
+     https://cp.example.com/api/v1/projects/shop/services/api/webhook-secret
+   ```
+
+2. Add two repository secrets in GitHub:
+
+   | Secret | Value |
+   |---|---|
+   | `ZEFIR_URL` | `https://cp.example.com` |
+   | `ZEFIR_WEBHOOK_SECRET` | The secret from step 1 |
+
+3. Add the workflow from [deployments](deployments.md#ci-github-actions).
 
 ## Getting the binaries
 
 `zefir install` installs services, not binaries: the binary of the chosen
 mode must already be at `/usr/local/bin/zefir-control` (all-in-one) or
-`/usr/local/bin/zefir-agent` (agent); the checks screen fails otherwise.
+`/usr/local/bin/zefir-agent` (agent); the checks fail otherwise.
 
 ### From a release: `install.sh`
 
@@ -66,26 +343,17 @@ mode must already be at `/usr/local/bin/zefir-control` (all-in-one) or
 every Control Plane at `GET /install.sh`, see
 [multi-server](multi-server.md#install-script)) checks the distribution,
 installs Docker when it is missing, downloads the binaries and verifies each
-one against the release's `SHA256SUMS` before installing anything:
+one against the release's `SHA256SUMS` before installing anything. All its
+messages start with `zefir-install:`.
 
-```bash
-# A new server, unattended (cloud-init, CI):
-curl -fsSL https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh \
-  | sudo sh -s -- --domain cp.example.com --acme-email ops@example.com
-
-# The same, asking for the domain and the email on the terminal:
-curl -fsSL https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh | sudo sh
-```
-
-**Mode.** With `--cp` or `ZEFIR_ENROLL_TOKEN` it installs an **agent** (the
-command a Control Plane prints for a new node); otherwise **all-in-one**.
-`--mode all-in-one|agent` forces one.
+**Mode.** With `--cp` or `ZEFIR_ENROLL_TOKEN` it installs an **agent**;
+otherwise **all-in-one**. `--mode all-in-one|agent` forces one.
 
 | Mode and input | What happens |
 |---|---|
-| all-in-one with `--domain` (or `ZEFIR_DOMAIN`) or `--no-domain` | Installs `zefir`, `zefir-control` and `zefir-agent`, then runs `zefir install --mode all-in-one --domain … [--acme-email …] --yes`: the [DNS check](#dns-check), the installation, the wait and the final message with the dashboard's address and the setup token. |
-| all-in-one without a domain, with a terminal | The same binaries, then the [interactive installer](#the-interactive-installer), which asks for the domain. Piped (`curl … \| sudo sh`), it reads the terminal through `/dev/tty`. |
-| all-in-one without a domain and without any terminal | Fails before changing anything, printing the command to run with `--domain` (or `--no-domain`). |
+| all-in-one with `--domain` (or `ZEFIR_DOMAIN`) or `--no-domain` | Installs `zefir`, `zefir-control` and `zefir-agent`, then runs `zefir install --mode all-in-one --domain … [--acme-email …] --yes`: the checks, the [DNS check](#dns-check), the installation, the wait and the final message. |
+| all-in-one without a domain, with a terminal | The same binaries, then the [interactive installer](#the-interactive-installer). Piped (`curl … \| sudo sh`), it reads the terminal through `/dev/tty`. |
+| all-in-one without a domain and without any terminal | Fails before changing anything: `no terminal for the interactive installer: pass --domain (or ZEFIR_INTERACTIVE=0)`. |
 | agent, piped (stdin is not a terminal) | Non-interactive: downloads `zefir-agent`, creates the user, the directories and the unit, enrolls (with `--cp`) and starts the service. |
 | agent, from a terminal (`sh install.sh`) | Hand-over to `zefir install --mode agent …`, the token through `ZEFIR_ENROLL_TOKEN`. |
 
@@ -98,13 +366,15 @@ does; a dry run or a staged install (`DESTDIR`) never does on its own.
 | `--acme-email EMAIL` | `ZEFIR_ACME_EMAIL` | Let's Encrypt account email. |
 | `--no-domain` | | All-in-one without a domain (dashboard on `127.0.0.1:8443`). |
 | `--skip-dns-check` | | Passed to `zefir install`. |
-| `--migrate all\|none\|NAMES` | | Passed to `zefir install` (default: nothing is migrated). |
+| `--migrate all\|none\|NAMES` | | Passed to `zefir install` (default: nothing is migrated). Unattended, it is applied at once: [preview first](#3-install-the-binaries-then-preview). |
 | `--mode all-in-one\|agent` | | Forces the mode. |
 | `--install-docker`, `--no-install-docker` | `ZEFIR_INSTALL_DOCKER=auto\|1\|0` | Install Docker when it is missing (default), or fail instead. |
 | `--cp`, `--ca-sha256`, `--token`, `--name`, `--tags`, `--force` | `ZEFIR_ENROLL_TOKEN` | Agent enrollment ([multi-server](multi-server.md#install-script)). |
 | `--version V` | `ZEFIR_VERSION` | The release to install (default: the script's own). |
-| `--dry-run` | | Download and verify, then print what would change. |
+| `--dry-run` | | Download and verify, then print what would change; for all-in-one it prints the `zefir install` command it would run, without running it. |
 | | `ZEFIR_RELEASE_URL`, `ZEFIR_TARGET` | A mirror; another target ([release assets](#release-assets)). |
+
+`--nginx-port` is not an `install.sh` option: pass it to `zefir install`.
 
 **`sudo` and variables.** `sudo` resets the environment, so
 `ZEFIR_DOMAIN=… curl … | sudo sh` loses the variable. Give it after `sudo`,
@@ -115,11 +385,14 @@ curl -fsSL https://github.com/LuiferEduardoo/zefir/releases/latest/download/inst
   | sudo ZEFIR_DOMAIN=cp.example.com ZEFIR_ACME_EMAIL=ops@example.com sh
 ```
 
-**Distributions.** systemd and root are required. Tested (tier 1): Ubuntu
-22.04 and 24.04, Debian 12 and 13. Best effort (tier 2): Rocky Linux and
-AlmaLinux 9, Fedora. Any other distribution (read from `/etc/os-release`) gets
-a warning and the installation continues: the binaries are static, but
-Docker's installation and the services are only tested on the ones above.
+**Distributions.** systemd and root are required. Read from
+`/etc/os-release`:
+
+| Line printed | Distributions |
+|---|---|
+| `<name>: supported` | Ubuntu 22.04 and 24.04, Debian 12 and 13 |
+| `<name>: supported on a best-effort basis (tier 2)` | Rocky Linux and AlmaLinux 9, Fedora |
+| `warning: <name> is not a tested distribution … continuing` | Anything else: the binaries are static, but Docker's installation and the services are untested there |
 
 **Docker.** When `docker` is missing, the script installs it before
 downloading anything else, unless `--no-install-docker`:
@@ -178,7 +451,18 @@ version), so a node gets the agent matching its Control Plane.
 cargo build --release -p zefir-cli -p zefir-control -p zefir-agent
 sudo install -m 755 target/release/zefir target/release/zefir-control \
   target/release/zefir-agent /usr/local/bin/
+sudo zefir install
 ```
+
+Build the dashboard first (`cd web && npm ci && npm run build`): without
+`web/build`, `zefir-control` serves a placeholder page instead of the
+dashboard.
+
+### Upgrade
+
+Run the same one-liner again (or install newer binaries and run
+`sudo zefir install`): every step is idempotent, the service is restarted,
+and configuration, master key and enrolled identity are kept.
 
 ## The interactive installer
 
@@ -193,7 +477,7 @@ sudo zefir install
 | Configuration | All-in-one: domain (required: the dashboard is published on `https://<domain>/`, and agents dial it; `--no-domain` on the command line installs without one), ACME email, data directory. Agent: Control Plane URL, enrollment token (masked), CA fingerprint, node name, ACME email, data directory. Invalid values are reported on their field. |
 | Migration | Shown when Docker runs containers Zefir does not manage: each candidate with its image, service name, domains, port, volumes, secret-looking variables, classification (`ready`, `needs_review`, `unsupported`) and every finding with the exact nginx directive. Answer **Migrate all**, **Choose services** (space ticks a candidate; unsupported ones cannot be ticked) or **Skip** (the default). See [migration](migration.md). |
 | Summary | The [DNS check](#dns-check) of the domain; every change, in order, with the exact command or file; what is kept (existing configuration, key, identity, Caddy container); the migration, its downtime and, for a partial one, what to review in the sites nginx keeps. Enter applies it (not while the domain does not resolve). |
-| Installation | Each step as it runs, its output, then the migration; all-in-one, the [wait for the Control Plane](#after-installing-all-in-one) and the final message with the dashboard's address and the setup token. |
+| Installation | Each step as it runs, its output, then the migration; all-in-one, the [wait for the Control Plane](#what-the-installer-waits-for) and the final message with the dashboard's address and the setup token. |
 
 On exit it prints the final message again (the screen is cleared) and the
 equivalent non-interactive command, so the same installation can be
@@ -230,14 +514,16 @@ sudo ZEFIR_ENROLL_TOKEN=zfe_… zefir install --mode agent \
 | `--cp URL`, `--ca-sha256 HEX`, `--name NAME`, `--tags A,B`, `--force` | Agent enrollment, as for `zefir-agent enroll`. |
 | `--token TOKEN` | The enrollment token; prefer `ZEFIR_ENROLL_TOKEN` (arguments are visible to other local users). `ZEFIR_TOKEN`, the API token of the other commands, is never used. |
 | `--migrate all\|none\|NAMES` | Containers to migrate, by container name or `project/service`, comma-separated (default `none`). |
-| `--nginx-port PORT` | Port nginx keeps serving the sites that are not migrated on, behind Caddy (default 8080): on the `zefir-edge` network's gateway for a host nginx, inside the container for an nginx container. |
+| `--nginx-port PORT` | Port nginx keeps serving the sites that are not migrated on, behind Caddy (default 8080, not 80 or 443): on the `zefir-edge` network's gateway for a host nginx, inside the container for an nginx container. |
 | `--yes`, `-y` | Apply without asking. |
 | `--dry-run` | Print every change instead of making it. |
 | `--no-tui` | Never start the full-screen interface. |
 
-Without `--yes` it exits with status 1 after the summary, having changed
-nothing. Migrating on an agent node also needs the Control Plane's API:
-`--url` (or `ZEFIR_URL`) and an admin API token in `ZEFIR_TOKEN`.
+Without `--yes` (and without `--dry-run`) it exits with status 1 after the
+summary, having changed nothing: `nothing was changed: pass --yes to apply
+this plan, or --dry-run to preview it`. Migrating on an agent node also
+needs the Control Plane's API: `--url` (or `ZEFIR_URL`) and an admin API
+token in `ZEFIR_TOKEN`.
 
 ## What it changes
 
@@ -335,61 +621,26 @@ addresses with this server's own:
 
 | Result | Outcome |
 |---|---|
-| No address | Fails: create an A record pointing to this server, then run the installer again (or `--skip-dns-check`). A dry run only warns. |
+| No address | Fails: `<domain> does not resolve: create an A record pointing to this server, then run the installer again (or pass --skip-dns-check)`. A dry run only warns. |
 | One address is this server's | Passes. |
 | Only other addresses | Warns and continues: fine behind 1:1 NAT (most clouds, where the public address is not on an interface), otherwise DNS points elsewhere and the certificate will fail. |
-| An AAAA record, but no global IPv6 address here | Warns: Let's Encrypt prefers IPv6, so validation would likely fail. |
+| An AAAA record, but no global IPv6 address here | Warns: Let's Encrypt prefers IPv6, so validation would likely fail. Remove the record or configure IPv6. |
 
 No third-party service is asked for the server's public address.
 
-## After installing (all-in-one)
+## What the installer waits for
 
-The installer waits, at most 90 seconds each, for:
+All-in-one (not in a dry run), after the last step, at most 90 seconds
+each:
 
-1. `http://127.0.0.1:8443/healthz` to answer (a failure ends the installer
-   with an error: check `journalctl -u zefir-control`);
-2. the one-time setup token, written by the Control Plane to
-   `<data_dir>/setup-token` (mode `0600`) while no user exists;
-3. with a domain, `https://<domain>/healthz` with a valid certificate,
-   requested from this server through Caddy on `127.0.0.1:443` (so it does
-   not depend on the router looping back to the public address).
+| Wait | On timeout |
+|---|---|
+| `http://127.0.0.1:8443/healthz` answers | **Error**: `zefir-control is installed but did not answer on http://127.0.0.1:8443/healthz within 90 s: check \`journalctl -u zefir-control\`` |
+| The setup token in `<data_dir>/setup-token` (mode `0600`), while no user exists | `Setup token:  not written yet: sudo cat /var/lib/zefir/setup-token` |
+| With a domain: `https://<domain>/healthz` with a valid certificate, requested through Caddy on `127.0.0.1:443` | `The certificate is not issued yet (<error>). Caddy keeps retrying on its own.` |
 
-Then it prints:
-
-```text
-Zefir is running.
-
-  Dashboard:    https://cp.example.com/
-  Setup token:  Jq3…
-
-Open the dashboard and paste the setup token to create the first administrator.
-The token works once and changes if zefir-control restarts before you use it
-(read it again with: sudo cat /var/lib/zefir/setup-token).
-```
-
-1. **Create the first administrator** on the dashboard's setup page with that
-   token, or on the command line:
-
-   ```bash
-   sudo -u zefir zefir-control --config /etc/zefir/zefir.toml user create --username admin
-   ```
-
-   The token file is removed once a user exists; a re-run then says that an
-   administrator exists.
-
-2. **If the certificate is not issued yet**, the message says so: Caddy keeps
-   retrying on its own (the installer never retries, Let's Encrypt limits
-   failed validations to 5 per hour per hostname). The usual causes are DNS
-   not pointing to the server yet (or not propagated), and ports 80/443
-   closed by a cloud firewall or security group. See what Caddy reports with
-   `docker logs zefir-caddy`. Meanwhile, and always with `--no-domain`, the
-   dashboard is reachable through an SSH tunnel:
-
-   ```bash
-   ssh -N -L 8443:127.0.0.1:8443 root@server   # then http://127.0.0.1:8443/
-   ```
-
-3. **Add servers** with enrollment tokens (below).
+When a user already exists, the message says `An administrator exists: sign
+in on the dashboard.` instead of a token.
 
 ## Enrollment tokens
 
@@ -452,66 +703,92 @@ more.
 
 ## Troubleshooting
 
+| Symptom | Cause | Fix |
+|---|---|---|
+| `curl: (22) The requested URL returned error: 404` and nothing else happens | No published release has `install.sh` at that URL (`releases/latest` ignores drafts), or `--version`/`ZEFIR_RELEASE_URL` names one that does not exist (`cannot download …/SHA256SUMS`) | Check the [releases page](https://github.com/LuiferEduardoo/zefir/releases); otherwise [build from source](#from-source). |
+| `[FAIL] port 80 held by …`, or `Caddy cannot be started, …` | Something holds 80/443 (or 8443/8444) | [Ports in use](#ports-80443-are-in-use). |
+| `<domain> does not resolve: create an A record …` | No DNS record yet, or not propagated | Create the A record, wait, run again. `--skip-dns-check` only for split DNS. |
+| `did not answer on http://127.0.0.1:8443/healthz within 90 s` | `zefir-control` crashed, or waits for Caddy | `journalctl -u zefir-control -e` (`zefir-agent` on a node). A Caddy warning there: next row. |
+| `cannot reach the Caddy Admin API, retrying` in the journal | `zefir-caddy` missing or stopped | ["cannot reach the Caddy Admin API"](#cannot-reach-the-caddy-admin-api). |
+| `The certificate is not issued yet (…)` | DNS, firewall or Let's Encrypt limits | [Certificate not issued](#certificate-not-issued). |
+| A deployment fails with `unauthorized` (or `denied`) pulling an image | No registry credential for a private image | `zefir registries add <host> --username <user>` with a token that can read packages (`read:packages` for `ghcr.io`), then deploy again. A migrated container is restored instead. |
+| The dashboard shows **Page not found** after clicking a service (from deployments, health, shedding, a node or a project page) | v0.1.0 built those links as `/projects/projects/…` | Upgrade to a release after v0.1.0, or open `/projects/<project>/services/<service>` directly. |
+| The setup page says `Invalid setup token` | The token changed (the service restarted) or was already used | `sudo cat /var/lib/zefir/setup-token`; no file means an administrator exists: sign in. |
+
 ### Ports 80/443 are in use
 
 Caddy, which the Control Plane and every agent need to start, publishes ports
 80 and 443. When something else holds them, `zefir install` stops before
 changing anything (the terminal interface refuses the summary; a dry run
-reports it the same way), naming what holds each port:
+reports it the same way), naming what holds each port (`Caddy cannot be
+started, and the Control Plane does not run without it: port 80 is held by
+…`). See who:
 
-```text
-Caddy cannot be started, and the Control Plane does not run without it: port 80 is held by nginx on the host; port 443 is held by nginx on the host. Free ports 80 and 443 (stop or reconfigure what holds them) and run `zefir install` again, or migrate nginx's containers with `--migrate all` (or `--migrate <container>,…`; the migration screen of the terminal interface) so nginx hands ports 80/443 over to Caddy. Nothing was changed.
+```bash
+ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 or sport = :8444 )'
+docker ps --format '{{.Names}} {{.Ports}}'   # a docker-proxy above is a container
 ```
 
-See what holds them with `ss -ltnp '( sport = :80 or sport = :443 )'` (a
-`docker-proxy` there is a container: `docker ps --format '{{.Names}} {{.Ports}}'`).
 Then either stop or reconfigure that server, or, when it is nginx in front of
-Docker containers, [migrate](migration.md) them (`--migrate all`, or the
-names): nginx hands 80/443 over to Caddy and keeps the sites it still serves
-behind it on `--nginx-port`. A migration cannot free a port held by anything
-other than nginx.
+Docker containers, [migrate](#server-with-nginx-and-docker-apps) them:
+nginx hands 80/443 over to Caddy and keeps the sites it still serves behind
+it on `--nginx-port`. A migration cannot free a port held by anything other
+than nginx, and ports 8443/8444 (all-in-one) must be free.
 
 ### "cannot reach the Caddy Admin API"
 
 The Control Plane (or `zefir-agent`) talks to Caddy through
 `/run/zefir/caddy/caddy-admin.sock`. When it cannot reach it at startup it
-waits: `journalctl -u zefir-control` (or `-u zefir-agent`) shows the warning
-`cannot reach the Caddy Admin API, retrying` with the attempt number, retried
-after 1 s and then up to every 30 s ([networking](networking.md#managed-configuration)),
-and the service starts as soon as Caddy answers. While it waits, the dashboard
-and the API do not answer. Check the edge container and the socket:
+waits: `journalctl -u zefir-control` (or `-u zefir-agent`) shows `cannot
+reach the Caddy Admin API, retrying: is the \`zefir-caddy\` container
+running?` with the attempt number, retried after 1 s and then up to every
+30 s ([networking](networking.md#managed-configuration)). The service starts
+as soon as Caddy answers; while it waits, the dashboard and the API do not
+answer, so the installer's `/healthz` wait can time out. Check:
 
 ```bash
 docker ps -a --filter name=zefir-caddy     # exists and is "Up"?
 docker logs zefir-caddy                    # why it stopped, if it did
-ls -l /run/zefir/caddy/                    # caddy-admin.sock, 0750 root:zefir
+ls -l /run/zefir/caddy/                    # caddy-admin.sock present?
 ss -ltnp '( sport = :80 or sport = :443 )' # who holds the web ports
 ```
 
 No `zefir-caddy` container means it was never started, usually because
-ports 80/443 were held by another server when an older installer ran: free
-them (above) and run `zefir install` again, which starts Caddy and keeps the
-rest. A stopped one starts with `docker start zefir-caddy`.
+ports 80/443 were held by another server when an older installer (v0.1.0)
+ran: free them (above) and run `zefir install` again, which starts Caddy and
+keeps the rest. A stopped one starts with `docker start zefir-caddy`.
+
+### Certificate not issued
+
+Caddy keeps retrying on its own; the installer never retries (Let's Encrypt
+allows 5 failed validations per hour per hostname).
+
+| Check | How |
+|---|---|
+| The A/AAAA record points to this server | `getent ahosts cp.example.com` |
+| Ports 80/443 open in the cloud firewall or security group | From another machine: `curl -I http://cp.example.com/` |
+| No AAAA record without working IPv6 | Remove it, or configure IPv6 |
+| What Caddy says | `docker logs zefir-caddy 2>&1 \| grep -i -e acme -e error` |
+
+Meanwhile, use the [SSH tunnel](#4-create-the-first-administrator).
 
 ## Known limitations
 
-- **No published release yet.** The release workflow
-  (`.github/workflows/release.yml`) has not been rehearsed: until the first
-  release, the one-line install has nothing to download; build from source.
 - **`install.sh` only checks `SHA256SUMS`.** That catches corruption and a
   mirror serving other files, not a compromised release; the build
   provenance attestations must be checked by hand with `gh attestation
   verify` ([release assets](#release-assets)). The Docker installation runs
   Docker's unpinned convenience script.
-- **Not validated on a real host.** The installer is tested with fakes,
-  staged installs and Docker integration tests, but has never run as real
-  root on a VM (systemd, ports 80/443, a host nginx).
+- **Limited real-host validation.** The installer is tested with fakes,
+  staged installs and Docker integration tests, plus manual runs on a VPS;
+  the migration of a host nginx has seen the least real-world use. Preview
+  with `--dry-run` first.
 - **The TUI summary does not scroll.** A long summary is cut at the bottom
   of the terminal; use a taller terminal, or `--no-tui` (without `--yes`)
   to print the whole summary without changing anything.
 - **The first administrator is created in the browser.** The installer
   prints the one-time setup token instead of creating a user; see
-  [after installing](#after-installing-all-in-one).
+  [create the first administrator](#4-create-the-first-administrator).
 - **The migration's API token.** An all-in-one migration creates the admin
   API token `zefir-migration` (7 days) and stores it in
   `<data_dir>/migration/api-token` (`0600`, root) for `zefir migrate

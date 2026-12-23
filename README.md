@@ -100,9 +100,14 @@ The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](doc
 
 ## Quick start
 
-> You need a Linux server with systemd (Ubuntu 22.04/24.04 or Debian 12/13 are
-> tested), a domain whose A record points to it, and ports 80 and 443 open.
-> Docker is installed if missing. Full guide: [installation](docs/installation.md).
+> **You need:** a Linux server with systemd and root (Ubuntu 22.04/24.04 or
+> Debian 12/13 tested), a DNS A record for the dashboard domain pointing to it
+> **before** you install, and ports 80 and 443 open (also in the cloud
+> provider's firewall). Docker is installed if missing.
+>
+> Server already running nginx in front of Docker apps? Follow
+> [installation: server with nginx and Docker apps](docs/installation.md#server-with-nginx-and-docker-apps)
+> instead.
 
 ### Single server
 
@@ -113,7 +118,6 @@ The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](doc
      | sudo sh -s -- --domain zefir.example.com --acme-email ops@example.com
    ```
 
-   Without `--domain` it asks for the domain and the email on the terminal.
    It checks the host and the domain's DNS, starts Caddy and
    `zefir-control.service`, waits for the certificate and prints:
 
@@ -124,22 +128,11 @@ The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](doc
      Setup token:  Jq3…
    ```
 
-   Existing Docker + nginx workloads can be migrated on the way
-   (`--migrate all`, see [migration](docs/migration.md)). Until the first
-   release is published, build the binaries from source and run
-   `sudo zefir install` instead (see [installation](docs/installation.md#from-source)).
+2. Open the dashboard: it sends you to `/setup`. Paste the setup token and
+   create the first administrator (lost it? `sudo cat /var/lib/zefir/setup-token`).
 
-2. Open the dashboard, paste the setup token and create the first
-   administrator. Then create an API token for the CLI and for scripts:
-
-   ```bash
-   sudo -u zefir zefir-control --config /etc/zefir/zefir.toml token create --name laptop
-   ```
-
-   `token create` prints the token once (`export TOKEN=zft_…`). The API is on
-   the same domain: `https://zefir.example.com/api/v1/`.
-
-3. Create a service and deploy it:
+3. Create an API token (**Settings** → API tokens, shown once;
+   `export TOKEN=zft_…`), then create a service and deploy it:
 
    ```bash
    curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
@@ -150,12 +143,11 @@ The full plan lives in [`docs/plans/0001-zefir-architecture-and-roadmap.md`](doc
 
    zefir login --url https://zefir.example.com  # paste the token
    zefir deploy shop/api --follow
-   zefir logs -f shop/api
    ```
 
-4. Deploy from CI with the signed webhook ([deployments](docs/deployments.md#ci-github-actions)),
-   add alert channels ([monitoring](docs/monitoring.md#notification-channels)) and
-   mark low-priority services `"tier":"expendable"` ([shedding](docs/shedding.md)).
+4. Next: private registries, CI deploys and CLI profiles in
+   [after installing](docs/installation.md#after-installing). Something
+   failed? See [troubleshooting](docs/installation.md#troubleshooting).
 
 ### Several servers
 
