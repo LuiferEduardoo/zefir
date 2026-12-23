@@ -33,6 +33,7 @@ mod nodes;
 mod outbox;
 #[cfg(feature = "pki")]
 mod pki;
+mod registries;
 mod repositories;
 mod rollups;
 mod rows;
@@ -52,6 +53,7 @@ pub use nodes::SqliteNodeRepository;
 pub use outbox::{SqliteAppliedCommandRepository, SqliteOutboxRepository};
 #[cfg(feature = "pki")]
 pub use pki::{PkiStoreError, SqlitePkiStore};
+pub use registries::SqliteRegistryCredentialRepository;
 pub use repositories::{SqliteDomainRepository, SqliteProjectRepository, SqliteServiceRepository};
 pub use rollups::SqliteMetricRollupRepository;
 pub use secrets::SqliteSecretRepository;
