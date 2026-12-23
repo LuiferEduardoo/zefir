@@ -16,6 +16,7 @@ use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
 use zefir_domain::monitor::{MetricSeries, MetricsQuery};
 use zefir_domain::ports::{Clock, LogLine, LogOptions, LogStream, SecretCipher};
 use zefir_domain::shedding::ShedPolicy;
+use zefir_domain::update::Version;
 use zefir_domain::{CommandId, Deployment, DesiredSecret, NodeId, NodeName, Timestamp};
 
 use super::FleetConfig;
@@ -96,6 +97,17 @@ impl RemoteAgent {
     #[must_use]
     pub const fn name(&self) -> &NodeName {
         &self.name
+    }
+
+    /// Asks the node to update itself to `version` (its privileged updater
+    /// does it; see `docs/updates.md`). Only for agents whose session
+    /// advertised the `self-update` capability.
+    ///
+    /// # Errors
+    ///
+    /// Offline, the agent's refusal, or no reply in time.
+    pub async fn update_agent(&self, version: &Version) -> Result<(), AgentError> {
+        self.unit(CommandKind::UpdateAgent(version.clone())).await
     }
 
     /// Whether the node holds a session right now.

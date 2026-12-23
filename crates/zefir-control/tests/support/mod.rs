@@ -765,6 +765,7 @@ impl RemoteNode {
             },
             SessionConfig {
                 agent_version: "1.2.3".to_owned(),
+                capabilities: Vec::new(),
                 heartbeat_interval: Duration::from_millis(50),
                 reconnect_initial: Duration::from_millis(1),
                 reconnect_max: Duration::from_millis(5),
@@ -942,6 +943,16 @@ impl ScriptedAgent {
         node: NodeId,
         version: &str,
     ) -> Result<Self, Status> {
+        Self::connect_with(network, node, version, &[]).await
+    }
+
+    /// [`Self::connect`] advertising `capabilities` in `Hello`.
+    pub async fn connect_with(
+        network: &Arc<Network>,
+        node: NodeId,
+        version: &str,
+        capabilities: &[&str],
+    ) -> Result<Self, Status> {
         let channel = network.channel(node).await.unwrap();
         let (outbound, queue) = mpsc::unbounded_channel();
         outbound
@@ -950,6 +961,7 @@ impl ScriptedAgent {
                     agent_version: version.to_owned(),
                     desired_revisions: Vec::new(),
                     outbox_head: OutboxSeq::ZERO,
+                    capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
                 })
                 .into_proto(),
             )

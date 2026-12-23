@@ -43,7 +43,13 @@ use zefir_agent::remote::{
     recover_interrupted,
 };
 use zefir_domain::ports::Clock;
+use zefir_domain::update::{SELF_UPDATE_CAPABILITY, Version};
 use zefir_domain::{NodeName, NodeTag, OutboxBound};
+
+/// The updater's trigger unit: the node can update itself when it exists.
+const UPDATER_TRIGGER: &str = "/etc/systemd/system/zefir-updater.path";
+/// The request file the updater watches (under `StateDirectory=zefir`).
+const UPDATE_REQUEST: &str = "/var/lib/zefir/update/request";
 use zeroize::Zeroizing;
 
 /// The Zefir agent of a remote node.
@@ -257,6 +263,42 @@ async fn connection(config: &AgentConfig) -> Result<Connection> {
     })
 }
 
+/// Accepts `UpdateAgent` when the node runs the updater units, which
+/// `install.sh` and `zefir install` set up (docs/updates.md); returns the
+/// executor and the capabilities to advertise in `Hello`.
+fn with_self_update(executor: CommandExecutor) -> Result<(CommandExecutor, Vec<String>)> {
+    if !Path::new(UPDATER_TRIGGER).exists() {
+        info!(
+            "the updater units are not installed: this node cannot update itself (re-run install.sh)"
+        );
+        return Ok((executor, Vec::new()));
+    }
+    let executor = executor.with_self_update(
+        PathBuf::from(UPDATE_REQUEST),
+        Version::parse(env!("CARGO_PKG_VERSION"))?,
+    );
+    Ok((executor, vec![SELF_UPDATE_CAPABILITY.to_owned()]))
+}
+
+/// The renewer of an enrolled node's certificate.
+fn renewer(
+    config: &AgentConfig,
+    files: TlsFiles,
+    dial: &Arc<TlsDial>,
+    clock: &Arc<dyn Clock>,
+) -> Result<Arc<CertificateRenewer>> {
+    Ok(Arc::new(CertificateRenewer::new(
+        files,
+        NodeName::new(config.node.node_name.as_str())?,
+        RenewerPorts {
+            dial: Arc::clone(dial),
+            renewal: Arc::new(GrpcRenewal::new(Arc::clone(dial))),
+            clock: Arc::clone(clock),
+        },
+        RenewalConfig::default(),
+    )?))
+}
+
 async fn run(config: &AgentConfig) -> Result<()> {
     let Connection {
         files,
@@ -311,7 +353,7 @@ async fn run(config: &AgentConfig) -> Result<()> {
         info!(count = recovered, "recovered interrupted deployments");
     }
 
-    let executor = Arc::new(CommandExecutor::new(
+    let (executor, capabilities) = with_self_update(CommandExecutor::new(
         node.ops().clone(),
         ExecutorPorts {
             desired: desired.clone(),
@@ -320,18 +362,10 @@ async fn run(config: &AgentConfig) -> Result<()> {
             releases,
             clock: Arc::clone(&clock),
         },
-    ));
+    ))?;
+    let executor = Arc::new(executor);
     if enrolled {
-        let renewer = Arc::new(CertificateRenewer::new(
-            files,
-            NodeName::new(config.node.node_name.as_str())?,
-            RenewerPorts {
-                dial: Arc::clone(&dial),
-                renewal: Arc::new(GrpcRenewal::new(Arc::clone(&dial))),
-                clock: Arc::clone(&clock),
-            },
-            RenewalConfig::default(),
-        )?);
+        let renewer = renewer(config, files, &dial, &clock)?;
         tasks.spawn(renewer.run(shutdown.clone()));
     } else {
         info!("not enrolled: the node certificate is managed by the operator (no renewal)");
@@ -345,7 +379,10 @@ async fn run(config: &AgentConfig) -> Result<()> {
             desired,
             clock,
         },
-        SessionConfig::default(),
+        SessionConfig {
+            capabilities,
+            ..SessionConfig::default()
+        },
     );
     info!(control_plane = %url, node = %config.node.node_name, "zefir-agent is running");
     tasks.spawn({

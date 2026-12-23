@@ -6,6 +6,8 @@
 //!   verifies them against the release's `SHA256SUMS`, the same check
 //!   `deploy/install.sh` performs (used by the privileged updater,
 //!   `zefir update apply-staged`).
+//! - [`write_request`]: how the unprivileged services ask the updater for a
+//!   version.
 //! - [`encode_run`] / [`decode_run`]: the JSON status file the updater writes
 //!   and the Control Plane reads.
 //!
@@ -13,6 +15,7 @@
 
 mod download;
 mod github;
+mod request;
 mod status;
 
 pub use download::{
@@ -20,4 +23,5 @@ pub use download::{
     asset_name, host_target,
 };
 pub use github::{GITHUB_REPOSITORY_API, GithubReleases};
+pub use request::write_request;
 pub use status::{StatusError, decode_run, encode_run};

@@ -115,6 +115,8 @@ impl From<&UpdateRun> for RunDto {
 
 /// `GET /update`.
 #[derive(Debug, Serialize)]
+// A JSON document, not a state machine: each flag is a separate fact.
+#[allow(clippy::struct_excessive_bools)]
 pub struct UpdateDto {
     /// The running version.
     pub current_version: String,
@@ -142,6 +144,24 @@ pub struct UpdateDto {
     pub last_run: Option<RunDto>,
     /// A version rolled back here: automatic mode skips it.
     pub skipped_version: Option<String>,
+    /// The agents of the remote nodes.
+    pub agents: Vec<AgentDto>,
+    /// Whether the agent rollout runs.
+    pub agents_updating: bool,
+}
+
+/// One remote node's agent.
+#[derive(Debug, Serialize)]
+pub struct AgentDto {
+    /// The node.
+    pub node: String,
+    /// The version its agent reported (`null` when offline).
+    pub version: Option<String>,
+    /// `up_to_date`, `behind`, `unsupported`, `offline`, `updating`,
+    /// `updated` or `failed`.
+    pub state: &'static str,
+    /// Why it failed.
+    pub error: Option<String>,
 }
 
 impl From<&UpdateView> for UpdateDto {
@@ -169,6 +189,17 @@ impl From<&UpdateView> for UpdateDto {
             }),
             last_run: view.last_run.as_ref().map(RunDto::from),
             skipped_version: view.state.skipped.as_ref().map(ToString::to_string),
+            agents: view
+                .agents
+                .iter()
+                .map(|a| AgentDto {
+                    node: a.node.clone(),
+                    version: a.version.clone(),
+                    state: a.state.as_str(),
+                    error: a.error.clone(),
+                })
+                .collect(),
+            agents_updating: view.agents_updating,
         }
     }
 }
@@ -196,7 +227,7 @@ pub(super) async fn set_settings(
 /// `POST /update/apply`: `202` with the status once the update is requested.
 pub(super) async fn apply(State(app): State<AppState>) -> ApiResult<(StatusCode, Json<UpdateDto>)> {
     match app.apply_update().await? {
-        ApplyOutcome::Requested(_) => {}
+        ApplyOutcome::Requested(_) | ApplyOutcome::Agents => {}
     }
     Ok((
         StatusCode::ACCEPTED,

@@ -126,6 +126,9 @@ impl From<WireError> for SessionError {
 pub struct SessionConfig {
     /// Reported in `Hello`.
     pub agent_version: String,
+    /// Reported in `Hello`: what this agent can do beyond the base protocol
+    /// (`self-update` when the node runs the updater units).
+    pub capabilities: Vec<String>,
     /// Time between heartbeats.
     pub heartbeat_interval: Duration,
     /// First wait before a reconnect.
@@ -148,6 +151,7 @@ impl Default for SessionConfig {
     fn default() -> Self {
         Self {
             agent_version: env!("CARGO_PKG_VERSION").to_owned(),
+            capabilities: Vec::new(),
             heartbeat_interval: Duration::from_secs(5),
             reconnect_initial: Duration::from_secs(1),
             reconnect_max: Duration::from_secs(60),
@@ -282,6 +286,7 @@ impl Session {
                 .await
                 .map_err(AgentError::from)?,
             outbox_head: self.link.outbox().head().await.map_err(AgentError::from)?,
+            capabilities: self.config.capabilities.clone(),
         };
         let (priority, queue) = mpsc::channel(PRIORITY_QUEUE);
         let logs = Arc::new(LogMux::new(self.config.log_buffer_bytes));
@@ -316,6 +321,9 @@ impl Session {
         };
         *welcomed = true;
         info!(node = %welcome.node_id, "connected to the control plane");
+        self.ports
+            .executor
+            .set_control_version(welcome.control_version.clone());
         self.status.send_replace(SessionStatus::Connected {
             node_id: welcome.node_id,
         });

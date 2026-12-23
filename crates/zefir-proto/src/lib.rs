@@ -144,6 +144,7 @@ mod tests {
                 agent_version: "0.1.0".to_owned(),
                 desired_revisions: Vec::new(),
                 outbox_head: 7,
+                capabilities: vec!["self-update".to_owned()],
             }),
             agent_message::Message::Reply(Reply {
                 request_id: "r".to_owned(),

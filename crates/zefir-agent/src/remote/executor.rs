@@ -1,6 +1,7 @@
 //! The idempotent executor of the Control Plane's commands.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use zefir_domain::ports::{
     AppliedCommandRepository, Clock, DeploymentRepository, DesiredStateRepository,
     ReleaseRepository, RepositoryError,
 };
+use zefir_domain::update::Version;
 use zefir_domain::{
     AppliedCommand, CommandId, Deployment, DeploymentStatus, DesiredSnapshot, RegistryAuth,
     Release, ServiceId, ValidationError,
@@ -67,6 +69,17 @@ pub struct CommandExecutor {
     workloads: LocalWorkloads,
     ports: ExecutorPorts,
     in_flight: Mutex<HashMap<CommandId, InFlight>>,
+    self_update: Option<SelfUpdate>,
+}
+
+/// What `UpdateAgent` needs on this node (see `docs/updates.md`): the request
+/// file its privileged updater watches, this agent's version, and the Control
+/// Plane's version from the last `Welcome` (an agent never updates past it).
+#[derive(Debug)]
+struct SelfUpdate {
+    request_file: PathBuf,
+    current: Version,
+    control: Mutex<Option<Version>>,
 }
 
 impl std::fmt::Debug for CommandExecutor {
@@ -86,7 +99,80 @@ impl CommandExecutor {
             workloads: LocalWorkloads::new(Arc::clone(&ports.desired)),
             ports,
             in_flight: Mutex::new(HashMap::new()),
+            self_update: None,
         }
+    }
+
+    /// Accepts `UpdateAgent` by writing `request_file` (the node runs the
+    /// updater units); `current` is this agent's version. Without it,
+    /// `UpdateAgent` answers "unavailable".
+    #[must_use]
+    pub fn with_self_update(mut self, request_file: PathBuf, current: Version) -> Self {
+        self.self_update = Some(SelfUpdate {
+            request_file,
+            current,
+            control: Mutex::new(None),
+        });
+        self
+    }
+
+    /// Remembers the Control Plane's version from its `Welcome`.
+    pub fn set_control_version(&self, version: Option<Version>) {
+        if let Some(update) = &self.self_update {
+            *update
+                .control
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = version;
+        }
+    }
+
+    /// `UpdateAgent`: checks the version (newer than this agent, not newer
+    /// than the Control Plane) and asks the node's updater for it.
+    fn request_update(&self, version: &Version) -> Result<(), AgentError> {
+        let update = self.self_update.as_ref().ok_or_else(|| {
+            AgentError::Unavailable(
+                "self-update is not set up on this node: run install.sh once more".to_owned(),
+            )
+        })?;
+        let refuse = |reason: String| {
+            AgentError::Invalid(ValidationError::new(
+                "update version",
+                version.to_string(),
+                reason,
+            ))
+        };
+        if *version <= update.current {
+            return Err(refuse(format!(
+                "is not newer than this agent ({})",
+                update.current
+            )));
+        }
+        let control = update
+            .control
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match control {
+            None => {
+                return Err(AgentError::Unavailable(
+                    "the control plane did not report its version".to_owned(),
+                ));
+            }
+            Some(control) if *version > control => {
+                return Err(refuse(format!(
+                    "is newer than the control plane ({control})"
+                )));
+            }
+            Some(_) => {}
+        }
+        zefir_adapters::update::write_request(&update.request_file, version).map_err(|err| {
+            AgentError::Unavailable(format!(
+                "cannot write the update request {}: {err}",
+                update.request_file.display()
+            ))
+        })?;
+        info!(version = %version, "update requested from the node's updater");
+        Ok(())
     }
 
     /// Applies `command` unless its id was already applied, and returns its
@@ -225,6 +311,10 @@ impl CommandExecutor {
             CommandKind::ReleaseAllShed => ReplyResult::ShedStatus(ops.release_all_shed().await?),
             CommandKind::PauseShedding(paused) => {
                 ReplyResult::ShedStatus(ops.pause_shedding(paused).await?)
+            }
+            CommandKind::UpdateAgent(version) => {
+                self.request_update(&version)?;
+                ReplyResult::Ok
             }
         })
     }

@@ -787,7 +787,7 @@ is not enabled.
 | `GET` | `/update` | `read` | | `200` status |
 | `POST` | `/update/check` | `admin` | | `200` status after asking GitHub; a failed check is reported in `check_error`, not as an error. Audited as `update.check`. |
 | `PUT` | `/update/settings` | `admin` | `{"mode": "automatic"\|"notify"\|"off", "window": {"start": "HH:MM", "end": "HH:MM"}}` (UTC, may wrap midnight, start ≠ end) | `200` the settings; `400` when invalid. Audited as `update.settings_set`. |
-| `POST` | `/update/apply` | `admin` | | `202` status once this host's updater is asked for the latest release; `409` when up to date, on a major upgrade, a release without `SHA256SUMS`, a pending request or a running deployment; `503` when the updater is not installed on this host. Audited as `update.apply`. |
+| `POST` | `/update/apply` | `admin` | | `202` status once this host's updater is asked for the latest release, or, when the Control Plane is up to date, once the agents that lag are being updated ([several nodes](updates.md#several-nodes)); `409` when everything is up to date, on a major upgrade, a release without `SHA256SUMS`, a pending request or a running deployment; `503` when the updater is not installed on this host. Audited as `update.apply`. |
 
 ```json
 {
@@ -812,14 +812,22 @@ is not enabled.
                                   // | succeeded | rolling_back | rolled_back | failed
     "error": null, "started_at": 1767225600000, "updated_at": 1767225660000
   },
-  "skipped_version": null         // rolled back here: automatic mode does not retry it
+  "skipped_version": null,        // rolled back here: automatic mode does not retry it
+  "agents": [                     // the remote nodes' agents
+    { "node": "edge-1", "version": "0.2.0",
+      "state": "updated",         // up_to_date | behind | unsupported | offline
+                                  // | updating | updated | failed
+      "error": null }
+  ],
+  "agents_updating": false        // the agent rollout runs
 }
 ```
 
 The scheduler also records, as the `system` actor, `update.request` (an
 automatic request) and the outcome of every updater run: `update.succeeded`,
 `update.rolled_back` or `update.failed` (`details`: `run`, `from`, `to`,
-`error`).
+`error`), and `update.agents` after an agent rollout (`details`: `version`,
+`nodes` with each node's `state` and `error`).
 
 ## Priority Shedding
 

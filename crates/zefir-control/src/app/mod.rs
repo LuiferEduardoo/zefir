@@ -63,8 +63,8 @@ pub use secrets::SecretTarget;
 pub use shedding::{RecoveryInput, ShedPolicyInput, TriggerInput};
 pub use templates::{GeneratedSecret, InstantiateInput, Instantiation};
 pub use updates::{
-    ApplyOutcome, UPDATE_TICK, UpdateFiles, UpdatePorts, UpdateSettingsInput, UpdateView,
-    WindowInput,
+    AgentUpdate, AgentUpdateState, ApplyOutcome, UPDATE_TICK, UpdateFiles, UpdatePorts,
+    UpdateSettingsInput, UpdateView, WindowInput,
 };
 
 /// A use case failure, mapped to an HTTP status by the API layer.

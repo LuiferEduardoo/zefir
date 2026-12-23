@@ -431,6 +431,13 @@ expiry, prints its id and writes `node.add` to the audit log. Remote nodes join
 the fleet when `serve` starts, so restart it after adding one from the command
 line. A node name is unique, and so is a certificate.
 
+## Updates
+
+Nodes update themselves after their Control Plane, one at a time, through
+the `UpdateAgent` command and their own `zefir-updater` units; an agent never
+runs a version newer than its Control Plane. Nodes installed before 0.2 need
+`install.sh` run once more. See [updates](updates.md#several-nodes).
+
 ## Install script
 
 `deploy/install.sh` (served at `GET /install.sh`, unauthenticated: it holds no

@@ -15,6 +15,8 @@ use zefir_agent::wire::{
 use zefir_domain::ports::{LogLine, LogOptions};
 use zefir_domain::{NodeId, NodeName, ServiceId};
 
+use super::AgentSession;
+
 /// Log chunks buffered per stream for a slow reader; beyond that, chunks are
 /// dropped and counted, so a slow reader never blocks the session.
 const LOG_BUFFER_CHUNKS: usize = 64;
@@ -48,6 +50,8 @@ struct LogSlot {
 pub(super) struct NodeLink {
     node: NodeId,
     name: NodeName,
+    /// What the agent said in its `Hello`.
+    agent: AgentSession,
     outbound: mpsc::UnboundedSender<proto::ControlMessage>,
     pending: Mutex<HashMap<RequestId, oneshot::Sender<ReplyResult>>>,
     logs: Mutex<HashMap<u64, LogSlot>>,
@@ -69,11 +73,13 @@ impl NodeLink {
     pub(super) fn new(
         node: NodeId,
         name: NodeName,
+        agent: AgentSession,
         outbound: mpsc::UnboundedSender<proto::ControlMessage>,
     ) -> Self {
         Self {
             node,
             name,
+            agent,
             outbound,
             pending: Mutex::new(HashMap::new()),
             logs: Mutex::new(HashMap::new()),
@@ -88,6 +94,11 @@ impl NodeLink {
 
     pub(super) const fn name(&self) -> &NodeName {
         &self.name
+    }
+
+    /// What the agent said in its `Hello`.
+    pub(super) const fn agent(&self) -> &AgentSession {
+        &self.agent
     }
 
     /// Cancelled when the link closes.

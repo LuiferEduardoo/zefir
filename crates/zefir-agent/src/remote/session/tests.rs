@@ -108,6 +108,7 @@ impl CpSession {
         self.send(ControlMessage::Welcome(Welcome {
             node_id,
             server_time: Timestamp::from_millis(42),
+            control_version: None,
         }));
         hello
     }
@@ -242,6 +243,7 @@ impl Drop for Harness {
 fn config() -> SessionConfig {
     SessionConfig {
         agent_version: "1.2.3".to_owned(),
+        capabilities: vec!["self-update".to_owned()],
         heartbeat_interval: Duration::from_secs(3_600),
         reconnect_initial: Duration::from_millis(1),
         reconnect_max: Duration::from_millis(5),
@@ -405,6 +407,7 @@ async fn nothing_but_hello_is_sent_before_welcome() {
     cp.send(ControlMessage::Welcome(Welcome {
         node_id: h.node_id,
         server_time: Timestamp::EPOCH,
+        control_version: None,
     }));
     assert_eq!(cp.outbox().await.seq, OutboxSeq::new(1));
 }

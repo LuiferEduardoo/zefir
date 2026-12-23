@@ -879,3 +879,82 @@ async fn startup_recovery_with_nothing_interrupted_does_nothing() {
     assert_eq!(n.take_ops(), Vec::<String>::new());
     assert_eq!(n.outbox.count().await.unwrap(), 0);
 }
+
+// --- Self-update ---------------------------------------------------------------
+
+fn v(version: &str) -> zefir_domain::update::Version {
+    zefir_domain::update::Version::parse(version).unwrap()
+}
+
+#[tokio::test]
+async fn update_agent_requests_versions_up_to_the_control_plane_s() {
+    let n = node().await;
+    let dir = tempfile::tempdir().unwrap();
+    let request = dir.path().join("request");
+    let executor = n
+        .restarted_executor()
+        .with_self_update(request.clone(), v("0.2.0"));
+    let update = |version: &str| command(CommandKind::UpdateAgent(v(version)));
+
+    // No `Welcome` with a version yet: refused.
+    let reply = decode(executor.execute(update("0.3.0")).await);
+    assert!(
+        matches!(&reply, ReplyResult::Error(AgentError::Unavailable(m)) if m.contains("version")),
+        "{reply:?}"
+    );
+    executor.set_control_version(Some(v("0.3.0")));
+    for refused in ["0.4.0", "0.2.0", "0.1.0"] {
+        let reply = decode(executor.execute(update(refused)).await);
+        assert!(
+            matches!(reply, ReplyResult::Error(AgentError::Invalid(_))),
+            "{refused}: {reply:?}"
+        );
+        assert!(!request.exists(), "{refused}");
+    }
+    let reply = decode(executor.execute(update("0.3.0")).await);
+    assert!(matches!(reply, ReplyResult::Ok), "{reply:?}");
+    assert_eq!(std::fs::read_to_string(&request).unwrap(), "0.3.0\n");
+    assert_eq!(
+        n.take_ops(),
+        Vec::<String>::new(),
+        "no container is touched"
+    );
+}
+
+#[tokio::test]
+async fn update_agent_without_the_updater_units_is_unavailable() {
+    let n = node().await;
+    n.executor.set_control_version(Some(v("9.0.0")));
+    let reply = decode(
+        n.executor
+            .execute(command(CommandKind::UpdateAgent(v("0.3.0"))))
+            .await,
+    );
+    assert!(
+        matches!(&reply, ReplyResult::Error(AgentError::Unavailable(m)) if m.contains("install.sh")),
+        "{reply:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_restart_leaves_running_services_alone() {
+    let n = node().await;
+    let api = plain(&project("shop"), "api");
+    let (deploy, _) = deploy_command(&api, "acme/api:1");
+    deployed(n.executor.execute(deploy).await);
+    let live = n.runtime.names();
+    n.take_ops();
+
+    // A new process over the same agent.db (the updater restarted the agent).
+    let _executor = n.restarted_executor();
+    let recovered = recover_interrupted(n.deployments.as_ref(), &n.workloads(), &n.ops)
+        .await
+        .unwrap();
+    assert_eq!(recovered, 0);
+    assert_eq!(n.runtime.names(), live, "the container keeps running");
+    assert_eq!(
+        n.take_ops(),
+        Vec::<String>::new(),
+        "nothing is stopped or recreated"
+    );
+}

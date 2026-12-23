@@ -309,6 +309,7 @@ fn commands() -> Vec<Command> {
         CommandKind::ResetShedPolicy,
         CommandKind::ReleaseAllShed,
         CommandKind::PauseShedding(true),
+        CommandKind::UpdateAgent(zefir_domain::update::Version::new(0, 3, 0)),
         CommandKind::Deploy {
             deployment: deployment(),
             release: release(),
@@ -473,12 +474,56 @@ fn health_and_shedding_round_trip() {
 fn commands_round_trip() {
     let commands = commands();
     // Every kind, plus a deploy carrying a registry credential.
-    assert_eq!(commands.len(), 12, "every command kind is covered");
+    assert_eq!(commands.len(), 13, "every command kind is covered");
     for command in commands {
         assert_round_trip::<_, pb::Command>(command.clone());
         let back = Command::try_from(pb::Command::from(command.clone())).unwrap();
         assert_eq!(back, command);
     }
+}
+
+#[test]
+fn update_agent_carries_only_a_strict_release_version() {
+    for bad in [
+        "",
+        "v0.3.0",
+        "0.3.0-rc.1",
+        "0.3.0; reboot",
+        "../0.3.0",
+        "0.3",
+    ] {
+        let command = pb::Command {
+            command_id: CommandId::generate().to_string(),
+            deadline: 0,
+            kind: Some(pb::command::Kind::UpdateAgent(pb::UpdateAgent {
+                version: bad.to_owned(),
+            })),
+        };
+        assert!(
+            Command::try_from(command).is_err(),
+            "{bad:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn hello_and_welcome_of_older_peers_decode() {
+    // An older agent sends no capabilities; an older Control Plane no version.
+    let hello = Hello::from_proto(pb::Hello {
+        agent_version: "0.1.0".to_owned(),
+        desired_revisions: Vec::new(),
+        outbox_head: 0,
+        capabilities: Vec::new(),
+    })
+    .unwrap();
+    assert_eq!(hello.capabilities, Vec::<String>::new());
+    let welcome = Welcome::from_proto(pb::Welcome {
+        node_id: NodeId::generate().to_string(),
+        server_time: 1,
+        control_version: String::new(),
+    })
+    .unwrap();
+    assert_eq!(welcome.control_version, None);
 }
 
 #[test]
@@ -613,6 +658,7 @@ fn session_envelopes_round_trip() {
         agent_version: "0.6.0".to_owned(),
         desired_revisions: vec![(ServiceId::generate(), 1), (ServiceId::generate(), 2)],
         outbox_head: OutboxSeq::new(9),
+        capabilities: vec!["self-update".to_owned()],
     };
     let agent_messages = vec![
         AgentMessage::Hello(hello),
@@ -649,6 +695,12 @@ fn session_envelopes_round_trip() {
         ControlMessage::Welcome(Welcome {
             node_id: NodeId::generate(),
             server_time: ts(1),
+            control_version: Some(zefir_domain::update::Version::new(0, 3, 0)),
+        }),
+        ControlMessage::Welcome(Welcome {
+            node_id: NodeId::generate(),
+            server_time: ts(1),
+            control_version: None,
         }),
         ControlMessage::Ack {
             up_to: OutboxSeq::new(41),
@@ -704,6 +756,7 @@ fn command_kinds_have_stable_names() {
             "reset_shed_policy",
             "release_all_shed",
             "pause_shedding",
+            "update_agent",
             "deploy",
         ]
     );

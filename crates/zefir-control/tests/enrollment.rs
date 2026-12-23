@@ -295,6 +295,7 @@ async fn connect(dial: &dyn Dial) -> Result<Streaming<proto::ControlMessage>, St
                 agent_version: "1.0.0".to_owned(),
                 desired_revisions: Vec::new(),
                 outbox_head: OutboxSeq::ZERO,
+                capabilities: Vec::new(),
             })
             .into_proto(),
         )

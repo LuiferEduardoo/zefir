@@ -112,6 +112,48 @@ zefir update apply-staged --release-url file:///srv/zefir-releases   # <base>/v0
 
 `--request`, `--state-dir`, `--bin-dir` and `--control-config` point it at other paths (tests).
 
+## Several nodes
+
+After the Control Plane runs the new version (its updater reported
+`succeeded`), it updates the agents of the other nodes, **one node at a time,
+in name order**:
+
+1. Offline nodes are skipped and reported (`offline`); agents without the
+   updater units (installed before 0.2, or by hand) are reported
+   (`unsupported`: run `install.sh` there once); agents already on the
+   version are `up_to_date`.
+2. To an agent that lags and advertised the `self-update` capability, the
+   Control Plane sends `UpdateAgent` over the existing mutual-TLS stream with
+   **its own version**: an agent never runs a version newer than its Control
+   Plane. The agent checks it too (newer than itself, not newer than the
+   version the Control Plane announced in `Welcome`) and writes its node's
+   request file; that node's `zefir-updater` units do the rest, exactly as
+   above.
+3. The Control Plane waits up to 10 minutes for the node to reconnect
+   reporting the new version (`updated`). If it refuses or does not come back,
+   the node is `failed` and the rollout **stops**: a release that breaks one
+   node must not reach the others. The failed node's updater rolls itself back.
+
+The state of each agent is in Settings → Updates (`agents` in
+`GET /api/v1/update`). **Apply now** with an up-to-date Control Plane updates
+the agents that lag (nodes that were offline, for example); in automatic mode
+they also catch up inside the maintenance window. The rollout is recorded in
+the audit log (`update.agents`, by the system).
+
+Older agents ignore commands they do not know, so `UpdateAgent` is only sent
+to agents that advertise the capability. A new **major** version is never
+rolled out: the Control Plane refuses agents of another major version.
+
+## Services keep running
+
+Updating restarts `zefir-control` and `zefir-agent`, never your services:
+their containers belong to Docker. When an agent starts again, the route
+keeper only rewrites routes that differ from what each service should have,
+crash detection only reads Docker's events, and recovery only touches
+deployments the restart interrupted. Automatic updates wait until no
+deployment is queued or running, and **Apply now** refuses while one runs
+(`zefir-control` would wait up to 5 minutes for it before stopping anyway).
+
 ## Verification
 
 The updater verifies `SHA256SUMS` over HTTPS from the GitHub release, the same check as `install.sh`, plus the `--version` check. It does **not** verify the release's GitHub artifact attestation (Sigstore) itself: the maintained Rust implementation is experimental and would pull a large dependency tree into a root process (see the plan's open decision). You can verify a release before applying it:

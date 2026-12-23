@@ -171,8 +171,10 @@ shedder reporting to the link), recovery of interrupted deployments, the
 `CertificateRenewer` of an enrolled node (identity in `agent.db`), then the
 session.
 
-1. It sends `Hello` (agent version, desired-state revisions, outbox head) and
-   waits for `Welcome`; nothing else is sent before.
+1. It sends `Hello` (agent version, desired-state revisions, outbox head, and
+   its capabilities: `self-update` when the node runs the updater units) and
+   waits for `Welcome` (which carries the Control Plane's version, the ceiling
+   of `UpdateAgent`); nothing else is sent before.
 2. It flushes the outbox from its oldest entry, then sends new entries as they
    are appended (every writer uses `StreamLink::outbox`, which wakes the
    session); `Ack{up_to}` deletes them. Unacknowledged entries are sent again on
@@ -199,8 +201,10 @@ session.
    SHA-256 fingerprint of the mTLS client certificate up in `nodes`), refuses unknown and
    revoked nodes (`PERMISSION_DENIED`) and agents of another major version
    (`FAILED_PRECONDITION`, before `Welcome`), and the local node (its agent is
-   embedded), records the agent version from `Hello` (`nodes.agent_version`),
-   then answers `Welcome` and, when a `DesiredSource` is configured (the
+   embedded), records the agent version from `Hello` (`nodes.agent_version`;
+   the version and capabilities of the open session are kept in memory for the
+   [self-update](updates.md#several-nodes)), then answers `Welcome` (with its
+   own version) and, when a `DesiredSource` is configured (the
    Control Plane's: every service placed on the node), a complete
    `DesiredSnapshot`.
 2. Liveness goes to `cp.db` through `NodeRepository`: `online` and

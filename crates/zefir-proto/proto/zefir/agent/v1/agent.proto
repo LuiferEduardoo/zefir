@@ -126,6 +126,10 @@ message Hello {
   repeated DesiredRevision desired_revisions = 2;
   // The highest outbox sequence number the agent has written (0 when empty).
   uint64 outbox_head = 3;
+  // What this agent can do beyond the base protocol: `self-update` when its
+  // node runs the updater units, so it accepts `update_agent`. Older agents
+  // send none.
+  repeated string capabilities = 4;
 }
 
 // The revision of one service in the agent's desired state.
@@ -142,6 +146,9 @@ message Welcome {
   string node_id = 1;
   // The Control Plane clock, for skew diagnostics.
   int64 server_time = 2;
+  // The Control Plane version (semver): an agent never updates to a newer
+  // one. Empty from older Control Planes.
+  string control_version = 3;
 }
 
 // Liveness of an agent.
@@ -404,7 +411,17 @@ message Command {
     Empty release_all_shed = 12;
     // Pause or resume automatic shedding; replies `shed_status`.
     PauseShedding pause_shedding = 13;
+    // Update the agent's node to a release (its privileged updater does it);
+    // replies `ok` once requested. Sent only to agents advertising the
+    // `self-update` capability: older agents ignore unknown commands.
+    UpdateAgent update_agent = 14;
   }
+}
+
+// Asks a node to update itself.
+message UpdateAgent {
+  // The release (`MAJOR.MINOR.PATCH`): the Control Plane's own version.
+  string version = 1;
 }
 
 // Runs a deployment.

@@ -19,11 +19,13 @@ use zefir_domain::{
 };
 use zeroize::Zeroizing;
 
+use super::AgentSession;
 use super::link::{NodeLink, Sessions};
 use super::{
     Authenticate, DesiredSource, Enrollment, EnrollmentRequest, FleetConfig, ProgressSink,
     RemoteAgent, major,
 };
+use zefir_domain::update::Version;
 
 /// What a [`FleetServer`] needs.
 #[derive(Clone)]
@@ -141,7 +143,14 @@ impl FleetServer {
         )
     }
 
-    /// Whether `node` holds a session.
+    /// What the agent of `node` said in the `Hello` of its open session, if
+    /// it holds one.
+    #[must_use]
+    pub fn session(&self, node: NodeId) -> Option<AgentSession> {
+        self.sessions.get(node).map(|link| link.agent().clone())
+    }
+
+    /// Whether `node` holds a session right now.
     #[must_use]
     pub fn is_connected(&self, node: NodeId) -> bool {
         self.sessions.get(node).is_some()
@@ -422,12 +431,21 @@ impl AgentService for FleetServer {
 
         let now = self.ports.clock.now();
         let (outbound, queue) = mpsc::unbounded_channel();
-        let link = Arc::new(NodeLink::new(node.id, node.name.clone(), outbound));
+        let link = Arc::new(NodeLink::new(
+            node.id,
+            node.name.clone(),
+            AgentSession {
+                version: hello.agent_version.clone(),
+                capabilities: hello.capabilities.clone(),
+            },
+            outbound,
+        ));
         // `Welcome` (and the desired state) go first: nothing else can reach
         // the link before it is registered below.
         link.send(ControlMessage::Welcome(Welcome {
             node_id: node.id,
             server_time: now,
+            control_version: Version::parse(&self.config.version).ok(),
         }));
         if let Some(desired) = &self.ports.desired {
             match desired.snapshot(node.id).await {

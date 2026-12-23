@@ -7,6 +7,7 @@ use uuid::Uuid;
 use zefir_domain::monitor::{MetricSeries, MetricsQuery};
 use zefir_domain::ports::{LogLine, LogOptions, LogStream};
 use zefir_domain::shedding::ShedPolicy;
+use zefir_domain::update::Version;
 use zefir_domain::{
     CommandId, Deployment, DesiredSnapshot, NodeId, OutboxEntry, OutboxPayload, OutboxSeq,
     RegistryAuth, Release, SecretValue, ServiceId, Timestamp, ValidationError,
@@ -199,6 +200,10 @@ pub struct Hello {
     /// The highest outbox sequence number the agent has written
     /// ([`OutboxSeq::ZERO`] when it never wrote one).
     pub outbox_head: OutboxSeq,
+    /// What the agent can do beyond the base protocol (for example
+    /// [`zefir_domain::update::SELF_UPDATE_CAPABILITY`]); empty for older
+    /// agents.
+    pub capabilities: Vec<String>,
 }
 
 impl FromProto<pb::Hello> for Hello {
@@ -217,6 +222,7 @@ impl FromProto<pb::Hello> for Hello {
             agent_version: proto.agent_version,
             desired_revisions,
             outbox_head: OutboxSeq::new(proto.outbox_head),
+            capabilities: proto.capabilities,
         })
     }
 }
@@ -234,17 +240,21 @@ impl IntoProto<pb::Hello> for Hello {
                 })
                 .collect(),
             outbox_head: self.outbox_head.get(),
+            capabilities: self.capabilities,
         }
     }
 }
 
 /// Accepts a session (`Welcome`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Welcome {
     /// The node id, as derived from the peer certificate.
     pub node_id: NodeId,
     /// The Control Plane clock, for skew diagnostics.
     pub server_time: Timestamp,
+    /// The Control Plane version; `None` from older Control Planes (or an
+    /// unparsable one).
+    pub control_version: Option<Version>,
 }
 
 impl FromProto<pb::Welcome> for Welcome {
@@ -252,6 +262,7 @@ impl FromProto<pb::Welcome> for Welcome {
         Ok(Self {
             node_id: parse("welcome.node_id", &proto.node_id)?,
             server_time: at(proto.server_time),
+            control_version: Version::parse(&proto.control_version).ok(),
         })
     }
 }
@@ -261,6 +272,10 @@ impl IntoProto<pb::Welcome> for Welcome {
         pb::Welcome {
             node_id: self.node_id.to_string(),
             server_time: self.server_time.as_millis(),
+            control_version: self
+                .control_version
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
         }
     }
 }
@@ -359,6 +374,9 @@ pub enum CommandKind {
     /// Pauses (`true`) or resumes automatic shedding; replies
     /// [`ReplyResult::ShedStatus`].
     PauseShedding(bool),
+    /// Asks the node's privileged updater for this release (a strict
+    /// `MAJOR.MINOR.PATCH`); replies [`ReplyResult::Ok`] once requested.
+    UpdateAgent(Version),
 }
 
 impl CommandKind {
@@ -378,6 +396,7 @@ impl CommandKind {
             Self::ResetShedPolicy => "reset_shed_policy",
             Self::ReleaseAllShed => "release_all_shed",
             Self::PauseShedding(_) => "pause_shedding",
+            Self::UpdateAgent(_) => "update_agent",
         }
     }
 }
@@ -463,6 +482,12 @@ impl FromProto<pb::Command> for Command {
             Kind::ResetShedPolicy(pb::Empty {}) => CommandKind::ResetShedPolicy,
             Kind::ReleaseAllShed(pb::Empty {}) => CommandKind::ReleaseAllShed,
             Kind::PauseShedding(pause) => CommandKind::PauseShedding(pause.paused),
+            Kind::UpdateAgent(update) => CommandKind::UpdateAgent(
+                Version::parse_release(&update.version).map_err(|source| WireError::Invalid {
+                    field: "update_agent.version",
+                    source,
+                })?,
+            ),
         };
         Ok(Self {
             id: parse("command.command_id", &proto.command_id)?,
@@ -503,6 +528,9 @@ impl IntoProto<pb::Command> for Command {
             CommandKind::ResetShedPolicy => Kind::ResetShedPolicy(pb::Empty {}),
             CommandKind::ReleaseAllShed => Kind::ReleaseAllShed(pb::Empty {}),
             CommandKind::PauseShedding(paused) => Kind::PauseShedding(pb::PauseShedding { paused }),
+            CommandKind::UpdateAgent(version) => Kind::UpdateAgent(pb::UpdateAgent {
+                version: version.to_string(),
+            }),
         };
         pb::Command {
             command_id: self.id.to_string(),

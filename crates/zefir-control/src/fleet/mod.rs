@@ -63,6 +63,26 @@ pub use remote::{RemoteAgent, open_definition};
 pub use server::{FleetPorts, FleetServer};
 pub use sink::{ProgressPorts, ProgressSink, SnapshotOutcome};
 
+/// What a connected agent said in its `Hello`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSession {
+    /// Its version.
+    pub version: String,
+    /// What it can do beyond the base protocol
+    /// ([`zefir_domain::update::SELF_UPDATE_CAPABILITY`]).
+    pub capabilities: Vec<String>,
+}
+
+impl AgentSession {
+    /// Whether the agent accepts `UpdateAgent`.
+    #[must_use]
+    pub fn can_self_update(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|c| c == zefir_domain::update::SELF_UPDATE_CAPABILITY)
+    }
+}
+
 /// Identifies the node behind a `Connect` request from its transport.
 ///
 /// The identity comes only from the connection (the mTLS peer certificate in

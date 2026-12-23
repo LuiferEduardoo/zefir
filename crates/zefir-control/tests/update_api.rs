@@ -112,6 +112,8 @@ impl Harness {
                 },
                 current: Version::parse("0.2.0").unwrap(),
                 check_interval: Duration::from_hours(6),
+                agent_timeout: Duration::from_secs(5),
+                agent_poll: Duration::from_millis(10),
             }),
         );
         let (_, admin) = app.create_token(NewToken::admin("ops")).await.unwrap();

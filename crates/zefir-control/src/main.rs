@@ -537,6 +537,8 @@ fn update_ports(config: &Config, pool: &SqlitePool) -> Result<UpdatePorts> {
         },
         current: Version::parse(env!("CARGO_PKG_VERSION"))?,
         check_interval: Duration::from_mins(section.check_interval_mins),
+        agent_timeout: Duration::from_mins(10),
+        agent_poll: Duration::from_secs(5),
     })
 }
 
