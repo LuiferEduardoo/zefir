@@ -219,6 +219,14 @@ impl ControlPlane for TestApi {
         Ok(true)
     }
 
+    async fn registry_hosts(&self) -> Result<Vec<zefir_domain::RegistryHost>, StepError> {
+        Ok(Vec::new())
+    }
+
+    async fn add_registry(&self, _auth: &zefir_domain::RegistryAuth) -> Result<(), StepError> {
+        Err(StepError::new("this test imports no registry credential"))
+    }
+
     async fn delete_service(
         &self,
         _project: &ProjectName,
@@ -379,6 +387,10 @@ async fn migrates_a_site_out_of_an_nginx_container_and_rolls_back() {
                 api: api.clone(),
                 backups: backups.clone(),
                 clock: Arc::new(SystemClock),
+                // No `docker login` credential on this host.
+                logins: Arc::new(zefir_cli::migrate::registries::DockerConfigFile(
+                    backups_dir.path().join("no-docker-config.json"),
+                )),
             };
             let executor = Executor::new(ports.clone());
             executor.preflight(&selection).await.unwrap();

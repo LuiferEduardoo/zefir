@@ -2,6 +2,7 @@
 //! resolves `--migrate` into a [`MigrationSelection`] and describes
 //! candidates; [`crate::migrate`] executes it.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU16;
 
 use zefir_domain::migration::{
@@ -178,6 +179,18 @@ pub fn summary_notes(selection: &MigrationSelection) -> Vec<String> {
     notes.push(
         "the old containers are stopped, not removed; a backup under <data-dir>/migration/ lets `zefir migrate rollback` undo everything".to_owned(),
     );
+    let registries: BTreeSet<String> = selection
+        .candidates()
+        .filter_map(|c| c.image.as_ref()?.registry_host())
+        .map(|host| host.to_string())
+        .collect();
+    if !registries.is_empty() {
+        notes.push(format!(
+            "images are pulled from {}: root's `docker login` credentials for them ({}) are imported into Zefir as registry credentials, unless Zefir has one already; a private image without a credential fails to deploy (add one with `zefir registries add`)",
+            registries.into_iter().collect::<Vec<_>>().join(", "),
+            crate::migrate::registries::ROOT_DOCKER_CONFIG,
+        ));
+    }
     notes
 }
 
@@ -285,5 +298,15 @@ mod tests {
         assert!(notes[0].contains("Caddy takes ports 80/443 from nginx (the host)"));
         assert!(notes[0].contains("port 8081"));
         assert!(notes[1].contains("zefir migrate rollback"));
+        let registries = notes.last().unwrap();
+        assert!(
+            registries.contains("pulled from docker.io:"),
+            "{registries}"
+        );
+        assert!(registries.contains("docker login"), "{registries}");
+        assert!(
+            registries.contains("/root/.docker/config.json"),
+            "{registries}"
+        );
     }
 }

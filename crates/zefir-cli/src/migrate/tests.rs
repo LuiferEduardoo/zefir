@@ -15,7 +15,9 @@ use zefir_domain::migration::{
 use zefir_domain::ports::{
     ManualClock, MigrationError, MigrationEvent, MigrationExecutor, MigrationProgress,
 };
-use zefir_domain::{Hostname, ProjectName, ServiceName, Timestamp};
+use zefir_domain::{
+    Hostname, ProjectName, RegistryAuth, RegistryHost, SecretValue, ServiceName, Timestamp,
+};
 
 use super::executor::{Executor, Ports, import_spec};
 use super::manifest::{MANIFEST, Manifest, ServiceState};
@@ -23,6 +25,7 @@ use super::ports::{
     Backups, ContainerState, Containers, ControlPlane, Edge, ImportSpec, NginxControl,
     NginxLocator, Rebind, StepError,
 };
+use super::registries::DockerLogins;
 use super::rollback;
 use crate::install::facts::tests::container;
 
@@ -64,6 +67,10 @@ struct World {
     publishes_web_ports: Mutex<bool>,
     backups: Mutex<BTreeMap<PathBuf, Vec<u8>>>,
     services: Mutex<BTreeSet<String>>,
+    /// Registry credentials in Zefir, by host.
+    registries: Mutex<BTreeMap<RegistryHost, RegistryAuth>>,
+    /// The host's `docker login` credentials.
+    logins: Mutex<Vec<RegistryAuth>>,
 }
 
 impl World {
@@ -330,6 +337,23 @@ impl ControlPlane for FakeApi {
         Ok(fail(&self.0.failures, &format!("runs {name}")).is_ok())
     }
 
+    async fn registry_hosts(&self) -> Result<Vec<RegistryHost>, StepError> {
+        fail(&self.0.failures, "api registries")?;
+        push(&self.0.log, "api registries");
+        Ok(self.0.registries.lock().unwrap().keys().cloned().collect())
+    }
+
+    async fn add_registry(&self, auth: &RegistryAuth) -> Result<(), StepError> {
+        fail(&self.0.failures, &format!("registry {}", auth.host))?;
+        push(&self.0.log, format!("registry {}", auth.host));
+        self.0
+            .registries
+            .lock()
+            .unwrap()
+            .insert(auth.host.clone(), auth.clone());
+        Ok(())
+    }
+
     async fn delete_service(
         &self,
         project: &ProjectName,
@@ -339,6 +363,19 @@ impl ControlPlane for FakeApi {
         push(&self.0.log, format!("delete {name}"));
         self.0.services.lock().unwrap().remove(&name);
         Ok(())
+    }
+}
+
+struct FakeLogins(Arc<World>);
+
+impl DockerLogins for FakeLogins {
+    fn source(&self) -> String {
+        "/root/.docker/config.json".to_owned()
+    }
+
+    fn load(&self) -> Result<Vec<RegistryAuth>, StepError> {
+        fail(&self.0.failures, "logins")?;
+        Ok(self.0.logins.lock().unwrap().clone())
     }
 }
 
@@ -431,6 +468,7 @@ fn ports(world: &Arc<World>) -> Ports {
         api: Arc::new(FakeApi(Arc::clone(world))),
         backups: Arc::new(FakeBackups(Arc::clone(world))),
         clock: Arc::new(ManualClock::new(Timestamp::from_millis(1_798_000_000_000))),
+        logins: Arc::new(FakeLogins(Arc::clone(world))),
     }
 }
 
@@ -1008,4 +1046,104 @@ fn describes_a_rollback() {
             "reload nginx",
         ]
     );
+}
+
+// --- Registry credentials from `docker login` ----------------------------------
+
+fn login(host: &str, user: &str, password: &str) -> RegistryAuth {
+    RegistryAuth {
+        host: RegistryHost::new(host).unwrap(),
+        username: user.to_owned(),
+        password: SecretValue::new(password),
+    }
+}
+
+#[tokio::test]
+async fn docker_login_credentials_of_the_selected_registries_are_imported_first() {
+    let world = world();
+    *world.logins.lock().unwrap() = vec![
+        // The selected images are on Docker Hub (`acme/shop`, `ghost`).
+        login("docker.io", "hubuser", "dckr_pat_canary"),
+        // No selected image comes from ghcr.io: not imported.
+        login("ghcr.io", "acme-bot", "ghp_canary"),
+    ];
+    let (outcome, lines) = migrate(&world, &[0, 1]).await;
+    let outcome = outcome.unwrap();
+
+    let ops = world.ops();
+    assert!(position(&ops, "api connect") < position(&ops, "registry docker.io"));
+    assert!(position(&ops, "registry docker.io") < position(&ops, "project "));
+    assert!(!ops.iter().any(|op| op.contains("ghcr.io")), "{ops:#?}");
+    let imported: Vec<_> = world.registries.lock().unwrap().keys().cloned().collect();
+    assert_eq!(imported, [RegistryHost::docker_hub()]);
+    assert_eq!(
+        world.registries.lock().unwrap()[&RegistryHost::docker_hub()],
+        login("docker.io", "hubuser", "dckr_pat_canary")
+    );
+    assert_eq!(outcome.registries, ["docker.io"]);
+
+    let all = lines.all().join("\n");
+    assert!(
+        all.contains("registry docker.io: imported the `docker login` credential from /root/.docker/config.json"),
+        "{all}"
+    );
+    for secret in ["dckr_pat_canary", "ghp_canary", "hubuser", "acme-bot"] {
+        assert!(!all.contains(secret), "{all}");
+    }
+}
+
+#[tokio::test]
+async fn an_existing_zefir_credential_is_never_replaced() {
+    let world = world();
+    let mine = login("docker.io", "operator", "mine");
+    world
+        .registries
+        .lock()
+        .unwrap()
+        .insert(RegistryHost::docker_hub(), mine.clone());
+    *world.logins.lock().unwrap() = vec![login("index.docker.io", "hubuser", "theirs")];
+
+    let (outcome, lines) = migrate(&world, &[0]).await;
+    let outcome = outcome.unwrap();
+
+    assert_eq!(
+        world.registries.lock().unwrap()[&RegistryHost::docker_hub()],
+        mine
+    );
+    assert_eq!(outcome.registries, Vec::<String>::new());
+    assert!(
+        lines
+            .all()
+            .iter()
+            .any(|l| l.contains("Zefir already has a credential")),
+        "{:#?}",
+        lines.all()
+    );
+    assert!(!world.ops().iter().any(|op| op.starts_with("registry ")));
+}
+
+#[tokio::test]
+async fn without_logins_nothing_is_asked_and_failures_do_not_stop_the_migration() {
+    // No `docker login` entry: the Control Plane is not even asked.
+    let world = world();
+    let (outcome, _) = migrate(&world, &[0]).await;
+    assert_eq!(outcome.unwrap().migrated, ["imported/shop"]);
+    assert!(!world.ops().iter().any(|op| op == "api registries"));
+
+    // An unreadable configuration or a refused import is reported; the
+    // services are migrated anyway.
+    for failure in ["logins", "registry docker.io"] {
+        let world = self::world();
+        *world.logins.lock().unwrap() = vec![login("docker.io", "hubuser", "dckr_pat")];
+        world.fail(failure);
+        let (outcome, lines) = migrate(&world, &[0]).await;
+        let outcome = outcome.unwrap();
+        assert_eq!(outcome.migrated, ["imported/shop"], "{failure}");
+        assert_eq!(outcome.registries, Vec::<String>::new());
+        assert!(
+            lines.all().iter().any(|l| l.contains("not imported")),
+            "{failure}: {:#?}",
+            lines.all()
+        );
+    }
 }

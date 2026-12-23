@@ -61,6 +61,8 @@ pub struct MigrationOutcome {
     pub rolled_back: Vec<(String, String)>,
     /// Where the backup `zefir migrate rollback` restores from.
     pub backup: Option<String>,
+    /// The registries whose credentials were imported into Zefir.
+    pub registries: Vec<String>,
 }
 
 /// Carries out a confirmed migration.

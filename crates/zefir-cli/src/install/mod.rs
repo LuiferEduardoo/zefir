@@ -165,7 +165,7 @@ pub async fn execute(
             let progress = ChannelProgress(updates.clone());
             match executor.migrate(&selection, &progress).await {
                 Ok(outcome) => Ok(format!(
-                    "{} Migrated: {}.{}{}",
+                    "{} Migrated: {}.{}{}{}",
                     done_message(&options),
                     if outcome.migrated.is_empty() {
                         "nothing".to_owned()
@@ -178,6 +178,14 @@ pub async fn execute(
                         .map(|(name, why)| format!(" Restored {name}: {why}."))
                         .collect::<Vec<_>>()
                         .concat(),
+                    if outcome.registries.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            " Registry credentials imported from `docker login`: {} (manage them with `zefir registries`).",
+                            outcome.registries.join(", ")
+                        )
+                    },
                     outcome
                         .backup
                         .map(|b| format!(" Backup: {b}."))

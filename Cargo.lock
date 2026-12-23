@@ -4386,6 +4386,7 @@ dependencies = [
  "assert_cmd",
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "bollard",
  "clap",
  "futures-util",
@@ -4402,6 +4403,7 @@ dependencies = [
  "toml",
  "zefir-adapters",
  "zefir-domain",
+ "zeroize",
 ]
 
 [[package]]

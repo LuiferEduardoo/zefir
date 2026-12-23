@@ -21,11 +21,12 @@
 //! does not start them next to their Zefir service); `zefir migrate
 //! finalize` removes them, `zefir migrate rollback` undoes everything.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use zefir_domain::RegistryHost;
 use zefir_domain::migration::{Candidate, Cutover, MigrationSelection, NginxHost};
 use zefir_domain::ports::{
     Clock, MigrationError, MigrationEvent, MigrationExecutor, MigrationOutcome, MigrationProgress,
@@ -38,6 +39,7 @@ use super::manifest::{
 use super::ports::{
     Backups, Containers, ControlPlane, Edge, ImportSpec, NginxControl, NginxLocator, StepError,
 };
+use super::registries::DockerLogins;
 use super::rollback;
 use super::sites::NginxPlan;
 
@@ -56,6 +58,9 @@ pub struct Ports {
     pub backups: Arc<dyn Backups>,
     /// The time, for the backup's name.
     pub clock: Arc<dyn Clock>,
+    /// The host's `docker login` credentials, imported for the registries
+    /// of the selected images.
+    pub logins: Arc<dyn DockerLogins>,
 }
 
 /// Migrates a confirmed selection; see the module documentation.
@@ -170,6 +175,7 @@ impl MigrationExecutor for Executor {
         let mut run = Run::backup(&self.ports, selection, progress).await?;
         run.hand_over().await?;
         run.connect().await?;
+        run.import_registry_credentials().await;
         for &index in selection.selected() {
             run.service(index).await?;
         }
@@ -496,6 +502,70 @@ impl<'a> Run<'a> {
                 .await);
         }
         Ok(())
+    }
+
+    /// Imports the host's `docker login` credential of each registry a
+    /// selected image is pulled from, unless Zefir already has one for it
+    /// (an operator's credential is never replaced). Best effort: a failure
+    /// is reported and the services are migrated anyway (a private image
+    /// then fails its deployment and is restored). Never shows a username
+    /// or a password.
+    async fn import_registry_credentials(&mut self) {
+        let needed: BTreeSet<RegistryHost> = self
+            .selection
+            .candidates()
+            .filter_map(|c| c.image.as_ref()?.registry_host())
+            .collect();
+        if needed.is_empty() {
+            return;
+        }
+        let source = self.ports.logins.source();
+        let logins = match self.ports.logins.load() {
+            Ok(logins) => logins,
+            Err(e) => {
+                self.say(None, format!("registry credentials not imported: {e}"));
+                return;
+            }
+        };
+        let logins: Vec<_> = logins
+            .into_iter()
+            .filter(|l| needed.contains(&l.host))
+            .collect();
+        if logins.is_empty() {
+            return;
+        }
+        let known = match self.ports.api.registry_hosts().await {
+            Ok(hosts) => hosts,
+            Err(e) => {
+                self.say(None, format!("registry credentials not imported: {e}"));
+                return;
+            }
+        };
+        for login in logins {
+            if known.contains(&login.host) {
+                self.say(
+                    None,
+                    format!(
+                        "registry {}: Zefir already has a credential; the one in {source} is not imported",
+                        login.host
+                    ),
+                );
+                continue;
+            }
+            match self.ports.api.add_registry(&login).await {
+                Ok(()) => {
+                    self.say(
+                        None,
+                        format!(
+                            "registry {}: imported the `docker login` credential from {source}",
+                            login.host
+                        ),
+                    );
+                    self.outcome.registries.push(login.host.to_string());
+                }
+                Err(e) => self.say(None, format!("registry {}: not imported: {e}", login.host)),
+            }
+        }
     }
 
     fn candidate(&self, index: usize) -> &'a Candidate {

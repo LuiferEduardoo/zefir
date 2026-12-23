@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
-use zefir_domain::{ProjectName, ServiceName, VolumeSource};
+use zefir_domain::{ProjectName, RegistryAuth, RegistryHost, ServiceName, VolumeSource};
 
 use super::ports::{ControlPlane, ImportSpec, StepError};
 use crate::client::{ApiError, Client, decode};
@@ -335,6 +335,36 @@ impl ControlPlane for HttpControlPlane {
             ))),
             Err(e) => Err(step("create the service")(e)),
         }
+    }
+
+    async fn registry_hosts(&self) -> Result<Vec<RegistryHost>, StepError> {
+        let raw = self
+            .client()?
+            .get(&["registries"], &[])
+            .await
+            .map_err(step("list the registry credentials"))?;
+        let hosts = raw
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|c| c.get("host")?.as_str()?.parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(hosts)
+    }
+
+    async fn add_registry(&self, auth: &RegistryAuth) -> Result<(), StepError> {
+        let password = std::str::from_utf8(auth.password.expose())
+            .map_err(|_| StepError::new(format!("the password of {} is not UTF-8", auth.host)))?;
+        self.client()?
+            .put(
+                &["registries", auth.host.as_str()],
+                &json!({ "username": auth.username, "password": password }),
+            )
+            .await
+            .map_err(|e| StepError::new(format!("store the credential of {}: {e}", auth.host)))?;
+        Ok(())
     }
 
     async fn set_secrets(&self, spec: &ImportSpec) -> Result<(), StepError> {

@@ -473,6 +473,10 @@ The migration ([migration](migration.md)) runs as root in `zefir install` and
 - Secret-looking variables are imported as service secrets through the API
   (sealed by the Control Plane); progress lines and errors never contain a
   value.
+- Root's plain `docker login` credentials (`/root/.docker/config.json`) for
+  the registries of the selected images are imported as [registry
+  credentials](#registry-credentials) through the API when Zefir has none for
+  that registry; progress lines and errors name the registry only.
 - On an all-in-one server it uses its own admin API token (`zefir-migration`,
   7 days, created with `zefir-control token create` as the `zefir` user) kept
   in `<data-dir>/migration/api-token` (`0600`, root); revoke it from the

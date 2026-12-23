@@ -14,7 +14,10 @@ use zefir_cli::Cli;
 use zefir_cli::install::options::Mode;
 use zefir_cli::migrate::api::{ApiConfig, HttpControlPlane};
 use zefir_cli::migrate::ports::{ControlPlane, ImportSpec};
-use zefir_domain::{EnvKey, Exposure, Hostname, ProjectName, ServiceName, Volume};
+use zefir_domain::{
+    EnvKey, Exposure, Hostname, ProjectName, RegistryAuth, RegistryHost, SecretValue, ServiceName,
+    Volume,
+};
 
 const TOKEN: &str = "zft_admin_token_for_tests";
 
@@ -243,5 +246,60 @@ async fn migrate_commands_need_a_backup_and_a_confirmation() {
     assert!(
         manifest.contains("\"created\":true"),
         "unchanged: {manifest}"
+    );
+}
+
+#[tokio::test]
+async fn registry_credentials_go_through_the_api() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/auth/session",
+        vec![Reply::json(200, &json!({ "kind": "token" }))],
+    )
+    .on(
+        "GET",
+        "/registries",
+        vec![Reply::json(
+            200,
+            &json!([{ "host": "ghcr.io", "username": "x", "created_at": 1, "updated_at": 1 }]),
+        )],
+    )
+    .on(
+        "PUT",
+        "/registries/docker.io",
+        vec![Reply::json(200, &json!({}))],
+    );
+    let url = mock.start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent_config = dir.path().join("agent.toml");
+    std::fs::write(&agent_config, "node_name = \"edge-1\"\n").unwrap();
+    let api = HttpControlPlane::new(ApiConfig {
+        mode: Mode::Agent,
+        data_dir: dir.path().to_owned(),
+        url: Some(url),
+        token: Some(TOKEN.into()),
+        agent_config,
+    });
+    api.connect().await.unwrap();
+    assert_eq!(
+        api.registry_hosts().await.unwrap(),
+        [RegistryHost::new("ghcr.io").unwrap()]
+    );
+    api.add_registry(&RegistryAuth {
+        host: RegistryHost::docker_hub(),
+        username: "hubuser".into(),
+        password: SecretValue::new("dckr_pat"),
+    })
+    .await
+    .unwrap();
+    let put = &mock.requests_to("PUT", "/registries/docker.io")[0];
+    assert_eq!(
+        put.json(),
+        json!({ "username": "hubuser", "password": "dckr_pat" })
+    );
+    assert_eq!(
+        put.authorization.as_deref(),
+        Some(&*format!("Bearer {TOKEN}"))
     );
 }

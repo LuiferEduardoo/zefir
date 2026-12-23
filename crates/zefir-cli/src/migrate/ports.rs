@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use zefir_domain::migration::NginxHost;
-use zefir_domain::{EnvKey, Exposure, Hostname, ProjectName, ServiceName, Volume};
+use zefir_domain::{
+    EnvKey, Exposure, Hostname, ProjectName, RegistryAuth, RegistryHost, ServiceName, Volume,
+};
 
 /// A step failed; the message says which and why (never a secret value).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -191,6 +193,10 @@ pub trait ControlPlane: Send + Sync {
     async fn route_domains(&self, spec: &ImportSpec) -> Result<(), StepError>;
     /// Returns `true` when every node it is placed on runs it.
     async fn runs(&self, project: &ProjectName, service: &ServiceName) -> Result<bool, StepError>;
+    /// The registries Zefir has a credential for.
+    async fn registry_hosts(&self) -> Result<Vec<RegistryHost>, StepError>;
+    /// Stores a registry credential (`zefir registries add`).
+    async fn add_registry(&self, auth: &RegistryAuth) -> Result<(), StepError>;
     /// Deletes the service (its containers and routes; never its volumes).
     async fn delete_service(
         &self,

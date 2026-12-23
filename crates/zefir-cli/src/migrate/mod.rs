@@ -19,6 +19,7 @@ pub mod api;
 pub mod executor;
 pub mod manifest;
 pub mod ports;
+pub mod registries;
 pub mod rollback;
 pub mod sites;
 pub mod system;
@@ -80,6 +81,7 @@ pub fn system_ports(settings: &HostSettings) -> Result<Ports, StepError> {
             token: settings.token.clone(),
             agent_config: Path::new(paths::AGENT_CONFIG).to_owned(),
         })),
+        logins: Arc::new(registries::DockerConfigFile::root()),
         backups: Arc::new(DirBackups::in_data_dir(&settings.data_dir)),
         clock: Arc::new(SystemClock),
     })

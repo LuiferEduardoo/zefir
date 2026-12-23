@@ -34,6 +34,7 @@ sudo zefir migrate finalize    # remove the old (stopped) containers
 | `server_name`s of its nginx sites | domains (certificates are issued again by Caddy through ACME; old ones are not imported) |
 | environment (without the image's own variables) | plain variables |
 | variables that look like credentials | **secrets**, sealed by the Control Plane |
+| root's `docker login` for the image's registry | a [registry credential](#private-images), unless Zefir has one |
 | named volumes and bind mounts | the same volumes, mounted in place (never copied) |
 | restart policy | Zefir's own restart behavior (a note when it differs) |
 | a database with read-write data | the `stop-first` [deploy strategy](deployments.md#deploy-strategies) |
@@ -46,6 +47,39 @@ key prefix. A false positive only seals a value; a missed one stays a plain
 variable you can seal later.
 
 On an agent node, the services are placed on that node (`node:<name>`).
+
+### Private images
+
+Zefir's agent pulls through the Docker Engine API, which never reads
+`~/.docker/config.json`: a container pulled from a private registry (a private
+`ghcr.io` package) after `docker login` would fail to deploy with
+`unauthorized`. So, after reaching the Control Plane and before the first
+service, the migration imports root's `docker login` credentials
+(`/root/.docker/config.json`) as [registry
+credentials](deployments.md#private-registries):
+
+- only for the registries the selected images are pulled from (images
+  without a registry host are on `docker.io`), and only when Zefir has no
+  credential for that registry yet (yours is never replaced);
+- only plain `auths` entries (`auth`, or `username` + `password`); entries
+  kept by a credential helper (`credsStore`, `credHelpers`, Docker Desktop's
+  keychain) or holding an identity token are skipped;
+- the summary shown before you confirm lists the registries; the progress
+  lines and the final message name the registries imported, never a username
+  or a password;
+- a failure to read the file or to store a credential is reported and the
+  migration continues (a private image then fails its deployment and that
+  service is restored).
+
+When the credential is not imported (a credential helper, another user's
+`docker login`, a token you prefer to scope), add it before migrating:
+
+```bash
+zefir registries add ghcr.io --username <github-user>   # a token with read:packages
+```
+
+`zefir migrate rollback` keeps the imported credentials; remove them with
+`zefir registries remove <host>` if you no longer need them.
 
 ## How candidates are classified
 
@@ -112,7 +146,8 @@ never touch the fallback route.
 ### Each service, in order
 
 1. Create the project (reused if it exists) and the service **without its
-   domains**; set its secrets.
+   domains**; set its secrets. (Before the first service: the [registry
+   credentials](#private-images) of the selected images.)
 2. `stop-first` only: stop the old container (downtime starts).
 3. Deploy, and wait for the deployment (at most 30 minutes).
 4. Route its domains: Caddy now sends their traffic to the new container.
@@ -202,7 +237,8 @@ best effort and in this order:
 6. starts or reloads nginx.
 
 A step that fails is reported and the others still run; run the command
-again once the cause is fixed.
+again once the cause is fixed. Registry credentials the migration imported
+stay in Zefir (`zefir registries remove <host>`).
 
 ## Finalize
 

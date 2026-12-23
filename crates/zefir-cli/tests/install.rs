@@ -220,6 +220,7 @@ impl MigrationExecutor for FakeExecutor {
             migrated: names,
             rolled_back: Vec::new(),
             backup: Some("/var/lib/zefir/migration/1".into()),
+            registries: Vec::new(),
         })
     }
 }

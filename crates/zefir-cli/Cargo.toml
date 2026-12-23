@@ -18,6 +18,8 @@ zefir-domain.workspace = true
 # `zefir migrate`).
 zefir-adapters = { workspace = true, default-features = false, features = ["caddy", "discovery", "migration"] }
 async-trait.workspace = true
+# Decodes the `auth` entries of `/root/.docker/config.json` (migration).
+base64.workspace = true
 clap.workspace = true
 ratatui.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
@@ -29,6 +31,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util", "net", "process", "signal", "sync"] }
 toml.workspace = true
 rpassword.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
