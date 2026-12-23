@@ -1,6 +1,6 @@
 # 0008 — Dashboard and deploy diagnostics
 
-**Status: APPROVED (2026-12-23) by the owner (five requests after a real failed deploy). In progress.**
+**Status: APPROVED (2026-12-23) by the owner (five requests after a real failed deploy). Implemented (units 1–5); the dashboard was not opened in a real browser (see Verification).**
 
 ## Context
 
@@ -79,8 +79,9 @@ Out of scope: a new chart library, remote log shipping, per-process metrics.
   generated monogram badge. The template test requires a logo for every template
   and checks that the file exists and is an SVG without scripts or external
   references.
-- Shown in the catalog grid, the template details and on a service page when the
-  service came from a template (if the template id is kept).
+- Shown in the catalog grid and the template details. Services do **not** keep
+  the id of the template they came from (no column, no field), so service pages
+  show no logo; see Follow-ups.
 
 ### 4. Sidebar
 
@@ -94,20 +95,59 @@ Out of scope: a new chart library, remote log shipping, per-process metrics.
 
 ### 5. Metrics
 
-Collected next to the existing series, with the same retention and
-downsampling; exact list recorded under Delivery once implemented.
+Series are keyed by name end to end (agent ring buffer and rollups, proto
+`map<string,double>`, `metric_rollups.metric`, API), so new series need no
+schema, wire or API change and use the existing retention and 1-minute
+rollups. What existed: host CPU, memory, load 1/5/15, network totals, disk
+usage per mount; services CPU, memory and limit, network, block I/O, PIDs.
+
+Added (`docs/monitoring.md`):
+
+- Host, from `/proc` only (a few small file reads, no process scan):
+  `cpu_{user,system,iowait,steal}_percent`, `memory_cached_bytes`,
+  `swap_{used,total}_bytes`, `net_{rx,tx}_bytes_per_sec:<interface>` (physical,
+  first 8 by name), `disk_{read,write}_bytes_per_sec` (`/proc/diskstats`, whole
+  disks only), `processes`, `processes_running` (`/proc/loadavg`), `open_fds`
+  (`/proc/sys/fs/file-nr`). Optional files that cannot be read give no series
+  instead of zeros.
+- Services: `memory_limit_percent` and `restarts` (Docker's restart count, one
+  `inspect` per running service and sample).
+- Dashboard: charts for CPU by mode, memory and swap, each interface (when there
+  are several), disk I/O, processes, open files; service memory of limit and
+  restarts. Charts of series an agent does not report are left out.
 
 ## Delivery
 
-One commit (or a few atomic ones) per request, in order 1 → 5, each with its
-tests and docs; this plan is updated at the end with what was done.
+| Unit | Commit |
+|---|---|
+| Plan | `docs(plans): plan 0008 dashboard and deploy diagnostics` |
+| 1 | `fix(web): split one-line argument vectors and refuse a program with spaces` |
+| 2 | `feat(agent): attach the redacted output of a failed migration or candidate` |
+| 3 | `feat(control): bundle a logo for every catalog template` |
+| 4 | `feat(web): group the sidebar with icons and show the running version` |
+| 5 | `feat(agent): collect finer host and service metrics` |
 
 ## Verification
 
-`cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace`;
-`npm run check`, `npm run test`, `npm run build`. The dashboard is not opened in a
-real browser in this environment.
+`cargo fmt --all`, `cargo clippy --workspace --all-targets -D warnings` and
+`cargo test --workspace` (1183 passed, 30 ignored Docker/network tests not run);
+`npm run check`, `npm run test` (276 passed) and `npm run build` in `web/`.
+
+Not verified: the dashboard was **never opened in a real browser** here (layout,
+the mobile menu, chart rendering, SVG logos and dark mode are covered by
+server-side rendering tests only); no real failed deployment against Docker was
+run (the output capture is tested with the fake runtime; the Docker `logs`
+adapter it uses is unchanged); the new `/proc` readers were tested with fixtures
+and the WSL2 `/proc`, not on a real server with several disks or interfaces.
 
 ## Deviations
 
-None yet.
+- Invalid argv programs are refused with `400`, not `422`: every other
+  validation error of the API is `400`.
+- Logos are not shown on service pages: services do not keep their template id.
+
+## Follow-ups
+
+- Keep the template id on services created from the catalog (a column and a
+  field), then show the logo on their pages.
+- Per-disk I/O and per-container restart reasons if operators ask for them.
