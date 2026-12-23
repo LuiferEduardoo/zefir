@@ -23,6 +23,8 @@ import type {
 	NodeInfo,
 	Principal,
 	Project,
+	RegistryCredential,
+	RegistryCredentialBody,
 	Release,
 	Rollout,
 	Scope,
@@ -163,6 +165,12 @@ export function makeApi(client: ApiClient) {
 			update: (id: string, body: AlertChannelPatch) => patch<AlertChannel>(`/alert-channels/${seg(id)}`, body),
 			remove: (id: string) => del(`/alert-channels/${seg(id)}`),
 			test: (id: string) => post<void>(`/alert-channels/${seg(id)}/test`)
+		},
+		registries: {
+			list: () => get<RegistryCredential[]>('/registries'),
+			/** Creates or replaces the credential of `host`. */
+			set: (host: string, body: RegistryCredentialBody) => put<RegistryCredential>(`/registries/${seg(host)}`, body),
+			remove: (host: string) => del(`/registries/${seg(host)}`)
 		},
 		shedding: {
 			status: () => get<SheddingStatus>('/shedding/status'),

@@ -159,6 +159,21 @@ export interface MaskedSecret {
 	updated_at: number;
 }
 
+/** Credentials for a private container registry; the password is never returned. */
+export interface RegistryCredential {
+	/** Normalized registry host, e.g. `ghcr.io`, `docker.io`, `registry.example.com:5000`. */
+	host: string;
+	username: string;
+	created_at: number;
+	updated_at: number;
+}
+
+/** Body of `PUT /registries/{host}`. */
+export interface RegistryCredentialBody {
+	username: string;
+	password: string;
+}
+
 export type DeploymentStatus =
 	| 'queued'
 	| 'pulling'

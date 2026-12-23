@@ -20,7 +20,8 @@ does can be scripted with an [API token](api.md#api-tokens).
 | Metrics | Host and service charts (CPU, memory, load, network, disk, block I/O, PIDs) for 15 minutes to 7 days; raw ranges keep updating live. The host charts are the [default node's](api.md#choosing-a-node); another node's are on its Fleet page. |
 | Shedding | [Priority Shedding](shedding.md) status, pause/resume, release all, and the policy override (or revert to the configuration file), on the [default node](api.md#choosing-a-node). |
 | Alerts | Alert history (paginated, firing only) and Telegram/Discord/Slack channels: add, enable/disable, minimum severity, replace credentials, send a test, delete. |
-| Settings | Your password and sessions (revoke the others), users, API tokens and the audit log. |
+| Settings | Your password and sessions (revoke the others), users, API tokens, registries and the audit log. |
+| Registries | Settings page for private container registry credentials (for example a `ghcr.io` token with `read:packages`), shared by every project: list (host, username, last update), add or replace, remove. The agent uses the credential whose host matches the image's registry (`docker.io` for images without one); changes apply at the next deployment. |
 
 A light and a dark theme follow the system preference; the button at the bottom of
 the sidebar switches between system, light and dark (remembered in the browser).
@@ -102,6 +103,8 @@ credentials or token plaintexts, and neither does the dashboard:
   `grpc.server_names` the command carries a placeholder `--cp` address to
   replace.
 - Channel credentials can only be replaced, never read back.
+- Registry passwords and tokens can only be replaced, never read back; the
+  password field is cleared after every save.
 
 ## Building
 
