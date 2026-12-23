@@ -271,14 +271,40 @@ enum RequestError {
     Invalid(String),
 }
 
-/// Reads and deletes the request file. A symlink, a non-regular file or more
-/// than [`MAX_REQUEST_BYTES`] bytes are refused; the file is deleted in every
-/// case so the path unit does not trigger again.
+/// Reads and deletes the request file. Its directory and the file itself
+/// are opened without following symlinks (the `zefir` user owns
+/// `/var/lib/zefir` and could swap either for a link), a non-regular file or
+/// more than [`MAX_REQUEST_BYTES`] bytes are refused, and the file is
+/// deleted in every case so the path unit does not trigger again.
 fn take_request(path: &Path) -> Result<Version, RequestError> {
-    use rustix::fs::{Mode, OFlags};
+    use rustix::fs::{AtFlags, Mode, OFlags};
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(RequestError::Invalid(
+            "the request path has no file name".to_owned(),
+        ));
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let dir = match rustix::fs::open(
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(dir) => dir,
+        Err(rustix::io::Errno::NOENT) => return Err(RequestError::Missing),
+        Err(err) => {
+            return Err(RequestError::Invalid(format!(
+                "cannot open the request directory (a symlink is refused): {err}"
+            )));
+        }
+    };
     // `NOFOLLOW`: a symlink is refused; `NONBLOCK`: a FIFO cannot hang us.
-    let opened = rustix::fs::open(
-        path,
+    let opened = rustix::fs::openat(
+        &dir,
+        name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     );
@@ -289,9 +315,17 @@ fn take_request(path: &Path) -> Result<Version, RequestError> {
         ))),
         Ok(fd) => read_request(std::fs::File::from(fd)),
     };
-    // `remove_file` unlinks a symlink itself, never its target.
-    if let Err(err) = std::fs::remove_file(path)
-        && err.kind() != std::io::ErrorKind::NotFound
+    // Unlinks the entry itself (a symlink, never its target); a directory
+    // planted there is removed if empty.
+    let removed = rustix::fs::unlinkat(&dir, name, AtFlags::empty()).or_else(|err| {
+        if err == rustix::io::Errno::ISDIR || err == rustix::io::Errno::PERM {
+            rustix::fs::unlinkat(&dir, name, AtFlags::REMOVEDIR)
+        } else {
+            Err(err)
+        }
+    });
+    if let Err(err) = removed
+        && err != rustix::io::Errno::NOENT
     {
         return Err(RequestError::Invalid(format!(
             "cannot delete the request: {err}"

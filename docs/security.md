@@ -437,8 +437,10 @@ themselves. The privileged work is done by `zefir-updater.service`, a root
 
 - **One narrow ability.** The unprivileged services can only write
   `/var/lib/zefir/update/request` (directory `0770 root:zefir`). The file
-  holds a version and nothing else; the updater opens it with `O_NOFOLLOW`
-  and `O_NONBLOCK` (a symlink or a FIFO is refused), requires a regular file
+  holds a version and nothing else; the updater opens its directory and then
+  the file with `O_NOFOLLOW` (the `zefir` user owns `/var/lib/zefir` and
+  could swap either for a symlink: both are refused) and `O_NONBLOCK` (a FIFO
+  cannot block it), requires a regular file
   of at most 32 bytes, deletes it, and accepts only `MAJOR.MINOR.PATCH`
   (ASCII digits, no leading zeros, at most 9 digits each). The version is
   only used in a fixed `https://github.com/LuiferEduardoo/zefir/...` URL and

@@ -385,12 +385,33 @@ async fn refuses_a_symlinked_request_without_reading_its_target() {
 }
 
 #[tokio::test]
+async fn refuses_a_symlinked_request_directory() {
+    let fixture = Fixture::new();
+    let elsewhere = fixture.path("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("request"), "0.3.0\n").unwrap();
+    std::fs::remove_dir(fixture.path("request")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, fixture.path("request")).unwrap();
+    let host = FakeHost::new(&fixture.path("bin"), &["zefir-control"]);
+    let (run, _) = fixture.run(&host).await;
+    let run = run.unwrap();
+    assert_eq!(run.phase, UpdatePhase::Failed);
+    assert!(run.error.unwrap().contains("request directory"));
+    assert!(
+        elsewhere.join("request").exists(),
+        "nothing outside is deleted"
+    );
+    fixture.assert_untouched();
+}
+
+#[tokio::test]
 async fn refuses_a_directory_as_request() {
     let fixture = Fixture::new();
     std::fs::create_dir(fixture.path("request/request")).unwrap();
     let host = FakeHost::new(&fixture.path("bin"), &["zefir-control"]);
     let (run, _) = fixture.run(&host).await;
     assert_eq!(run.unwrap().phase, UpdatePhase::Failed);
+    assert!(!fixture.path("request/request").exists(), "removed");
     fixture.assert_untouched();
 }
 
