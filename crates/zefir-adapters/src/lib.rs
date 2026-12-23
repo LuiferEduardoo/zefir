@@ -5,7 +5,8 @@
 //! (`/proc`, `statvfs`), notifiers (Telegram, Discord, Slack, external heartbeat) and the
 //! mutual TLS material of the agent ↔ Control Plane gRPC link (rustls), the fleet's
 //! internal CA (rcgen), the read-only discovery of a Docker + nginx host for the
-//! migration, and the host operations of that migration (Docker, nginx).
+//! migration, the host operations of that migration (Docker, nginx), and the
+//! self-update's release feed and verified downloads.
 //!
 //! Adapters are thin translators between domain types and external systems. They hold
 //! no business rules. Each adapter lives behind a cargo feature of the same name so
@@ -38,3 +39,5 @@ mod test_script;
 pub mod test_support;
 #[cfg(feature = "tls")]
 pub mod tls;
+#[cfg(feature = "update")]
+pub mod update;

@@ -12,7 +12,7 @@ authors.workspace = true
 workspace = true
 
 [features]
-default = ["caddy", "crypto", "discovery", "docker", "host", "migration", "notify", "pki", "probe", "sqlite", "tls"]
+default = ["caddy", "crypto", "discovery", "docker", "host", "migration", "notify", "pki", "probe", "sqlite", "tls", "update"]
 ## Caddy Admin API proxy gateway (reqwest).
 caddy = ["dep:reqwest", "dep:serde_json"]
 ## XChaCha20-Poly1305 secret cipher and master key handling.
@@ -40,6 +40,9 @@ sqlite = ["dep:sqlx", "dep:serde", "dep:serde_json"]
 ## Mutual TLS material of the gRPC link: PEM files, fingerprints, rustls
 ## configurations (rustls with aws-lc-rs, x509-parser).
 tls = ["dep:rustls", "dep:x509-parser", "dep:sha2", "dep:hex", "dep:zeroize"]
+## Self-update: the GitHub Releases feed, verified release downloads
+## (`SHA256SUMS`) and the updater's status file (reqwest, rustls).
+update = ["dep:reqwest", "reqwest/rustls", "dep:serde", "dep:serde_json", "dep:sha2", "dep:tokio", "tokio/fs"]
 ## Helpers for Docker-backed integration tests (test scopes, a Caddy harness and an
 ## HTTPS client). Never enable this in production builds.
 test-support = ["caddy", "docker", "probe", "reqwest/rustls", "reqwest/http2", "dep:tokio"]

@@ -39,6 +39,7 @@ mod rollups;
 mod rows;
 mod secrets;
 mod shedding;
+mod updates;
 mod users;
 mod volumes;
 
@@ -60,6 +61,7 @@ pub use secrets::SqliteSecretRepository;
 pub use shedding::SqliteShedStateRepository;
 /// The connection pool type returned by [`open`] and [`open_in_memory`].
 pub use sqlx::sqlite::SqlitePool;
+pub use updates::SqliteUpdateRepository;
 pub use users::{SqliteAuditRepository, SqliteSessionRepository, SqliteUserRepository};
 
 static CONTROL_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/control");

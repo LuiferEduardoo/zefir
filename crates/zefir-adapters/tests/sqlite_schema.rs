@@ -45,6 +45,8 @@ async fn control_schema_has_every_planned_table() {
         "service_webhooks",
         "pki",
         "registry_credentials",
+        "update_settings",
+        "update_state",
     ];
     expected.sort_unstable();
     assert_eq!(tables(&pool).await, expected);
