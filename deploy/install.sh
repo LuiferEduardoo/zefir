@@ -13,7 +13,8 @@
 #   without a terminal it fails, printing the command to run.
 #
 # - agent (with --cp or ZEFIR_ENROLL_TOKEN, or --mode agent): installs
-#   `zefir-agent`, enrolls it with a Control Plane and starts it. This is the
+#   `zefir-agent` and `zefir` (the self-updater, docs/updates.md), enrolls the
+#   agent with a Control Plane and starts it. This is the
 #   command a Control Plane prints for a new node (docs/multi-server.md):
 #
 #     curl -fsSL https://zefir.example.com/install.sh \
@@ -49,6 +50,10 @@ CONFIG_DIR=/etc/zefir
 CONFIG_PATH=/etc/zefir/agent.toml
 DATA_DIR=/var/lib/zefir
 UNIT_PATH=/etc/systemd/system/zefir-agent.service
+UPDATER_PATH_UNIT=/etc/systemd/system/zefir-updater.path
+UPDATER_SERVICE_UNIT=/etc/systemd/system/zefir-updater.service
+UPDATE_REQUEST_DIR=/var/lib/zefir/update
+UPDATER_DIR=/var/lib/zefir-updater
 SERVICE=zefir-agent
 SERVICE_USER=zefir
 
@@ -516,8 +521,9 @@ main() {
 	fi
 
 	download zefir-agent "$tmp/zefir-agent"
+	# `zefir` is also the self-updater (`zefir update apply-staged`).
+	download zefir "$tmp/zefir"
 	if [ "$hand_over" -eq 1 ]; then
-		download zefir "$tmp/zefir"
 		download zefir-control "$tmp/zefir-control"
 	fi
 
@@ -688,8 +694,79 @@ AmbientCapabilities=
 WantedBy=multi-user.target
 EOF
 
+	# The self-updater: units kept identical to deploy/systemd/zefir-updater.*
+	# (a test compares them), the request directory the agent writes to and
+	# the updater's own directory (docs/updates.md).
+	cat >"$tmp/zefir-updater.path" <<'EOF'
+# Starts zefir-updater.service when the Control Plane or the agent requests
+# an update by writing /var/lib/zefir/update/request (see docs/updates.md).
+# Installed by `zefir install` and deploy/install.sh as
+# /etc/systemd/system/zefir-updater.path.
+[Unit]
+Description=Zefir update requests
+Documentation=https://github.com/LuiferEduardoo/zefir/blob/main/docs/updates.md
+
+[Path]
+PathExists=/var/lib/zefir/update/request
+Unit=zefir-updater.service
+
+[Install]
+WantedBy=paths.target
+EOF
+	cat >"$tmp/zefir-updater.service" <<'EOF'
+# The privileged side of Zefir's self-update (see docs/updates.md). Started by
+# zefir-updater.path: it reads the requested version (nothing else), downloads
+# and verifies that release itself, replaces the binaries in /usr/local/bin
+# (keeping *.previous), restarts zefir-control and zefir-agent, and restores
+# the previous binaries if they do not become healthy.
+# Installed by `zefir install` and deploy/install.sh as
+# /etc/systemd/system/zefir-updater.service.
+[Unit]
+Description=Zefir self-updater
+Documentation=https://github.com/LuiferEduardoo/zefir/blob/main/docs/updates.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/zefir update apply-staged
+# zefir-control lets running deployments finish before it stops
+# (TimeoutStopSec=5min), then the new version must become healthy.
+TimeoutStartSec=30min
+
+# Hardening: root (it replaces root-owned binaries and restarts units), but
+# only the binaries, its own directory and the request directory are writable.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/usr/local/bin -/var/lib/zefir-updater -/var/lib/zefir/update
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=yes
+SystemCallArchitectures=native
+EOF
+
 	install_file "$tmp/zefir-agent" "$BIN_PATH" 0755
+	install_file "$tmp/zefir" "$CLI_PATH" 0755
 	install_file "$tmp/zefir-agent.service" "$UNIT_PATH" 0644
+	install_file "$tmp/zefir-updater.path" "$UPDATER_PATH_UNIT" 0644
+	install_file "$tmp/zefir-updater.service" "$UPDATER_SERVICE_UNIT" 0644
+	make_dir "$UPDATE_REQUEST_DIR" 0770
+	system chown "root:$SERVICE_USER" "$UPDATE_REQUEST_DIR"
+	make_dir "$UPDATER_DIR" 2750
+	system chown "root:$SERVICE_USER" "$UPDATER_DIR"
+	# A change of group may clear setgid.
+	system chmod 2750 "$UPDATER_DIR"
 
 	# --- Enroll ------------------------------------------------------------------
 
@@ -773,6 +850,7 @@ EOF
 
 	system systemctl daemon-reload
 	system systemctl enable "$SERVICE"
+	system systemctl enable --now zefir-updater.path
 	if [ "$changed" -eq 1 ] || [ "$enrolled_now" -eq 1 ]; then
 		system systemctl restart "$SERVICE"
 	else

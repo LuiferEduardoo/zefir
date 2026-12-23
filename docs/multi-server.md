@@ -460,16 +460,19 @@ It:
    changed;
 3. creates the `zefir` system user (no login shell, home `/var/lib/zefir`),
    `/etc/zefir` and `/var/lib/zefir` (`0750`, owned by `zefir`);
-4. installs `/usr/local/bin/zefir-agent` and
-   `/etc/systemd/system/zefir-agent.service` (`deploy/systemd/zefir-agent.service`),
-   each replaced atomically and only when it changed;
+4. installs `/usr/local/bin/zefir-agent`, `/usr/local/bin/zefir` (the
+   self-updater) and `/etc/systemd/system/zefir-agent.service`
+   (`deploy/systemd/zefir-agent.service`), each replaced atomically and only
+   when it changed, plus the self-updater's units and directories
+   ([updates](updates.md));
 5. with `--cp`, runs `zefir-agent enroll` (the token passed through the
    environment, never on a command line) and hands `/var/lib/zefir` to
    `zefir`; a node that is already enrolled (`/var/lib/zefir/tls/node.pem`)
    is skipped unless `--force`;
 6. writes `/etc/zefir/agent.toml` (`0640`, `root:zefir`: `data_dir`, the
    enrolled `node_name` and `control_plane.url`) only when it does not exist;
-7. runs `systemctl daemon-reload` and `systemctl enable zefir-agent`, then
+7. runs `systemctl daemon-reload`, `systemctl enable zefir-agent` and
+   `systemctl enable --now zefir-updater.path`, then
    restarts the service when the binary or the unit changed or the node was
    just enrolled, and starts it otherwise.
 

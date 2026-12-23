@@ -52,6 +52,36 @@ pub const AGENT_UNIT: &str = include_str!("../../../../deploy/systemd/zefir-agen
 /// The Control Plane's systemd unit, as shipped in `deploy/systemd/`.
 pub const CONTROL_UNIT: &str = include_str!("../../../../deploy/systemd/zefir-control.service");
 
+/// The self-updater's trigger, as shipped in `deploy/systemd/`.
+pub const UPDATER_PATH_UNIT: &str = include_str!("../../../../deploy/systemd/zefir-updater.path");
+/// The self-updater's privileged oneshot service, as shipped in
+/// `deploy/systemd/`.
+pub const UPDATER_SERVICE_UNIT: &str =
+    include_str!("../../../../deploy/systemd/zefir-updater.service");
+/// The directory the services write update requests to (`0770 root:zefir`,
+/// under the `StateDirectory=zefir` both units have, whatever `data_dir`
+/// says; see docs/updates.md).
+pub const UPDATE_REQUEST_DIR: &str = "/var/lib/zefir/update";
+/// The always-present state directory of both units.
+pub const STATE_DIR: &str = "/var/lib/zefir";
+/// The updater's own directory (`2750 root:zefir`): `status.json`, staging.
+pub const UPDATER_DIR: &str = "/var/lib/zefir-updater";
+
+/// The self-updater's unit files and their contents.
+#[must_use]
+pub fn updater_units() -> [(PathBuf, &'static str); 2] {
+    [
+        (
+            PathBuf::from("/etc/systemd/system/zefir-updater.path"),
+            UPDATER_PATH_UNIT,
+        ),
+        (
+            PathBuf::from("/etc/systemd/system/zefir-updater.service"),
+            UPDATER_SERVICE_UNIT,
+        ),
+    ]
+}
+
 /// The systemd service of `mode`.
 #[must_use]
 pub const fn service(mode: Mode) -> &'static str {
@@ -141,6 +171,7 @@ pub fn unit_files() -> Vec<PathBuf> {
     [Mode::AllInOne, Mode::Agent]
         .into_iter()
         .flat_map(|mode| [unit(mode).0, data_dir_drop_in(mode)])
+        .chain(updater_units().map(|(path, _)| path))
         .chain([PathBuf::from(TMPFILES)])
         .collect()
 }

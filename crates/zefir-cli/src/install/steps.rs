@@ -346,6 +346,7 @@ pub fn plan_steps(options: &InstallOptions, facts: &HostFacts) -> Result<Install
         }
     }
 
+    plan_updater(&mut plan, facts, data_dir);
     plan_edge(&mut plan, facts, mode);
 
     match mode {
@@ -356,6 +357,10 @@ pub fn plan_steps(options: &InstallOptions, facts: &HostFacts) -> Result<Install
     let service = paths::service(mode);
     plan.steps
         .push(Step::new("Reload systemd", systemctl(&["daemon-reload"])));
+    plan.steps.push(Step::new(
+        "Start the self-updater trigger",
+        systemctl(&["enable", "--now", "zefir-updater.path"]),
+    ));
     plan.steps.push(Step::new(
         format!("Enable {service} at boot"),
         systemctl(&["enable", service]),
@@ -378,6 +383,62 @@ pub fn plan_steps(options: &InstallOptions, facts: &HostFacts) -> Result<Install
         });
     }
     Ok(plan)
+}
+
+/// The self-updater (docs/updates.md): its units, the directory the service
+/// writes requests to and the updater's own directory. Both directories are
+/// owned by root, so the updater never writes where the `zefir` user could
+/// plant a symlink; `/var/lib/zefir` is created first (as `systemd` would)
+/// so a custom data directory does not leave it to root.
+fn plan_updater(plan: &mut InstallPlan, facts: &HostFacts, data_dir: &Path) {
+    if data_dir != Path::new(paths::STATE_DIR) {
+        plan.steps.push(Step::new(
+            "Create the service's state directory",
+            Action::CreateDir {
+                path: PathBuf::from(paths::STATE_DIR),
+                mode: 0o750,
+                owner: Some(user()),
+                group: None,
+            },
+        ));
+    }
+    plan.steps.push(Step::new(
+        "Create the update request directory",
+        Action::CreateDir {
+            path: PathBuf::from(paths::UPDATE_REQUEST_DIR),
+            mode: 0o770,
+            owner: None,
+            group: Some(user()),
+        },
+    ));
+    plan.steps.push(Step::new(
+        "Create the self-updater's directory",
+        Action::CreateDir {
+            path: PathBuf::from(paths::UPDATER_DIR),
+            mode: 0o2750,
+            owner: None,
+            group: Some(user()),
+        },
+    ));
+    let missing: Vec<_> = paths::updater_units()
+        .into_iter()
+        .filter(|(path, contents)| facts.units.get(path).map(String::as_str) != Some(*contents))
+        .collect();
+    if missing.is_empty() {
+        plan.notes
+            .push("the self-updater units are up to date".to_owned());
+    }
+    for (path, contents) in missing {
+        plan.steps.push(Step::new(
+            "Install the self-updater unit",
+            Action::WriteFile {
+                path,
+                contents: contents.to_owned(),
+                mode: 0o644,
+                group: None,
+            },
+        ));
+    }
 }
 
 /// The arguments of `docker` that create and start Zefir's Caddy edge
@@ -788,6 +849,10 @@ mod tests {
                 "Create the configuration directory",
                 "Create the data directory",
                 "Install the systemd unit",
+                "Create the update request directory",
+                "Create the self-updater's directory",
+                "Install the self-updater unit",
+                "Install the self-updater unit",
                 "Create the runtime directory",
                 "Create the Caddy Admin API socket directory (root and zefir only)",
                 "Recreate the runtime directories at boot (tmpfiles.d)",
@@ -797,6 +862,7 @@ mod tests {
                 "Give the master key to the service user",
                 "Write the Control Plane configuration",
                 "Reload systemd",
+                "Start the self-updater trigger",
                 "Enable zefir-control at boot",
                 "Start zefir-control",
             ]
@@ -862,11 +928,102 @@ mod tests {
     }
 
     #[test]
+    fn installs_the_self_updater_in_both_modes() {
+        for options in [all_in_one(), agent("zfe_x")] {
+            let plan = plan_steps(&options, &facts()).unwrap();
+            let dir = |path: &str| {
+                plan.steps.iter().find_map(|step| match &step.action {
+                    Action::CreateDir {
+                        path: p,
+                        mode,
+                        owner,
+                        group,
+                    } if p == Path::new(path) => Some((*mode, owner.clone(), group.clone())),
+                    _ => None,
+                })
+            };
+            assert_eq!(
+                dir(paths::UPDATE_REQUEST_DIR),
+                Some((0o770, None, Some("zefir".to_owned()))),
+                "root:zefir: the service writes requests, root owns the directory"
+            );
+            assert_eq!(
+                dir(paths::UPDATER_DIR),
+                Some((0o2750, None, Some("zefir".to_owned()))),
+                "setgid: status.json is readable by the service"
+            );
+            for (unit, contents) in paths::updater_units() {
+                assert!(
+                    plan.steps.iter().any(|step| matches!(
+                        &step.action,
+                        Action::WriteFile { path, contents: c, mode: 0o644, .. }
+                            if *path == unit && c == contents
+                    )),
+                    "{} is installed",
+                    unit.display()
+                );
+            }
+            let trigger = plan
+                .steps
+                .iter()
+                .position(|s| s.title == "Start the self-updater trigger")
+                .unwrap();
+            let reload = plan
+                .steps
+                .iter()
+                .position(|s| s.title == "Reload systemd")
+                .unwrap();
+            assert!(trigger > reload, "after the units are loaded");
+            assert_eq!(
+                plan.steps[trigger].action,
+                systemctl(&["enable", "--now", "zefir-updater.path"])
+            );
+            assert!(
+                !titles(&plan).contains(&"Create the service's state directory"),
+                "the data directory is the state directory"
+            );
+        }
+    }
+
+    #[test]
+    fn a_custom_data_dir_still_gets_the_state_directory_first() {
+        let options = InstallOptions::from_raw(&RawOptions {
+            mode: Some(Mode::AllInOne),
+            domain: "cp.example.com".into(),
+            data_dir: "/srv/zefir".into(),
+            ..RawOptions::default()
+        })
+        .unwrap();
+        let plan = plan_steps(&options, &facts()).unwrap();
+        let state = titles(&plan)
+            .iter()
+            .position(|t| *t == "Create the service's state directory")
+            .unwrap();
+        let request = titles(&plan)
+            .iter()
+            .position(|t| *t == "Create the update request directory")
+            .unwrap();
+        assert!(state < request);
+        assert_eq!(
+            plan.steps[state].action,
+            Action::CreateDir {
+                path: PathBuf::from("/var/lib/zefir"),
+                mode: 0o750,
+                owner: Some("zefir".to_owned()),
+                group: None,
+            }
+        );
+    }
+
+    #[test]
     fn a_rerun_keeps_what_exists() {
         let mut host = facts();
         host.user_exists = true;
         let (unit, contents) = paths::unit(Mode::AllInOne);
         host.units.insert(unit, contents.to_owned());
+        for (unit, contents) in paths::updater_units() {
+            host.units.insert(unit, contents.to_owned());
+        }
         host.existing.insert(PathBuf::from(paths::MASTER_KEY));
         host.existing.insert(PathBuf::from(paths::CONTROL_CONFIG));
         host.units.insert(
@@ -880,15 +1037,18 @@ mod tests {
             [
                 "Create the configuration directory",
                 "Create the data directory",
+                "Create the update request directory",
+                "Create the self-updater's directory",
                 "Create the runtime directory",
                 "Create the Caddy Admin API socket directory (root and zefir only)",
                 "Create the edge network",
                 "Reload systemd",
+                "Start the self-updater trigger",
                 "Enable zefir-control at boot",
                 "Start zefir-control",
             ]
         );
-        assert_eq!(plan.notes.len(), 7, "{:?}", plan.notes);
+        assert_eq!(plan.notes.len(), 8, "{:?}", plan.notes);
     }
 
     /// The Caddy container this installer creates.

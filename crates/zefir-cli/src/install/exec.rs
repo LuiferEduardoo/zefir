@@ -222,12 +222,13 @@ impl HostActions for SystemActions {
             } => {
                 std::fs::create_dir_all(path)
                     .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
-                set_mode(path, *mode)?;
                 match (owner, group) {
                     (Some(owner), _) => chown(path, owner)?,
                     (None, Some(group)) => chgrp(path, group)?,
                     (None, None) => {}
                 }
+                // After the ownership: a change of group may clear setgid.
+                set_mode(path, *mode)?;
             }
             Action::WriteFile {
                 path,

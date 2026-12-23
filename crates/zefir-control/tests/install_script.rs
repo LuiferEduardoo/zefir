@@ -20,6 +20,8 @@ use zefir_control::http::INSTALL_SCRIPT;
 
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/install.sh");
 const UNIT: &str = include_str!("../../../deploy/systemd/zefir-agent.service");
+const UPDATER_PATH: &str = include_str!("../../../deploy/systemd/zefir-updater.path");
+const UPDATER_SERVICE: &str = include_str!("../../../deploy/systemd/zefir-updater.service");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const TARGET: &str = "x86_64-unknown-linux-musl";
 const BINARY: &[u8] = b"#!/bin/sh\necho fake zefir-agent\n";
@@ -67,11 +69,20 @@ impl Fixture {
         fixture.os_release(UBUNTU);
         fs::write(fixture.release().join(&asset), BINARY).unwrap();
         fixture.write_sums(&format!(
-            "{}  zefir-agent-{VERSION}-other-target\n{}  {asset}\n",
+            "{}  zefir-agent-{VERSION}-other-target\n{}  {asset}\n{}",
             "0".repeat(64),
-            sha256_hex(BINARY)
+            sha256_hex(BINARY),
+            fixture.cli_asset(TARGET)
         ));
         fixture
+    }
+
+    /// Publishes the `zefir` binary (the self-updater, installed in every
+    /// mode) for `target`; returns its `SHA256SUMS` line.
+    fn cli_asset(&self, target: &str) -> String {
+        let asset = format!("zefir-{VERSION}-{target}");
+        fs::write(self.release().join(&asset), CLI_BINARY).unwrap();
+        format!("{}  {asset}\n", sha256_hex(CLI_BINARY))
     }
 
     /// Replaces the distribution's os-release file.
@@ -132,16 +143,14 @@ impl Fixture {
         self.root().join(path.trim_start_matches('/'))
     }
 
-    /// Adds the `zefir` and `zefir-control` binaries the interactive
-    /// hand-over installs: a fake `zefir` that prints its arguments and
-    /// whether it got the token.
+    /// Adds the `zefir-control` binary the interactive hand-over installs
+    /// besides `zefir` (always published: a fake that prints its arguments
+    /// and whether it got the token).
     fn with_interactive_assets(&self) {
         let mut sums = fs::read_to_string(self.release().join("SHA256SUMS")).unwrap();
-        for (name, binary) in [("zefir", CLI_BINARY), ("zefir-control", BINARY)] {
-            let asset = format!("{name}-{VERSION}-{TARGET}");
-            fs::write(self.release().join(&asset), binary).unwrap();
-            let _ = writeln!(sums, "{}  {asset}", sha256_hex(binary));
-        }
+        let asset = format!("zefir-control-{VERSION}-{TARGET}");
+        fs::write(self.release().join(&asset), BINARY).unwrap();
+        let _ = writeln!(sums, "{}  {asset}", sha256_hex(BINARY));
         self.write_sums(&sums);
     }
 
@@ -236,6 +245,68 @@ fn the_embedded_unit_is_the_shipped_hardened_unit() {
     }
 }
 
+/// The body of the heredoc that writes `file` in `deploy/install.sh`.
+fn heredoc(file: &str) -> &'static str {
+    let start = INSTALL_SCRIPT
+        .find(&format!("cat >\"$tmp/{file}\" <<'EOF'\n"))
+        .unwrap_or_else(|| panic!("the {file} heredoc"));
+    let body = &INSTALL_SCRIPT[start..];
+    let body = &body[body.find('\n').unwrap() + 1..];
+    &body[..=body.find("\nEOF\n").unwrap()]
+}
+
+#[test]
+fn the_embedded_updater_units_are_the_shipped_units() {
+    assert_eq!(heredoc("zefir-updater.path"), UPDATER_PATH);
+    assert_eq!(heredoc("zefir-updater.service"), UPDATER_SERVICE);
+    assert!(UPDATER_PATH.contains("\nPathExists=/var/lib/zefir/update/request\n"));
+    for line in [
+        "Type=oneshot",
+        "ExecStart=/usr/local/bin/zefir update apply-staged",
+        "NoNewPrivileges=yes",
+        "ProtectSystem=strict",
+        "ReadWritePaths=/usr/local/bin -/var/lib/zefir-updater -/var/lib/zefir/update",
+    ] {
+        assert!(UPDATER_SERVICE.lines().any(|l| l == line), "missing {line}");
+    }
+}
+
+#[test]
+fn an_agent_install_sets_up_the_self_updater() {
+    let f = Fixture::new();
+    let output = f.run(&ENROLL);
+    let log = stderr(&output);
+    assert!(output.status.success(), "{log}");
+    let cli = f.staged("/usr/local/bin/zefir");
+    assert_eq!(fs::read(&cli).unwrap(), CLI_BINARY);
+    assert_eq!(mode(&cli), 0o755);
+    for (unit, contents) in [
+        ("/etc/systemd/system/zefir-updater.path", UPDATER_PATH),
+        ("/etc/systemd/system/zefir-updater.service", UPDATER_SERVICE),
+    ] {
+        assert_eq!(fs::read_to_string(f.staged(unit)).unwrap(), contents);
+        assert_eq!(mode(&f.staged(unit)), 0o644);
+    }
+    assert_eq!(mode(&f.staged("/var/lib/zefir/update")), 0o770);
+    let updater_dir = fs::metadata(f.staged("/var/lib/zefir-updater"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(
+        updater_dir & 0o7777,
+        0o2750,
+        "setgid: status.json is group zefir"
+    );
+    for expected in [
+        "verified zefir-",
+        "would run: chown root:zefir /var/lib/zefir/update",
+        "would run: chown root:zefir /var/lib/zefir-updater",
+        "would run: systemctl enable --now zefir-updater.path",
+    ] {
+        assert!(log.contains(expected), "missing {expected:?} in\n{log}");
+    }
+}
+
 #[test]
 fn a_staged_install_writes_the_files_and_only_prints_the_system_commands() {
     let f = Fixture::new();
@@ -320,7 +391,11 @@ fn a_new_release_replaces_the_binary_and_restarts_the_service() {
     let upgraded = b"#!/bin/sh\necho upgraded\n";
     let asset = format!("zefir-agent-{VERSION}-{TARGET}");
     fs::write(f.release().join(&asset), upgraded).unwrap();
-    f.write_sums(&format!("{}  {asset}\n", sha256_hex(upgraded)));
+    f.write_sums(&format!(
+        "{}  {asset}\n{}",
+        sha256_hex(upgraded),
+        f.cli_asset(TARGET)
+    ));
     let output = f.run(&[]);
     let log = stderr(&output);
     assert!(output.status.success(), "{log}");
@@ -497,7 +572,7 @@ fn a_terminal_hands_over_to_the_interactive_installer() {
 
 #[test]
 fn the_hand_over_verifies_every_binary_first() {
-    // The release has no `zefir`: nothing is installed.
+    // The release has no `zefir-control`: nothing is installed.
     let f = Fixture::new();
     let output = f
         .command(&ENROLL)
@@ -515,7 +590,11 @@ fn the_hand_over_verifies_every_binary_first() {
     f.with_interactive_assets();
     let output = f.run(&ENROLL);
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(!f.staged("/usr/local/bin/zefir").exists());
+    assert!(!f.staged("/usr/local/bin/zefir-control").exists());
+    assert!(
+        f.staged("/usr/local/bin/zefir").exists(),
+        "the self-updater is installed"
+    );
     assert!(f.staged("/etc/systemd/system/zefir-agent.service").exists());
 
     let output = Fixture::new()
@@ -590,7 +669,11 @@ fn zefir_target_overrides_the_detected_target() {
     let target = "x86_64-unknown-linux-gnu";
     let asset = format!("zefir-agent-{VERSION}-{target}");
     fs::write(f.release().join(&asset), BINARY).unwrap();
-    f.write_sums(&format!("{}  {asset}\n", sha256_hex(BINARY)));
+    f.write_sums(&format!(
+        "{}  {asset}\n{}",
+        sha256_hex(BINARY),
+        f.cli_asset(target)
+    ));
     let output = f
         .command(&["--dry-run"])
         .env("ZEFIR_TARGET", target)
@@ -762,7 +845,8 @@ fn a_control_plane_or_a_token_keeps_the_agent_mode() {
         log.contains("would run: systemctl restart zefir-agent"),
         "{log}"
     );
-    assert!(!f.staged("/usr/local/bin/zefir").exists(), "{log}");
+    assert!(!f.staged("/usr/local/bin/zefir-control").exists(), "{log}");
+    assert!(f.staged("/usr/local/bin/zefir").exists(), "{log}");
 
     // --cp alone (the token missing) is still an agent install.
     let output = all_in_one(

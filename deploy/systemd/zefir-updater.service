@@ -1,0 +1,40 @@
+# The privileged side of Zefir's self-update (see docs/updates.md). Started by
+# zefir-updater.path: it reads the requested version (nothing else), downloads
+# and verifies that release itself, replaces the binaries in /usr/local/bin
+# (keeping *.previous), restarts zefir-control and zefir-agent, and restores
+# the previous binaries if they do not become healthy.
+# Installed by `zefir install` and deploy/install.sh as
+# /etc/systemd/system/zefir-updater.service.
+[Unit]
+Description=Zefir self-updater
+Documentation=https://github.com/LuiferEduardoo/zefir/blob/main/docs/updates.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/zefir update apply-staged
+# zefir-control lets running deployments finish before it stops
+# (TimeoutStopSec=5min), then the new version must become healthy.
+TimeoutStartSec=30min
+
+# Hardening: root (it replaces root-owned binaries and restarts units), but
+# only the binaries, its own directory and the request directory are writable.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/usr/local/bin -/var/lib/zefir-updater -/var/lib/zefir/update
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=yes
+SystemCallArchitectures=native

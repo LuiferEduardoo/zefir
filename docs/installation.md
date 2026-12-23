@@ -460,9 +460,34 @@ dashboard.
 
 ### Upgrade
 
-Run the same one-liner again (or install newer binaries and run
+Zefir updates itself from version 0.2 on (see [updates](updates.md)): the
+dashboard shows new releases, applies them with one click or inside a
+maintenance window, and updates every node of the fleet.
+
+By hand, run the same one-liner again (or install newer binaries and run
 `sudo zefir install`): every step is idempotent, the service is restarted,
 and configuration, master key and enrolled identity are kept.
+
+#### Upgrading from 0.1.0
+
+Version 0.1.0 has no self-updater. Run the install command **once more on
+every server**, the Control Plane first, with the same options as the first
+install:
+
+```bash
+# The Control Plane (the options of the first install, e.g. its domain)
+curl -fsSL https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh \
+  | sudo sh -s -- --domain zefir.example.com
+
+# Every other node (already enrolled: no token is needed)
+curl -fsSL https://github.com/LuiferEduardoo/zefir/releases/latest/download/install.sh \
+  | sudo sh -s -- --mode agent
+```
+
+This installs the new binaries and the self-updater
+(`zefir-updater.path`, `zefir-updater.service`, `/var/lib/zefir/update`,
+`/var/lib/zefir-updater`, and `zefir` on agent nodes). From then on, later
+releases are applied from the dashboard or `zefir update apply`.
 
 ## The interactive installer
 
@@ -608,6 +633,13 @@ directory and `/run/zefir` writable, no capabilities; see
 [security](security.md#node-installer)). A non-default data directory gets
 `<unit>.service.d/data-dir.conf` with its `ReadWritePaths`.
 
+Both modes also install the self-updater ([updates](updates.md)):
+`/etc/systemd/system/zefir-updater.path` (enabled and started), which starts
+the root oneshot `/etc/systemd/system/zefir-updater.service`
+(`zefir update apply-staged`) when a service requests an update, plus
+`/var/lib/zefir/update` (`0770 root:zefir`) and `/var/lib/zefir-updater`
+(`2750 root:zefir`).
+
 ```bash
 systemctl status zefir-control        # or zefir-agent
 journalctl -u zefir-control -f
@@ -672,6 +704,9 @@ zefir nodes revoke edge-1
 systemctl disable --now zefir-control
 rm -f /etc/systemd/system/zefir-control.service
 rm -rf /etc/systemd/system/zefir-control.service.d
+# The self-updater
+systemctl disable --now zefir-updater.path
+rm -f /etc/systemd/system/zefir-updater.path /etc/systemd/system/zefir-updater.service
 systemctl daemon-reload
 
 # The runtime directories (the Caddy Admin API and dashboard sockets) and
@@ -687,7 +722,8 @@ docker network rm zefir-edge
 # Binaries, configuration, data (cp.db, agent.db, backups, the setup-token
 # file) and the user
 rm -f /usr/local/bin/zefir /usr/local/bin/zefir-control /usr/local/bin/zefir-agent
-rm -rf /etc/zefir /var/lib/zefir
+rm -f /usr/local/bin/zefir*.previous
+rm -rf /etc/zefir /var/lib/zefir /var/lib/zefir-updater
 userdel zefir
 ```
 

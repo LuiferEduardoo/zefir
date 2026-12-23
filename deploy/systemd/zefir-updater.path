@@ -1,0 +1,14 @@
+# Starts zefir-updater.service when the Control Plane or the agent requests
+# an update by writing /var/lib/zefir/update/request (see docs/updates.md).
+# Installed by `zefir install` and deploy/install.sh as
+# /etc/systemd/system/zefir-updater.path.
+[Unit]
+Description=Zefir update requests
+Documentation=https://github.com/LuiferEduardoo/zefir/blob/main/docs/updates.md
+
+[Path]
+PathExists=/var/lib/zefir/update/request
+Unit=zefir-updater.service
+
+[Install]
+WantedBy=paths.target

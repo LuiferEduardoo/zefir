@@ -141,7 +141,11 @@ empty_root
 run agent 0 env ZEFIR_ENROLL_TOKEN=zfe_smoke sh "$script" \
 	--cp https://cp.example.com:8444 --ca-sha256 ab12 --name edge-1
 staged /usr/local/bin/zefir-agent
+staged /usr/local/bin/zefir
+expect "installed /etc/systemd/system/zefir-updater.path"
+expect "installed /etc/systemd/system/zefir-updater.service"
 expect "would run: systemctl restart zefir-agent"
+expect "would run: systemctl enable --now zefir-updater.path"
 case "$out" in
 *zfe_smoke*) fail "  the enrollment token was printed" ;;
 *) pass "  the token is not printed" ;;
