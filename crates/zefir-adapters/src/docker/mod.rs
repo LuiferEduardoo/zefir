@@ -437,11 +437,22 @@ impl ContainerRuntime for DockerRuntime {
         auth: Option<&'a RegistryAuth>,
     ) -> Result<(), RuntimeError> {
         let credentials = auth.map(registry_credentials).transpose()?;
-        self.docker
-            .create_image(Some(pull_options(image)), None, credentials)
-            .try_for_each(|_progress| future::ok(()))
-            .await
-            .map_err(|e| map_err(e, &format!("image `{image}`")))
+        let mut attempt = 1;
+        loop {
+            let pulled = self
+                .docker
+                .create_image(Some(pull_options(image)), None, credentials.clone())
+                .try_for_each(|_progress| future::ok(()))
+                .await
+                .map_err(|e| map_err(e, &format!("image `{image}`")));
+            match pulled {
+                Err(err) if attempt < PULL_ATTEMPTS && is_transient_pull_error(&err) => {
+                    tokio::time::sleep(pull_retry_delay(attempt)).await;
+                    attempt += 1;
+                }
+                result => return result,
+            }
+        }
     }
 
     async fn create_container(&self, spec: &ContainerSpec) -> Result<ContainerId, RuntimeError> {
@@ -767,9 +778,83 @@ fn matching_digest(image: &ImageRef, repo_digests: &[String]) -> Option<ImageRef
         .find(|d| d.repository() == wanted || d.repository() == normalized)
 }
 
+/// How many times a pull is tried before its error is returned.
+const PULL_ATTEMPTS: u32 = 3;
+
+/// The wait before pull attempt `attempt + 1`: 1 s, then 2 s.
+fn pull_retry_delay(attempt: u32) -> Duration {
+    Duration::from_secs(1 << attempt.saturating_sub(1).min(4))
+}
+
+/// Whether a failed pull is worth trying again: the daemon or the registry
+/// hiccuped (a dropped connection, a 5xx, containerd failing to commit a
+/// blob while another pull writes the same content), as opposed to an image
+/// or tag that does not exist or a credential the registry refuses, which
+/// fail the same way every time.
+fn is_transient_pull_error(err: &RuntimeError) -> bool {
+    const PERMANENT: [&str; 8] = [
+        "unauthorized",
+        "denied",
+        "forbidden",
+        "not found",
+        "manifest unknown",
+        "no matching manifest",
+        "invalid reference",
+        "repository does not exist",
+    ];
+    match err {
+        RuntimeError::Unavailable(_) => true,
+        RuntimeError::Other(message) => {
+            let message = message.to_lowercase();
+            !PERMANENT.iter().any(|p| message.contains(p))
+        }
+        RuntimeError::NotFound(_)
+        | RuntimeError::NotManaged(_)
+        | RuntimeError::Conflict(_)
+        | RuntimeError::Invalid(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_transient_pull_errors_are_retried() {
+        let other = |m: &str| RuntimeError::Other(m.to_owned());
+        // The containerd race seen in CI, a reset connection and a 5xx.
+        assert!(is_transient_pull_error(&other(
+            "image `x`: failed commit on ref \"manifest-sha256:09f8\": commit failed: rename /var/lib/containerd/ingest/data /var/lib/containerd/blobs/sha256/09f8: no such file or directory"
+        )));
+        assert!(is_transient_pull_error(&other("connection reset by peer")));
+        assert!(is_transient_pull_error(&other(
+            "Docker returned 502: bad gateway"
+        )));
+        assert!(is_transient_pull_error(&RuntimeError::Unavailable(
+            "socket".into()
+        )));
+        // Errors that repeat on every attempt.
+        assert!(!is_transient_pull_error(&other(
+            "Docker returned 500: error from registry: unauthorized"
+        )));
+        assert!(!is_transient_pull_error(&other(
+            "pull access denied for x, repository does not exist"
+        )));
+        assert!(!is_transient_pull_error(&other("manifest unknown")));
+        assert!(!is_transient_pull_error(&RuntimeError::NotFound(
+            "image `x:1`".into()
+        )));
+        assert!(!is_transient_pull_error(&RuntimeError::Conflict(
+            "busy".into()
+        )));
+    }
+
+    #[test]
+    fn pull_retries_back_off() {
+        assert_eq!(pull_retry_delay(1), Duration::from_secs(1));
+        assert_eq!(pull_retry_delay(2), Duration::from_secs(2));
+        assert_eq!(pull_retry_delay(40), Duration::from_secs(16));
+    }
 
     #[test]
     fn digests_match_the_image_repository() {
