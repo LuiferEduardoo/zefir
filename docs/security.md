@@ -428,6 +428,48 @@ root on a new node, so:
   (mode `0666`) inside `/run/zefir`, which is `0750` and owned by `zefir`, so
   only root and `zefir` reach it, and no service can mount it (bind policy).
 
+## Self-update
+
+[Updates](updates.md) keep the services' sandbox intact: `zefir-control` and
+`zefir-agent` never get write access to `/usr/local/bin` or a way to restart
+themselves. The privileged work is done by `zefir-updater.service`, a root
+`oneshot` unit started by `zefir-updater.path` when a request file appears:
+
+- **One narrow ability.** The unprivileged services can only write
+  `/var/lib/zefir/update/request` (directory `0770 root:zefir`). The file
+  holds a version and nothing else; the updater opens it with `O_NOFOLLOW`
+  and `O_NONBLOCK` (a symlink or a FIFO is refused), requires a regular file
+  of at most 32 bytes, deletes it, and accepts only `MAJOR.MINOR.PATCH`
+  (ASCII digits, no leading zeros, at most 9 digits each). The version is
+  only used in a fixed `https://github.com/LuiferEduardoo/zefir/...` URL and
+  in file names; it never reaches a shell. A compromised service can at most
+  ask for a newer published release.
+- **Nothing staged by the service is trusted.** The updater downloads
+  `SHA256SUMS` and the binaries itself (rustls, `https://` only, redirects only
+  to `https://`), into `/var/lib/zefir-updater/staging` (`0700 root`),
+  verifies every checksum and runs each binary's `--version` before touching
+  `/usr/local/bin`. It never downgrades: it refuses a version that is not
+  newer than its own.
+- **No writes into the services' directories.** Its status goes to
+  `/var/lib/zefir-updater/status.json` (directory `2750 root:zefir`, file
+  `0640`): root never writes where the `zefir` user could plant a symlink.
+- **Atomic installs and rollback.** Binaries are written next to the target,
+  `fsync`ed and renamed over it; the replaced ones are kept as
+  `<name>.previous` and restored automatically when the restarted services do
+  not become healthy.
+- **Sandbox of the updater.** `ProtectSystem=strict` with only
+  `/usr/local/bin`, `/var/lib/zefir-updater` and `/var/lib/zefir/update`
+  writable, `NoNewPrivileges`, `PrivateTmp`, `ProtectHome`, kernel
+  protections, and only `AF_UNIX`/`AF_INET`/`AF_INET6` sockets. It keeps
+  root's capabilities (it replaces root-owned files and asks systemd to
+  restart units); reducing them is a follow-up.
+- **Residual risk.** The release is trusted through `SHA256SUMS` from the same
+  GitHub release over TLS, like `install.sh`: whoever can publish a release on
+  the repository can publish binaries that verify. The build provenance
+  attestations are not verified by the updater (`gh attestation verify` by
+  hand). The default mode, `notify`, leaves the decision to a human;
+  automatic updates are opt-in.
+
 ## Caddy Admin API
 
 The Admin API can rewrite all routing (and therefore intercept all traffic), so it
@@ -552,4 +594,5 @@ the policy in `zefir_domain::BindPolicy`:
   release, which catches corruption and a mirror serving other files but not
   a compromised release; the build provenance attestations of every asset
   are verified by hand (`gh attestation verify`, see
-  [installation](installation.md#release-assets)).
+  [installation](installation.md#release-assets)). The self-updater has the
+  same limit ([self-update](#self-update)).

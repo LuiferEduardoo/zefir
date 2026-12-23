@@ -18,7 +18,9 @@
 //! - [`install`]: `zefir install`, the interactive installer (ratatui) and
 //!   its non-interactive equivalent;
 //! - [`migrate`]: the migration from Docker + nginx (`zefir install`'s
-//!   executor, `zefir migrate rollback` and `finalize`).
+//!   executor, `zefir migrate rollback` and `finalize`);
+//! - [`updater`]: `zefir update apply-staged`, the privileged side of the
+//!   self-update (run as root by `zefir-updater.service`).
 //!
 //! See `docs/cli.md` for the user guide.
 
@@ -34,6 +36,7 @@ pub mod output;
 pub mod sse;
 pub mod target;
 pub mod time;
+pub mod updater;
 
 use std::io::Write;
 

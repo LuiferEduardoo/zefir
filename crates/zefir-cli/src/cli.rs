@@ -181,6 +181,41 @@ pub enum Command {
     /// migrated server).
     #[command(subcommand)]
     Migrate(MigrateCommand),
+    /// Self-update: check for and apply new Zefir releases.
+    #[command(subcommand)]
+    Update(UpdateCommand),
+}
+
+/// `zefir update …`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum UpdateCommand {
+    /// Apply the update requested by the Control Plane or the agent (run as
+    /// root by `zefir-updater.service`; see docs/updates.md).
+    ApplyStaged(ApplyStagedArgs),
+}
+
+/// Options of `zefir update apply-staged` (the defaults are the installed
+/// paths; the flags exist for tests and mirrors).
+#[derive(Debug, Clone, Default, Args)]
+pub struct ApplyStagedArgs {
+    /// The request file [default: /var/lib/zefir/update/request].
+    #[arg(long, value_name = "PATH")]
+    pub request: Option<PathBuf>,
+    /// The updater's directory (status.json, staging) [default:
+    /// /var/lib/zefir-updater].
+    #[arg(long, value_name = "DIR")]
+    pub state_dir: Option<PathBuf>,
+    /// Where the Zefir binaries are installed [default: /usr/local/bin].
+    #[arg(long, value_name = "DIR")]
+    pub bin_dir: Option<PathBuf>,
+    /// Base URL of the releases (https:// or file://) [default: the GitHub
+    /// releases of LuiferEduardoo/zefir].
+    #[arg(long, value_name = "URL")]
+    pub release_url: Option<String>,
+    /// The Control Plane configuration, for its health URL [default:
+    /// /etc/zefir/zefir.toml].
+    #[arg(long, value_name = "PATH")]
+    pub control_config: Option<PathBuf>,
 }
 
 /// `zefir projects …`.

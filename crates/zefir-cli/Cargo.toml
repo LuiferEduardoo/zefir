@@ -16,7 +16,7 @@ zefir-domain.workspace = true
 # Read-only discovery of the host for `zefir install` (Docker, nginx, /proc),
 # the migration's host operations and Caddy's Admin API (`zefir install`,
 # `zefir migrate`).
-zefir-adapters = { workspace = true, default-features = false, features = ["caddy", "discovery", "migration"] }
+zefir-adapters = { workspace = true, default-features = false, features = ["caddy", "discovery", "migration", "update"] }
 async-trait.workspace = true
 # Decodes the `auth` entries of `/root/.docker/config.json` (migration).
 base64.workspace = true
@@ -35,6 +35,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
+sha2.workspace = true
 bollard.workspace = true
 # Docker scopes and the Caddy harness of the `#[ignore]`d migration test.
 zefir-adapters = { workspace = true, features = ["test-support"] }

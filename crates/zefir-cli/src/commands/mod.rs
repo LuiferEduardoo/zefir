@@ -168,5 +168,8 @@ pub async fn dispatch(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> Res
             crate::install::run(&args, token, api, out).await
         }
         Command::Migrate(command) => migrate::run(&global, command, out).await,
+        Command::Update(crate::cli::UpdateCommand::ApplyStaged(args)) => {
+            crate::updater::apply_staged(&args, err).await
+        }
     }
 }
