@@ -32,19 +32,20 @@ use zefir_adapters::sqlite::{
     SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository,
     SqliteEnrollTokenRepository, SqliteNodeRepository, SqlitePkiStore, SqlitePool,
     SqliteProjectRepository, SqliteRegistryCredentialRepository, SqliteReleaseRepository,
-    SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
-    SqliteWebhookRepository,
+    SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository,
+    SqliteUpdateRepository, SqliteUserRepository, SqliteWebhookRepository,
 };
 use zefir_adapters::tls::rustls::pki_types::CertificateDer;
 use zefir_adapters::tls::rustls::server::ResolvesServerCert;
 use zefir_adapters::tls::rustls::sign::{CertifiedKey, SingleCertAndKey};
 use zefir_adapters::tls::{load_certified_key, parse_certificates, read_certificates};
+use zefir_adapters::update::GithubReleases;
 use zefir_agent::monitor::ExternalHeartbeat;
 use zefir_agent::node::{NodeLinks, NodeRuntime};
 use zefir_control::agent::{InProcessAgent, NodeAgent};
 use zefir_control::app::{
     AuditEvent, ControlOptions, ControlPlane, EnrollmentPorts, LocalAgent, NewEnrollToken,
-    NewToken, Repositories, RepositoryWorkloads,
+    NewToken, Repositories, RepositoryWorkloads, UpdateFiles, UpdatePorts,
 };
 use zefir_control::config::{Config, GrpcCertificate, GrpcSettings};
 use zefir_control::edge::{DASHBOARD_ROUTE_INTERVAL, DashboardRoute, dashboard_route};
@@ -56,6 +57,8 @@ use zefir_control::monitoring::{HubPorts, MonitoringHub};
 use zefir_control::server::TlsConfig;
 use zefir_control::setup_token::SetupTokenFile;
 use zefir_domain::ports::Clock as _;
+use zefir_domain::ports::ReleaseFeed;
+use zefir_domain::update::Version;
 use zefir_domain::{
     Actor, EnrollPolicy, NodeCertificate, NodeName, NodeTag, Scope, SecretValue, ValidationError,
 };
@@ -511,6 +514,32 @@ fn control_plane(config: &Config, pool: &SqlitePool, key: MasterKey) -> Result<C
     ))
 }
 
+/// The self-update: settings and state in `cp.db`, GitHub Releases as the
+/// feed (unless `[updates] check = false`), the files shared with the
+/// privileged updater.
+fn update_ports(config: &Config, pool: &SqlitePool) -> Result<UpdatePorts> {
+    let section = &config.updates;
+    let feed: Option<Arc<dyn ReleaseFeed>> = if section.check {
+        Some(Arc::new(
+            GithubReleases::new(&section.api_url, Duration::from_secs(30))
+                .map_err(|e| anyhow::anyhow!("{e}"))?,
+        ))
+    } else {
+        None
+    };
+    Ok(UpdatePorts {
+        repository: Arc::new(SqliteUpdateRepository::new(pool.clone())),
+        feed,
+        files: UpdateFiles {
+            request: section.request_file.clone(),
+            status: section.status_file.clone(),
+            trigger: section.trigger_unit.clone(),
+        },
+        current: Version::parse(env!("CARGO_PKG_VERSION"))?,
+        check_interval: Duration::from_mins(section.check_interval_mins),
+    })
+}
+
 /// How often expired and idle sessions and expired enrollment tokens are
 /// deleted.
 const PURGE_INTERVAL: Duration = Duration::from_hours(1);
@@ -805,7 +834,8 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     let mut app = control_plane(config, &pool, key)?
         .with_monitoring(hub)
         .with_shutdown(shutdown.clone())
-        .with_setup_token_sink(Arc::new(setup_token));
+        .with_setup_token_sink(Arc::new(setup_token))
+        .with_updates(update_ports(config, &pool)?);
     if let Some(remote) = &remote {
         app = app.with_enrollment(enrollment_ports(
             config,
@@ -836,6 +866,7 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         warn!("or create a user with `zefir-control user create --username <name>`");
     }
     tasks.spawn(purge_expired(Arc::clone(&app), shutdown.clone()));
+    tasks.spawn(Arc::clone(&app).run_updates(shutdown.clone()));
     publish_dashboard(config, &app, &mut tasks, &shutdown).await?;
 
     listen(config, tls, Arc::clone(&app), with_agent, shutdown.clone()).await?;

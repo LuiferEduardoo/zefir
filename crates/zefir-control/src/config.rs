@@ -55,6 +55,10 @@
 //! # key_file = "/etc/zefir/grpc/server.key"
 //! # client_ca_file = "/etc/zefir/grpc/ca.pem"  # extra CA of node certificates
 //!
+//! [updates]                       # self-update (docs/updates.md)
+//! check = true                    # ask GitHub for new releases
+//! check_interval_mins = 360       # every 6 hours
+//!
 //! [shedding]                      # Priority Shedding defaults of this node
 //! enabled = true
 //! cooldown_secs = 120
@@ -165,6 +169,8 @@ pub struct Config {
     /// The mutual-TLS gRPC listener of remote agents; `None` (no `[grpc]`
     /// section) serves none.
     pub grpc: Option<GrpcSection>,
+    /// The self-update.
+    pub updates: UpdatesSection,
 }
 
 /// The on-disk layout of [`Config`]: node-scoped keys mixed with the Control
@@ -188,6 +194,7 @@ struct ConfigFile {
     proxy: ProxySection,
     dashboard: DashboardSection,
     grpc: Option<GrpcSection>,
+    updates: UpdatesSection,
 }
 
 impl Default for ConfigFile {
@@ -212,6 +219,7 @@ impl Default for ConfigFile {
             proxy,
             dashboard,
             grpc,
+            updates,
         } = Config::default();
         Self {
             listen,
@@ -230,6 +238,7 @@ impl Default for ConfigFile {
             proxy,
             dashboard,
             grpc,
+            updates,
         }
     }
 }
@@ -255,6 +264,7 @@ impl From<ConfigFile> for Config {
             proxy: file.proxy,
             dashboard: file.dashboard,
             grpc: file.grpc,
+            updates: file.updates,
         }
     }
 }
@@ -318,6 +328,42 @@ impl Default for DashboardSection {
         Self {
             publish: false,
             upstream: DEFAULT_DASHBOARD_UPSTREAM.to_owned(),
+        }
+    }
+}
+
+/// `[updates]`: the self-update (see `docs/updates.md`). The mode and the
+/// maintenance window are settings of the dashboard (stored in `cp.db`); this
+/// section only controls the outbound check and the files shared with the
+/// privileged updater.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct UpdatesSection {
+    /// Ask the release feed for new releases (`ZEFIR_UPDATES_CHECK`).
+    /// `false` makes no outbound call at all (air-gapped hosts). Default
+    /// `true`.
+    pub check: bool,
+    /// Minutes between two checks (at least 15). Default 360.
+    pub check_interval_mins: u64,
+    /// The GitHub API URL of the repository releases are read from.
+    pub api_url: String,
+    /// The request file the privileged updater watches.
+    pub request_file: PathBuf,
+    /// The updater's status file.
+    pub status_file: PathBuf,
+    /// The updater's trigger unit: the updater is installed when it exists.
+    pub trigger_unit: PathBuf,
+}
+
+impl Default for UpdatesSection {
+    fn default() -> Self {
+        Self {
+            check: true,
+            check_interval_mins: 360,
+            api_url: zefir_adapters::update::GITHUB_REPOSITORY_API.to_owned(),
+            request_file: PathBuf::from("/var/lib/zefir/update/request"),
+            status_file: PathBuf::from("/var/lib/zefir-updater/status.json"),
+            trigger_unit: PathBuf::from("/etc/systemd/system/zefir-updater.path"),
         }
     }
 }
@@ -511,6 +557,7 @@ impl Default for Config {
             proxy: ProxySection::default(),
             dashboard: DashboardSection::default(),
             grpc: None,
+            updates: UpdatesSection::default(),
         }
     }
 }
@@ -588,6 +635,11 @@ impl Config {
         }
         if let Some(v) = env("ZEFIR_DASHBOARD_UPSTREAM") {
             self.dashboard.upstream = v;
+        }
+        if let Some(v) = env("ZEFIR_UPDATES_CHECK") {
+            self.updates.check = v
+                .parse()
+                .map_err(|e| invalid("ZEFIR_UPDATES_CHECK", format!("{e}")))?;
         }
         self.apply_auth_env(&env)?;
         self.apply_tls_env(&env)?;
@@ -705,7 +757,31 @@ impl Config {
         self.validate_heartbeat()?;
         self.validate_tls()?;
         self.validate_grpc()?;
+        self.validate_updates()?;
         self.auth_options().map(|_| ())
+    }
+
+    fn validate_updates(&self) -> Result<(), ConfigError> {
+        let u = &self.updates;
+        if u.check_interval_mins < 15 {
+            return Err(invalid(
+                "updates.check_interval_mins",
+                "must be at least 15 (GitHub limits unauthenticated requests)",
+            ));
+        }
+        if !u.api_url.starts_with("https://") {
+            return Err(invalid("updates.api_url", "must be an https:// URL"));
+        }
+        for (key, path) in [
+            ("updates.request_file", &u.request_file),
+            ("updates.status_file", &u.status_file),
+            ("updates.trigger_unit", &u.trigger_unit),
+        ] {
+            if !path.is_absolute() {
+                return Err(invalid(key, "must be an absolute path"));
+            }
+        }
+        Ok(())
     }
 
     fn validate_grpc(&self) -> Result<(), ConfigError> {
@@ -1045,6 +1121,44 @@ mod tests {
         bare.validate().unwrap();
         assert_eq!(bare.dashboard_host().unwrap(), None);
         assert!(bare.grpc().is_none());
+    }
+
+    #[test]
+    fn updates_check_github_every_six_hours_by_default_and_validate() {
+        let config = Config::from_toml("").unwrap();
+        assert!(config.updates.check);
+        assert_eq!(config.updates.check_interval_mins, 360);
+        assert_eq!(
+            config.updates.api_url,
+            "https://api.github.com/repos/LuiferEduardoo/zefir"
+        );
+        assert_eq!(
+            config.updates.request_file,
+            Path::new("/var/lib/zefir/update/request")
+        );
+        config.validate().unwrap();
+
+        let off =
+            Config::from_toml("[updates]\ncheck = false\ncheck_interval_mins = 60\n").unwrap();
+        assert!(!off.updates.check);
+        off.validate().unwrap();
+
+        for bad in [
+            "[updates]\ncheck_interval_mins = 5\n",
+            "[updates]\napi_url = \"http://api.github.com/repos/x/y\"\n",
+            "[updates]\nrequest_file = \"request\"\n",
+        ] {
+            assert!(Config::from_toml(bad).unwrap().validate().is_err(), "{bad}");
+        }
+        assert!(
+            Config::from_toml("[updates]\nmode = \"automatic\"\n").is_err(),
+            "mode lives in cp.db"
+        );
+
+        let mut env = Config::default();
+        env.apply_env(|key| (key == "ZEFIR_UPDATES_CHECK").then(|| "false".to_owned()))
+            .unwrap();
+        assert!(!env.updates.check);
     }
 
     #[test]

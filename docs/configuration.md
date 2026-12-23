@@ -225,6 +225,23 @@ them). Node certificates issued by the internal CA are always accepted.
 | `grpc.key_file` | `ZEFIR_GRPC_KEY_FILE` | — | PEM private key of that certificate, mode `0600` (refused if group or others have any permission). |
 | `grpc.client_ca_file` | `ZEFIR_GRPC_CLIENT_CA_FILE` | — (the internal CA only) | PEM certificate of an extra CA whose client certificates complete the handshake (manual PKI). A node is then identified by its certificate's SHA-256 fingerprint ([`node add`](#commands)). |
 
+### Updates
+
+The [self-update](updates.md). The mode (`automatic`, `notify`, `off`) and the
+maintenance window are not configuration: they are set in the dashboard
+(Settings → Updates) or with `zefir update settings`, and stored in `cp.db`.
+This section controls the outbound check and the files shared with the
+privileged updater.
+
+| Option | Environment | Default | Description |
+|---|---|---|---|
+| `updates.check` | `ZEFIR_UPDATES_CHECK` | `true` | Ask the GitHub Releases API for new releases. `false` makes no outbound call at all (air-gapped hosts); applying a release is then impossible from Zefir. |
+| `updates.check_interval_mins` | — | `360` | Minutes between two automatic checks (at least 15; unauthenticated GitHub API calls are limited to 60 per hour and address). |
+| `updates.api_url` | — | `https://api.github.com/repos/LuiferEduardoo/zefir` | The repository releases are read from (`https://` only). |
+| `updates.request_file` | — | `/var/lib/zefir/update/request` | Where the update request is written; must match `zefir-updater.path`. |
+| `updates.status_file` | — | `/var/lib/zefir-updater/status.json` | The updater's status, read back. |
+| `updates.trigger_unit` | — | `/etc/systemd/system/zefir-updater.path` | The updater is considered installed when this file exists. |
+
 Notification channels (Telegram, Discord, Slack) are not configuration: they are
 created through the [API](api.md#alert-channels) and stored sealed in `cp.db`.
 

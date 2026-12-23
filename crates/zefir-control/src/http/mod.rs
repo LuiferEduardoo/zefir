@@ -15,8 +15,9 @@
 //!   and service logs (Server-Sent Events), and Priority Shedding ([`shedding`]:
 //!   `/api/v1/shedding/{status,policy,release-all,pause,resume}`), the fleet
 //!   ([`nodes`]: `/api/v1/nodes`, one node and its metrics, health and
-//!   shedding under `/api/v1/nodes/{node}/…`), and node enrollment tokens,
-//!   tags and revocation.
+//!   shedding under `/api/v1/nodes/{node}/…`), node enrollment tokens,
+//!   tags and revocation, and the self-update ([`updates`]:
+//!   `/api/v1/update`, `/api/v1/update/{check,settings,apply}`).
 //!
 //! - Every other path serves the embedded [`dashboard`] (an SPA: unknown paths
 //!   get its `index.html`; unknown `/api/…` paths answer `404`).
@@ -32,6 +33,7 @@ mod logs;
 pub mod monitoring;
 mod nodes;
 pub mod shedding;
+pub mod updates;
 
 use std::sync::Arc;
 
@@ -91,8 +93,9 @@ type ApiResult<T> = Result<T, ApiError>;
 /// the caller's own session (`/auth/*`, `/users/me/password`), `deploy` for
 /// deployments, rollbacks and start/stop/restart, and `admin` for everything
 /// else (catalog, secrets, registry credentials, webhook secrets, alert channels, shedding, users,
-/// tokens, node enrollment, tags and revocation, a node's shedding, and the
-/// audit log). Mutating requests are recorded in the audit log.
+/// tokens, node enrollment, tags and revocation, a node's shedding, the
+/// audit log, and checking for and applying updates). The update status is
+/// `read`. Mutating requests are recorded in the audit log.
 ///
 /// Node-level reads and actions without a node (`/metrics/host`, `/health`,
 /// `/shedding/…`) target the default node (the local node, or the only one)
@@ -139,6 +142,7 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route("/auth/sessions", get(auth::sessions))
         .route("/auth/sessions/{id}", delete(auth::revoke_session))
         .route("/users/me/password", put(admin::change_password))
+        .route("/update", get(updates::status))
         .route_layer(middleware::from_fn_with_state(Scope::Read, require_scope));
 
     let deploy = Router::new()
@@ -242,6 +246,9 @@ fn admin_routes(svc: &str) -> Router<AppState> {
         .route("/templates", get(list_templates))
         .route("/templates/{id}", get(get_template))
         .route("/templates/{id}/instantiate", post(instantiate_template))
+        .route("/update/check", post(updates::check))
+        .route("/update/settings", put(updates::set_settings))
+        .route("/update/apply", post(updates::apply))
         .route_layer(middleware::from_fn_with_state(Scope::Admin, require_scope))
 }
 

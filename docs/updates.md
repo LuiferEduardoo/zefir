@@ -4,6 +4,46 @@ Zefir updates itself when a new release is published: the Control Plane notices 
 
 This page explains how an update is applied and how to recover by hand. The design and its decisions are recorded in [plan 0007](plans/0007-self-update.md).
 
+## Detecting releases
+
+The Control Plane asks GitHub for the latest release of `LuiferEduardoo/zefir`
+(`GET https://api.github.com/repos/LuiferEduardoo/zefir/releases/latest`: the
+latest published release that is neither a draft nor a prerelease) every six
+hours, and when you press **Check now** (`zefir update check`,
+`POST /api/v1/update/check`). It remembers the version, the release notes and
+the link, and compares the version with its own:
+
+| Status | Meaning |
+|---|---|
+| `up_to_date` | No newer release (an older or equal one, or a prerelease, is never offered: Zefir never downgrades). |
+| `available` | A newer release of the same major version, with `SHA256SUMS`: it can be applied. |
+| `major_upgrade` | A new major version: shown, never applied from Zefir. Agents of another major version cannot talk to the Control Plane, so follow the release notes and run `install.sh` on every node. |
+| `not_installable` | The release has no `SHA256SUMS`: it cannot be verified. |
+
+`[updates] check = false` disables every outbound call
+([configuration](configuration.md#updates)).
+
+## Settings
+
+Settings → Updates in the dashboard, or `zefir update settings`:
+
+| Mode | Behaviour |
+|---|---|
+| `notify` (default) | Check and show the new release; apply it only when you press **Apply now** (`zefir update apply`). |
+| `automatic` | Also apply it inside the maintenance window. |
+| `off` | Never check on its own (a manual check still works). |
+
+The **maintenance window** is a daily `HH:MM`–`HH:MM` range in **UTC**
+(default `03:00`–`05:00`); it may wrap midnight (`22:00`–`02:00`). In automatic
+mode, an update starts at the first scheduler pass (every minute) inside the
+window when no deployment is queued or running. A version that was rolled back
+on this host is not retried automatically; a newer release, or **Apply now**,
+is.
+
+Every change is in the audit log: `update.settings_set`, `update.check`,
+`update.apply` (by the user or token), and `update.request`,
+`update.succeeded`, `update.rolled_back`, `update.failed` (by the system).
+
 ## How an update is applied
 
 The `zefir-control` and `zefir-agent` services run as the unprivileged `zefir` user with a hardened systemd unit (`ProtectSystem=strict`, `NoNewPrivileges=yes`, no capabilities): they cannot replace their own binaries in `/usr/local/bin` or restart themselves. A small privileged updater does it for them:

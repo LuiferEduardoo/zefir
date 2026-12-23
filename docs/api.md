@@ -777,6 +777,50 @@ there after their next deploy. Audited as `node.tags_set`.
 On the server: `zefir-control node token create [--name N] [--tag T]…
 [--ttl-mins M]` and `zefir-control node revoke --name N`.
 
+## Self-update
+
+See [updates](updates.md). Every endpoint answers `503` when the self-update
+is not enabled.
+
+| Method | Path | Scope | Body | Response |
+|---|---|---|---|---|
+| `GET` | `/update` | `read` | | `200` status |
+| `POST` | `/update/check` | `admin` | | `200` status after asking GitHub; a failed check is reported in `check_error`, not as an error. Audited as `update.check`. |
+| `PUT` | `/update/settings` | `admin` | `{"mode": "automatic"\|"notify"\|"off", "window": {"start": "HH:MM", "end": "HH:MM"}}` (UTC, may wrap midnight, start ≠ end) | `200` the settings; `400` when invalid. Audited as `update.settings_set`. |
+| `POST` | `/update/apply` | `admin` | | `202` status once this host's updater is asked for the latest release; `409` when up to date, on a major upgrade, a release without `SHA256SUMS`, a pending request or a running deployment; `503` when the updater is not installed on this host. Audited as `update.apply`. |
+
+```json
+{
+  "current_version": "0.2.0",
+  "status": "available",          // up_to_date | available | major_upgrade | not_installable
+  "available": true,              // an update can be applied from Zefir now
+  "latest": {
+    "version": "0.3.0", "name": "Zefir 0.3.0",
+    "notes": "## What's Changed …",   // Markdown source: show it as text
+    "url": "https://github.com/LuiferEduardoo/zefir/releases/tag/v0.3.0",
+    "published_at": "2027-01-05T10:00:00Z",
+    "installable": true           // the release has SHA256SUMS
+  },
+  "checked_at": 1767225600000, "check_error": null, "check_enabled": true,
+  "settings": { "mode": "notify", "window": { "start": "03:00", "end": "05:00" } },
+  "next_window_at": null,         // automatic mode with an update available: when it may start
+  "updater_installed": true,      // zefir-updater.path exists on this host
+  "request": null,                // { "version", "requested_at" } while an update is pending
+  "last_run": {                   // the updater's last run on this host (status.json)
+    "id": "1767225600000-812", "from": "0.1.0", "to": "0.2.0",
+    "phase": "succeeded",         // requested | downloading | installing | restarting | checking
+                                  // | succeeded | rolling_back | rolled_back | failed
+    "error": null, "started_at": 1767225600000, "updated_at": 1767225660000
+  },
+  "skipped_version": null         // rolled back here: automatic mode does not retry it
+}
+```
+
+The scheduler also records, as the `system` actor, `update.request` (an
+automatic request) and the outcome of every updater run: `update.succeeded`,
+`update.rolled_back` or `update.failed` (`details`: `run`, `from`, `to`,
+`error`).
+
 ## Priority Shedding
 
 See [shedding](shedding.md). Each node runs its own shedder: every route exists

@@ -15,6 +15,7 @@ mod registries;
 mod secrets;
 mod shedding;
 mod templates;
+mod updates;
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -61,6 +62,10 @@ pub use nodes::{InstanceState, NodeDetail, NodeInfo, ServiceInstance};
 pub use secrets::SecretTarget;
 pub use shedding::{RecoveryInput, ShedPolicyInput, TriggerInput};
 pub use templates::{GeneratedSecret, InstantiateInput, Instantiation};
+pub use updates::{
+    ApplyOutcome, UPDATE_TICK, UpdateFiles, UpdatePorts, UpdateSettingsInput, UpdateView,
+    WindowInput,
+};
 
 /// A use case failure, mapped to an HTTP status by the API layer.
 #[derive(Debug, Error)]
@@ -258,6 +263,8 @@ pub struct ControlPlane {
     log_slots: Arc<Semaphore>,
     /// Cancelled when the server shuts down: ends live streams.
     shutdown: CancellationToken,
+    /// The self-update, if enabled ([`Self::with_updates`]).
+    updates: Option<updates::Updates>,
 }
 
 impl std::fmt::Debug for ControlPlane {
@@ -302,6 +309,7 @@ impl ControlPlane {
             password_slots: Semaphore::new(PASSWORD_SLOTS),
             log_slots: Arc::new(Semaphore::new(MAX_LOG_STREAMS)),
             shutdown: CancellationToken::new(),
+            updates: None,
         }
     }
 
