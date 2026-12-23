@@ -189,7 +189,7 @@ sudo zefir install
 | Screen | What it does |
 |---|---|
 | Welcome | Choose all-in-one or agent. |
-| System checks | Architecture (`x86_64`, `aarch64`), root, systemd, Docker reachable, ports 80 and 443 (and 8443, 8444 all-in-one) free or held by nginx, free disk in the data directory (fails below 1 GiB, warns below 5 GiB), the binary of the mode, and where nginx runs. A failed check blocks the installation; `r` checks again. |
+| System checks | Architecture (`x86_64`, `aarch64`), root, systemd, Docker reachable, ports 80 and 443 (and 8443, 8444 all-in-one) free or held by nginx (nginx then has to hand them over through a migration, or the summary is refused), free disk in the data directory (fails below 1 GiB, warns below 5 GiB), the binary of the mode, and where nginx runs. A failed check blocks the installation; `r` checks again. |
 | Configuration | All-in-one: domain (required: the dashboard is published on `https://<domain>/`, and agents dial it; `--no-domain` on the command line installs without one), ACME email, data directory. Agent: Control Plane URL, enrollment token (masked), CA fingerprint, node name, ACME email, data directory. Invalid values are reported on their field. |
 | Migration | Shown when Docker runs containers Zefir does not manage: each candidate with its image, service name, domains, port, volumes, secret-looking variables, classification (`ready`, `needs_review`, `unsupported`) and every finding with the exact nginx directive. Answer **Migrate all**, **Choose services** (space ticks a candidate; unsupported ones cannot be ticked) or **Skip** (the default). See [migration](migration.md). |
 | Summary | The [DNS check](#dns-check) of the domain; every change, in order, with the exact command or file; what is kept (existing configuration, key, identity, Caddy container); the migration, its downtime and, for a partial one, what to review in the sites nginx keeps. Enter applies it (not while the domain does not resolve). |
@@ -267,7 +267,11 @@ configuration files, the master key and an enrolled identity.
    `zefir-caddy-config` volume, and the new container resumes from it. An
    outdated container that is stopped or not labeled `dev.zefir.infra=caddy`
    is kept with a note (remove it and re-run the installer). When nginx holds
-   80/443, Caddy is not started: the migration hands the ports over.
+   80/443, Caddy is started only through a migration of at least one
+   container: nginx hands the ports over, then the migration starts Caddy.
+   Without one, or when anything else holds 80 or 443, `zefir install` stops
+   before changing anything, because neither the Control Plane nor an agent
+   runs without Caddy (see [troubleshooting](#ports-80443-are-in-use)).
 5. All-in-one: `zefir-control keygen --out /etc/zefir/master.key` (back it
    up) and, when absent, `/etc/zefir/zefir.toml` (`0640`, `root:zefir`):
 
@@ -445,6 +449,46 @@ if the old containers and nginx should serve again. Docker, when `install.sh`
 installed it, stays: remove it with your package manager if nothing else uses
 it. Remove the domain's DNS record if it should not point to the server any
 more.
+
+## Troubleshooting
+
+### Ports 80/443 are in use
+
+Caddy, which the Control Plane and every agent need to start, publishes ports
+80 and 443. When something else holds them, `zefir install` stops before
+changing anything (the terminal interface refuses the summary; a dry run
+reports it the same way), naming what holds each port:
+
+```text
+Caddy cannot be started, and the Control Plane does not run without it: port 80 is held by nginx on the host; port 443 is held by nginx on the host. Free ports 80 and 443 (stop or reconfigure what holds them) and run `zefir install` again, or migrate nginx's containers with `--migrate all` (or `--migrate <container>,…`; the migration screen of the terminal interface) so nginx hands ports 80/443 over to Caddy. Nothing was changed.
+```
+
+See what holds them with `ss -ltnp '( sport = :80 or sport = :443 )'` (a
+`docker-proxy` there is a container: `docker ps --format '{{.Names}} {{.Ports}}'`).
+Then either stop or reconfigure that server, or, when it is nginx in front of
+Docker containers, [migrate](migration.md) them (`--migrate all`, or the
+names): nginx hands 80/443 over to Caddy and keeps the sites it still serves
+behind it on `--nginx-port`. A migration cannot free a port held by anything
+other than nginx.
+
+### "cannot reach the Caddy Admin API"
+
+The Control Plane (or `zefir-agent`) talks to Caddy through
+`/run/zefir/caddy/caddy-admin.sock` and stops at startup when it cannot reach
+it; systemd starts it again every 5 seconds (`journalctl -u zefir-control`).
+Check the edge container and the socket:
+
+```bash
+docker ps -a --filter name=zefir-caddy     # exists and is "Up"?
+docker logs zefir-caddy                    # why it stopped, if it did
+ls -l /run/zefir/caddy/                    # caddy-admin.sock, 0750 root:zefir
+ss -ltnp '( sport = :80 or sport = :443 )' # who holds the web ports
+```
+
+No `zefir-caddy` container means it was never started, usually because
+ports 80/443 were held by another server when an older installer ran: free
+them (above) and run `zefir install` again, which starts Caddy and keeps the
+rest. A stopped one starts with `docker start zefir-caddy`.
 
 ## Known limitations
 

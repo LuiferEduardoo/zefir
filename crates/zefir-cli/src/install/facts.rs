@@ -306,7 +306,7 @@ pub fn evaluate(facts: &HostFacts, mode: Mode, dry_run: bool) -> Vec<Check> {
             PortOwner::Nginx if web => Check::new(
                 name,
                 Level::Warn,
-                "held by nginx: Caddy takes it over when the migration hands the sites over",
+                "held by nginx: Caddy takes it over only if containers are migrated (--migrate)",
             ),
             PortOwner::Nginx => Check::new(name, Level::Fail, "held by nginx"),
             PortOwner::Other(who) => Check::new(name, Level::Fail, format!("held by {who}")),

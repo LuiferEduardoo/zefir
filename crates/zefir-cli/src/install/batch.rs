@@ -5,12 +5,14 @@
 use std::io::Write;
 use std::sync::Arc;
 
+use zefir_domain::migration::MigrationSelection;
+
 use super::exec::{HostActions, ProgressEvent};
 use super::facts::{Check, HostProbe, blocked, evaluate};
 use super::migrate::{badge, describe, select, summary_notes};
 use super::options::{InstallOptions, RawOptions};
 use super::ready::ReadyProbe;
-use super::steps::plan_steps;
+use super::steps::{InstallPlan, edge_blocker, plan_steps};
 use super::{Confirmed, Discovery, Executors, Update, discover, execute};
 use crate::error::CliError;
 
@@ -56,6 +58,43 @@ fn print_discovery(
     Ok(())
 }
 
+/// Prints the summary: the steps, their notes, the migration and the
+/// equivalent command.
+fn print_summary(
+    out: &mut dyn Write,
+    options: &InstallOptions,
+    plan: &InstallPlan,
+    selection: &MigrationSelection,
+) -> std::io::Result<()> {
+    writeln!(out)?;
+    writeln!(out, "Summary ({})", options.mode)?;
+    for (i, step) in plan.steps.iter().enumerate() {
+        writeln!(out, "  {:>2}. {}: {}", i + 1, step.title, step.action)?;
+    }
+    for note in &plan.notes {
+        writeln!(out, "  note: {note}")?;
+    }
+    if selection.is_empty() {
+        writeln!(out, "  migrate: nothing")?;
+    } else {
+        let names: Vec<&str> = selection
+            .candidates()
+            .map(|c| c.container_name.as_str())
+            .collect();
+        writeln!(out, "  migrate: {}", names.join(", "))?;
+        for note in summary_notes(selection) {
+            writeln!(out, "  note: {note}")?;
+        }
+        for site in selection.kept_sites() {
+            for finding in site.findings_if_kept() {
+                writeln!(out, "  kept in nginx: {finding}")?;
+            }
+        }
+    }
+    writeln!(out, "  command: {}", options.equivalent_command())?;
+    Ok(())
+}
+
 /// The DNS preflight of `options` ([`super::dns::checked_domain`]).
 pub async fn dns_checks(
     options: &InstallOptions,
@@ -75,7 +114,8 @@ pub async fn dns_checks(
 /// # Errors
 ///
 /// Returns a [`CliError`] for an invalid value, a failed check or preflight,
-/// a missing `--yes`, or a failed installation.
+/// a Caddy edge that cannot start ([`edge_blocker`]), a missing `--yes`, or a
+/// failed installation.
 pub async fn run(
     raw: RawOptions,
     yes: bool,
@@ -107,34 +147,12 @@ pub async fn run(
         options.nginx_port,
     )
     .map_err(CliError::Usage)?;
+    if let Some(blocker) = edge_blocker(&discovery.facts, options.mode, &selection) {
+        return Err(CliError::Failed(format!("{blocker} Nothing was changed.")));
+    }
     let plan = plan_steps(&options, &discovery.facts).map_err(CliError::Usage)?;
 
-    writeln!(out)?;
-    writeln!(out, "Summary ({})", options.mode)?;
-    for (i, step) in plan.steps.iter().enumerate() {
-        writeln!(out, "  {:>2}. {}: {}", i + 1, step.title, step.action)?;
-    }
-    for note in &plan.notes {
-        writeln!(out, "  note: {note}")?;
-    }
-    if selection.is_empty() {
-        writeln!(out, "  migrate: nothing")?;
-    } else {
-        let names: Vec<&str> = selection
-            .candidates()
-            .map(|c| c.container_name.as_str())
-            .collect();
-        writeln!(out, "  migrate: {}", names.join(", "))?;
-        for note in summary_notes(&selection) {
-            writeln!(out, "  note: {note}")?;
-        }
-        for site in selection.kept_sites() {
-            for finding in site.findings_if_kept() {
-                writeln!(out, "  kept in nginx: {finding}")?;
-            }
-        }
-    }
-    writeln!(out, "  command: {}", options.equivalent_command())?;
+    print_summary(out, &options, &plan, &selection)?;
 
     let executor = executors(&options);
     if let Err(error) = executor.preflight(&selection).await {

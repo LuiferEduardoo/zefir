@@ -12,7 +12,7 @@ use super::exec::ProgressEvent;
 use super::facts::{Check, Level, blocked, evaluate};
 use super::migrate::{choose, is_named};
 use super::options::{Field, InstallOptions, MigrateChoice, Mode, RawOptions};
-use super::steps::{InstallPlan, plan_steps};
+use super::steps::{InstallPlan, edge_blocker, plan_steps};
 use super::{Confirmed, Discovery, Update};
 
 /// A key, independent of the terminal library.
@@ -607,6 +607,10 @@ impl Wizard {
                 return Effect::None;
             }
         };
+        if let Some(blocker) = edge_blocker(&discovery.facts, options.mode, &selection) {
+            self.status = Some(blocker);
+            return Effect::None;
+        }
         let domain = super::dns::checked_domain(&options).cloned();
         self.summary = Some(SummaryState {
             options,
@@ -976,6 +980,34 @@ pub(crate) mod tests {
         wizard.update(Msg::Discovered(Box::new(discovery())));
         assert_eq!(wizard.migration.mode, MigrateMode::Choose);
         assert_eq!(wizard.selected(), [2]);
+    }
+
+    #[test]
+    fn nginx_on_the_web_ports_needs_a_migration_before_the_summary() {
+        let mut with_nginx = discovery();
+        if let Ok(containers) = &mut with_nginx.facts.docker {
+            containers.push(container("edge", "nginx:1.27", &[80, 443]));
+        }
+        with_nginx.nginx = with_nginx.facts.nginx();
+        with_nginx.plan = migrate::plan(&with_nginx.facts, with_nginx.nginx.as_ref(), None);
+        let mut wizard = at_all_in_one_config(with_nginx);
+        keys(&mut wizard, &[Key::Enter, Key::Enter, Key::Enter]);
+        assert_eq!(wizard.screen, Screen::Migration, "{:?}", wizard.form_error);
+
+        // Skipping the migration leaves Caddy without its ports.
+        assert!(matches!(keys(&mut wizard, &[Key::Enter]), Effect::None));
+        assert_eq!(wizard.screen, Screen::Migration);
+        let status = wizard.status.clone().unwrap();
+        assert!(status.starts_with("Caddy cannot be started"), "{status}");
+        assert!(
+            status.contains("held by nginx on container `edge`"),
+            "{status}"
+        );
+
+        // Migrating hands them over.
+        let effect = keys(&mut wizard, &[Key::Char('a'), Key::Enter]);
+        assert!(matches!(effect, Effect::Preflight(..)));
+        assert_eq!(wizard.screen, Screen::Summary);
     }
 
     #[test]

@@ -11,9 +11,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use zefir_domain::NodeTag;
-use zefir_domain::migration::DiscoveredContainer;
+use zefir_domain::migration::{DiscoveredContainer, MigrationSelection};
 
-use super::facts::{HostFacts, web_ports_available};
+use super::facts::{HostFacts, PortOwner, port_owner, web_ports_available};
 use super::options::{DEFAULT_DATA_DIR, EnrollToken, InstallOptions, Mode, shell_quote};
 use super::paths;
 
@@ -480,10 +480,82 @@ fn plan_edge(plan: &mut InstallPlan, facts: &HostFacts, mode: Mode) {
             run("docker", &args),
         ));
     } else {
+        // `edge_blocker` refused every other case: nginx holds the ports and
+        // the selected migration hands them over, then starts Caddy.
         plan.notes.push(
-            "Caddy is not started: ports 80/443 are held by another server; the migration hands them over from nginx, or free them and run `zefir install` again".to_owned(),
+            "Caddy is not started yet: the migration starts it once nginx hands ports 80/443 over"
+                .to_owned(),
         );
     }
+}
+
+/// Why the installation must stop before changing anything because Caddy
+/// could not be started, or `None` when it can.
+///
+/// The Control Plane and the agent need the Caddy Admin API to start
+/// (docs/networking.md), so an installation that cannot start Caddy leaves
+/// a service that never runs. Caddy can start when no Caddy container exists
+/// yet and ports 80 and 443 are free or Zefir's, or when nginx holds them and
+/// `selection` migrates at least one container, which makes nginx hand them
+/// over. The message names what holds each port and how to proceed.
+#[must_use]
+pub fn edge_blocker(
+    facts: &HostFacts,
+    mode: Mode,
+    selection: &MigrationSelection,
+) -> Option<String> {
+    if facts.caddy_container().is_some() {
+        return None;
+    }
+    let hands_over = !selection.is_empty() && selection.nginx().is_some();
+    let nginx = facts
+        .nginx()
+        .map_or_else(|| "nginx".to_owned(), |host| format!("nginx on {host}"));
+    let mut held_by_nginx = false;
+    let held: Vec<String> = [80, 443]
+        .into_iter()
+        .filter_map(|port| {
+            let who = match port_owner(facts, port) {
+                PortOwner::Free | PortOwner::Zefir => return None,
+                PortOwner::Nginx if hands_over => return None,
+                PortOwner::Nginx => {
+                    held_by_nginx = true;
+                    nginx.clone()
+                }
+                PortOwner::Other(who) => who,
+            };
+            Some(format!("port {port} is held by {who}"))
+        })
+        .collect();
+    if held.is_empty() {
+        return None;
+    }
+    let service = match mode {
+        Mode::AllInOne => "the Control Plane",
+        Mode::Agent => "the agent",
+    };
+    let mut message = format!(
+        "Caddy cannot be started, and {service} does not run without it: {}. Free ports 80 and 443 (stop or reconfigure what holds them) and run `zefir install` again",
+        held.join("; ")
+    );
+    if held_by_nginx {
+        let migratable = selection
+            .plan()
+            .candidates
+            .iter()
+            .any(zefir_domain::migration::Candidate::is_importable);
+        if migratable {
+            message.push_str(
+                ", or migrate nginx's containers with `--migrate all` (or `--migrate <container>,…`; the migration screen of the terminal interface) so nginx hands ports 80/443 over to Caddy",
+            );
+        } else {
+            message.push_str(
+                " (no container can be migrated, so the migration cannot hand nginx's ports over)",
+            );
+        }
+    }
+    message.push('.');
+    Some(message)
 }
 
 /// Why an existing Caddy container differs from the one [`caddy_run_args`]
@@ -1002,6 +1074,99 @@ mod tests {
             paths::CADDY_IMAGE,
             "the integration tests run the shipped image"
         );
+    }
+
+    /// The selection of `choice` on `host` (nginx where it runs).
+    fn selection(host: &HostFacts, choice: &str) -> MigrationSelection {
+        let nginx = host.nginx();
+        let plan = crate::install::migrate::plan(host, nginx.as_ref(), None);
+        crate::install::migrate::select(
+            plan,
+            &crate::install::options::MigrateChoice::parse(choice).unwrap(),
+            nginx,
+            std::num::NonZeroU16::new(8080).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn caddy_starts_on_free_or_zefir_ports() {
+        let host = facts();
+        assert_eq!(
+            edge_blocker(&host, Mode::AllInOne, &selection(&host, "none")),
+            None
+        );
+        // An existing Caddy edge is reused, whoever holds the ports.
+        let mut host = facts();
+        host.docker = Ok(vec![
+            container(paths::CADDY_CONTAINER, paths::CADDY_IMAGE, &[80, 443]),
+            container("other", "acme/other:1", &[8080]),
+        ]);
+        assert_eq!(
+            edge_blocker(&host, Mode::Agent, &selection(&host, "none")),
+            None
+        );
+    }
+
+    #[test]
+    fn nginx_on_the_web_ports_needs_a_migration_that_hands_them_over() {
+        let mut host = facts();
+        host.docker = Ok(vec![
+            container("edge", "nginx:1.27", &[80, 443]),
+            container("api", "acme/api:1", &[]),
+        ]);
+        let blocker = edge_blocker(&host, Mode::AllInOne, &selection(&host, "none")).unwrap();
+        assert!(
+            blocker.starts_with(
+                "Caddy cannot be started, and the Control Plane does not run without it: \
+                 port 80 is held by nginx on container `edge`; port 443 is held by nginx on \
+                 container `edge`. Free ports 80 and 443"
+            ),
+            "{blocker}"
+        );
+        assert!(blocker.contains("`--migrate all`"), "{blocker}");
+        // Migrating a container makes nginx hand the ports over.
+        assert_eq!(
+            edge_blocker(&host, Mode::AllInOne, &selection(&host, "api")),
+            None
+        );
+    }
+
+    #[test]
+    fn nginx_without_migratable_containers_cannot_hand_the_ports_over() {
+        let mut host = facts();
+        host.docker = Ok(vec![container("edge", "nginx:1.27", &[80, 443])]);
+        let blocker = edge_blocker(&host, Mode::Agent, &selection(&host, "all")).unwrap();
+        assert!(
+            blocker.contains("the agent does not run without it"),
+            "{blocker}"
+        );
+        assert!(!blocker.contains("--migrate"), "{blocker}");
+        assert!(blocker.ends_with(
+            "(no container can be migrated, so the migration cannot hand nginx's ports over)."
+        ));
+    }
+
+    #[test]
+    fn another_owner_of_a_web_port_blocks_even_with_a_migration() {
+        let mut host = facts();
+        host.docker = Ok(vec![
+            container("traefik", "traefik:3", &[443]),
+            container("api", "acme/api:1", &[]),
+        ]);
+        host.host_nginx = true;
+        host.listeners = vec![zefir_domain::ports::HostListener {
+            address: "0.0.0.0".parse().unwrap(),
+            port: 80,
+            process: Some("nginx".into()),
+        }];
+        // nginx hands port 80 over, but nothing frees 443.
+        let blocker = edge_blocker(&host, Mode::AllInOne, &selection(&host, "api")).unwrap();
+        assert!(
+            blocker.contains(": port 443 is held by container `traefik`. Free ports 80 and 443"),
+            "{blocker}"
+        );
+        assert!(!blocker.contains("--migrate"), "{blocker}");
     }
 
     #[test]

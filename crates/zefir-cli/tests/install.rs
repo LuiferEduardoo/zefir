@@ -25,8 +25,8 @@ use zefir_domain::migration::{
     NetworkMode, NginxConfig, NginxHost,
 };
 use zefir_domain::ports::{
-    MigrationError, MigrationEvent, MigrationExecutor, MigrationOutcome, MigrationProgress,
-    PortProtocol,
+    HostListener, MigrationError, MigrationEvent, MigrationExecutor, MigrationOutcome,
+    MigrationProgress, PortProtocol,
 };
 
 const CA: &str = "3b1f8c0a9d2e4f6071829a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f";
@@ -384,6 +384,89 @@ async fn a_failed_check_stops_before_any_change() {
     assert!(run.result.unwrap_err().to_string().contains("check failed"));
     assert!(run.out.contains("[FAIL] docker"));
     assert_eq!(run.actions, []);
+}
+
+/// [`host`] with the host's nginx listening on ports 80 and 443.
+fn host_with_nginx_on_the_web_ports() -> HostFacts {
+    let mut facts = host();
+    facts.listeners = [80, 443]
+        .into_iter()
+        .map(|port| HostListener {
+            address: "0.0.0.0".parse().unwrap(),
+            port,
+            process: Some("nginx".into()),
+        })
+        .collect();
+    facts
+}
+
+#[tokio::test]
+async fn nginx_on_the_web_ports_without_a_migration_stops_before_any_change() {
+    let run = install(
+        all_in_one(),
+        true,
+        host_with_nginx_on_the_web_ports(),
+        Arc::default(),
+    )
+    .await;
+    let error = run.result.unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "Caddy cannot be started, and the Control Plane does not run without it: \
+         port 80 is held by nginx on the host; port 443 is held by nginx on the host. \
+         Free ports 80 and 443 (stop or reconfigure what holds them) and run `zefir install` \
+         again, or migrate nginx's containers with `--migrate all` (or `--migrate \
+         <container>,…`; the migration screen of the terminal interface) so nginx hands ports \
+         80/443 over to Caddy. Nothing was changed."
+    );
+    assert!(run.out.contains("[warn] port 80"), "{}", run.out);
+    assert!(!run.out.contains("Summary"), "{}", run.out);
+    assert_eq!(run.actions, []);
+
+    // A dry run reports it the same way.
+    let mut raw = all_in_one();
+    raw.dry_run = true;
+    let run = install(
+        raw,
+        false,
+        host_with_nginx_on_the_web_ports(),
+        Arc::default(),
+    )
+    .await;
+    let error = run.result.unwrap_err().to_string();
+    assert!(error.starts_with("Caddy cannot be started"), "{error}");
+    assert_eq!(run.actions, []);
+}
+
+#[tokio::test]
+async fn a_migration_takes_the_web_ports_over_from_nginx() {
+    let mut raw = all_in_one();
+    raw.migrate = "shop".into();
+    let executor = Arc::new(FakeExecutor::default());
+    let run = install(
+        raw,
+        true,
+        host_with_nginx_on_the_web_ports(),
+        executor.clone(),
+    )
+    .await;
+    run.result.unwrap();
+    // The migration starts Caddy once nginx released the ports.
+    assert!(
+        !run.actions
+            .iter()
+            .any(|a| a.to_string().contains("--name zefir-caddy")),
+    );
+    assert!(
+        run.out
+            .contains("note: Caddy is not started yet: the migration starts it"),
+        "{}",
+        run.out
+    );
+    assert_eq!(
+        *executor.migrated.lock().unwrap(),
+        [vec!["imported/shop".to_owned()]]
+    );
 }
 
 #[tokio::test]
