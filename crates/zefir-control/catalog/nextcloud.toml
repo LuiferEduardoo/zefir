@@ -1,0 +1,100 @@
+# Fully automated install: admin user 'admin' with the generated admin_password (first start only).
+# NEXTCLOUD_TRUSTED_DOMAINS and the admin are applied only at install time; OVERWRITE* are read on every request.
+# Redis runs without a password on the private project network. Background jobs default to AJAX (no cron container).
+
+id = "nextcloud"
+name = "Nextcloud"
+category = "storage"
+website = "https://nextcloud.com"
+docs = "https://github.com/nextcloud/docker"
+tags = ["files", "sync", "collaboration", "mariadb", "redis"]
+
+[description]
+en = "Self-hosted file sync, sharing and collaboration platform, backed by MariaDB and Redis."
+es = "Plataforma autoalojada para sincronizar y compartir archivos y colaborar, con MariaDB y Redis."
+
+[notes]
+en = "Sign in as `admin` with the generated `admin_password`, shown once after creation. Background jobs run in AJAX mode (no cron container)."
+es = "Inicia sesión como `admin` con la contraseña generada `admin_password`, que se muestra una sola vez tras la creación. Las tareas en segundo plano usan el modo AJAX (sin contenedor cron)."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.db_root_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.admin_password]
+length = 24
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "mariadb:12.3.4"
+port = 3306
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+command = ["--transaction-isolation=READ-COMMITTED"]
+volumes = [{ source = "db", target = "/var/lib/mysql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+MARIADB_DATABASE = "nextcloud"
+MARIADB_USER = "nextcloud"
+
+[services.secret_env]
+MARIADB_PASSWORD = "${secret.db_password}"
+MARIADB_ROOT_PASSWORD = "${secret.db_root_password}"
+
+[services.connection]
+scheme = "mysql"
+user = "nextcloud"
+password = "db_password"
+database = "nextcloud"
+
+[[services]]
+name = "redis"
+image = "redis:8.12.2"
+port = 6379
+public = false
+strategy = "stop-first"
+tier = "normal"
+depends_on = []
+volumes = []
+probe = { kind = "tcp" }
+
+[services.connection]
+scheme = "redis"
+
+[[services]]
+name = "app"
+image = "nextcloud:35.0.4-apache"
+port = 80
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = ["db", "redis"]
+volumes = [{ source = "html", target = "/var/www/html" }]
+probe = { kind = "http", path = "/status.php" }
+stop_grace_secs = 30
+
+[services.env]
+MYSQL_HOST = "db"
+MYSQL_DATABASE = "nextcloud"
+MYSQL_USER = "nextcloud"
+NEXTCLOUD_ADMIN_USER = "admin"
+NEXTCLOUD_TRUSTED_DOMAINS = "${domain}"
+REDIS_HOST = "redis"
+OVERWRITEPROTOCOL = "https"
+OVERWRITEHOST = "${domain}"
+OVERWRITECLIURL = "https://${domain}"
+APACHE_DISABLE_REWRITE_IP = "1"
+TRUSTED_PROXIES = "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
+
+[services.secret_env]
+MYSQL_PASSWORD = "${secret.db_password}"
+NEXTCLOUD_ADMIN_PASSWORD = "${secret.admin_password}"

@@ -1,0 +1,38 @@
+id = "grafana"
+name = "Grafana OSS"
+category = "monitoring"
+website = "https://grafana.com/oss/grafana/"
+docs = "https://grafana.com/docs/grafana/latest/setup-grafana/installation/docker/"
+tags = ["dashboards", "observability", "metrics"]
+
+[description]
+en = "Open-source dashboards and visualization for metrics, logs, and traces."
+es = "Paneles y visualización de código abierto para métricas, logs y trazas."
+
+[notes]
+en = "Sign in as `admin` with the generated `admin_password`, shown once after creation."
+es = "Inicia sesión como `admin` con la contraseña generada `admin_password`, que se muestra una sola vez tras la creación."
+
+[secrets.admin_password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "grafana"
+image = "grafana/grafana:13.4.1"
+port = 3000
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = []
+volumes = [{ source = "data", target = "/var/lib/grafana" }]
+probe = { kind = "http", path = "/api/health" }
+stop_grace_secs = 30
+
+[services.env]
+GF_SERVER_ROOT_URL = "https://${domain}/"
+GF_SECURITY_ADMIN_USER = "admin"
+
+[services.secret_env]
+# Applied only on first start, when the database is created.
+GF_SECURITY_ADMIN_PASSWORD = "${secret.admin_password}"

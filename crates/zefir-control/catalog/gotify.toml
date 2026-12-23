@@ -1,0 +1,37 @@
+id = "gotify"
+name = "Gotify"
+category = "messaging"
+website = "https://gotify.net"
+docs = "https://gotify.net/docs/install"
+tags = ["notifications", "push", "websocket"]
+
+[description]
+en = "Self-hosted server for sending and receiving push messages."
+es = "Servidor autoalojado para enviar y recibir mensajes push."
+
+[notes]
+en = "Sign in as `admin` with the generated `admin_password`, shown once after creation."
+es = "Inicia sesión como `admin` con la contraseña generada `admin_password`, que se muestra una sola vez tras la creación."
+
+[secrets.admin_password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "gotify"
+image = "gotify/server:3.2.0"
+port = 80
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = []
+volumes = [{ source = "data", target = "/app/data" }]
+probe = { kind = "http", path = "/health" }
+stop_grace_secs = 30
+
+[services.env]
+GOTIFY_DEFAULTUSER_NAME = "admin"
+
+[services.secret_env]
+# Applied only when the database is first created.
+GOTIFY_DEFAULTUSER_PASS = "${secret.admin_password}"

@@ -34,5 +34,6 @@ pub mod http;
 pub mod monitoring;
 pub mod server;
 pub mod setup_token;
+pub mod templates;
 pub mod tokens;
 pub mod webhook;

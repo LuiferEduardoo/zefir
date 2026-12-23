@@ -1,0 +1,38 @@
+id = "valkey"
+name = "Valkey"
+category = "database"
+website = "https://valkey.io"
+docs = "https://hub.docker.com/r/valkey/valkey"
+tags = ["cache", "key-value", "redis-compatible"]
+
+[description]
+en = "Open-source, Redis-compatible in-memory key-value store for caching, queues and sessions."
+es = "Almacén clave-valor en memoria, de código abierto y compatible con Redis, para caché, colas y sesiones."
+
+[notes]
+en = "Internal only: reachable by the other services of the project as `valkey:6379`, with the generated password."
+es = "Solo interno: accesible por los demás servicios del proyecto como `valkey:6379`, con la contraseña generada."
+
+[secrets.password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "valkey"
+image = "valkey/valkey:9.2.2-trixie"
+port = 6379
+public = false
+strategy = "stop-first"
+tier = "critical"
+volumes = [{ source = "data", target = "/data" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.secret_env]
+# The image's entrypoint appends VALKEY_EXTRA_FLAGS to the valkey-server arguments.
+VALKEY_EXTRA_FLAGS = "--requirepass ${secret.password}"
+
+[services.connection]
+scheme = "redis"
+user = "default"
+password = "password"

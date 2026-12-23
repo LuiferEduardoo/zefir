@@ -640,3 +640,89 @@ impl From<&AuditEntry> for AuditDto {
         }
     }
 }
+
+/// A catalog template (`GET /templates`).
+#[derive(Debug, Serialize)]
+pub struct TemplateDto {
+    pub id: String,
+    pub name: String,
+    pub category: &'static str,
+    pub description: crate::templates::Localized,
+    pub notes: Option<crate::templates::Localized>,
+    pub website: String,
+    pub docs: String,
+    pub tags: Vec<String>,
+    /// Whether instantiating asks for a domain (the template has a public
+    /// service).
+    pub needs_domain: bool,
+    pub inputs: Vec<TemplateInputDto>,
+    /// Names of the secrets generated at instantiation.
+    pub secrets: Vec<String>,
+    pub services: Vec<TemplateServiceDto>,
+}
+
+/// A value a template asks for.
+#[derive(Debug, Serialize)]
+pub struct TemplateInputDto {
+    pub key: String,
+    /// `text` or `email`.
+    pub kind: &'static str,
+    pub label: crate::templates::Localized,
+    pub required: bool,
+    pub default: Option<String>,
+}
+
+/// A service of a template.
+#[derive(Debug, Serialize)]
+pub struct TemplateServiceDto {
+    pub name: String,
+    pub image: String,
+    pub port: u16,
+    pub public: bool,
+    pub depends_on: Vec<String>,
+    /// Whether clients get connection details (databases).
+    pub connection: Option<String>,
+}
+
+impl From<&crate::templates::Template> for TemplateDto {
+    fn from(t: &crate::templates::Template) -> Self {
+        Self {
+            id: t.id.clone(),
+            name: t.name.clone(),
+            category: t.category.as_str(),
+            description: t.description.clone(),
+            notes: t.notes.clone(),
+            website: t.website.clone(),
+            docs: t.docs.clone(),
+            tags: t.tags.clone(),
+            needs_domain: t.public_service().is_some(),
+            inputs: t
+                .inputs
+                .iter()
+                .map(|i| TemplateInputDto {
+                    key: i.key.clone(),
+                    kind: match i.kind {
+                        crate::templates::InputKind::Text => "text",
+                        crate::templates::InputKind::Email => "email",
+                    },
+                    label: i.label.clone(),
+                    required: i.default.is_none(),
+                    default: i.default.clone(),
+                })
+                .collect(),
+            secrets: t.secrets.keys().cloned().collect(),
+            services: t
+                .services
+                .iter()
+                .map(|s| TemplateServiceDto {
+                    name: s.name.clone(),
+                    image: s.image.clone(),
+                    port: s.port,
+                    public: s.public,
+                    depends_on: s.depends_on.clone(),
+                    connection: s.connection.as_ref().map(|c| c.scheme.clone()),
+                })
+                .collect(),
+        }
+    }
+}

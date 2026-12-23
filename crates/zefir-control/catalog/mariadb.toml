@@ -1,0 +1,49 @@
+id = "mariadb"
+name = "MariaDB"
+category = "database"
+website = "https://mariadb.org"
+docs = "https://hub.docker.com/_/mariadb"
+tags = ["sql", "relational", "mysql-compatible"]
+
+[description]
+en = "Community-developed relational database, compatible with MySQL, on its long-term support release."
+es = "Base de datos relacional desarrollada por la comunidad, compatible con MySQL, en su versión de soporte extendido."
+
+[notes]
+en = "Internal only: reachable by the other services of the project as `db:3306`."
+es = "Solo interno: accesible por los demás servicios del proyecto como `db:3306`."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.root_password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "mariadb:12.3.4-noble"
+port = 3306
+public = false
+strategy = "stop-first"
+tier = "critical"
+volumes = [{ source = "data", target = "/var/lib/mysql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+MARIADB_DATABASE = "app"
+MARIADB_USER = "app"
+# Runs mariadb-upgrade on start when the image version is newer than the data directory.
+MARIADB_AUTO_UPGRADE = "1"
+
+[services.secret_env]
+MARIADB_PASSWORD = "${secret.db_password}"
+MARIADB_ROOT_PASSWORD = "${secret.root_password}"
+
+[services.connection]
+scheme = "mysql"
+user = "app"
+password = "db_password"
+database = "app"

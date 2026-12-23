@@ -1,0 +1,71 @@
+id = "ghost"
+name = "Ghost"
+category = "cms"
+website = "https://ghost.org"
+docs = "https://hub.docker.com/_/ghost"
+tags = ["blog", "newsletter", "publishing", "mysql"]
+
+[description]
+en = "Open-source publishing platform for blogs, newsletters and memberships, backed by MySQL 8."
+es = "Plataforma de publicación de código abierto para blogs, newsletters y membresías, con MySQL 8."
+
+[notes]
+en = "Create the owner account at `/ghost` right after deploying. Email sending needs SMTP settings."
+es = "Crea la cuenta de propietario en `/ghost` justo después de desplegar. El envío de correo necesita SMTP."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.db_root_password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "mysql:8.4.13"
+port = 3306
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "db", target = "/var/lib/mysql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+MYSQL_DATABASE = "ghost"
+MYSQL_USER = "ghost"
+
+[services.secret_env]
+MYSQL_PASSWORD = "${secret.db_password}"
+MYSQL_ROOT_PASSWORD = "${secret.db_root_password}"
+
+[services.connection]
+scheme = "mysql"
+user = "ghost"
+password = "db_password"
+database = "ghost"
+
+[[services]]
+name = "ghost"
+image = "ghost:6.85.0"
+port = 2368
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = ["db"]
+volumes = [{ source = "content", target = "/var/lib/ghost/content" }]
+probe = { kind = "http", path = "/ghost/api/admin/site/" }
+
+[services.env]
+NODE_ENV = "production"
+url = "https://${domain}"
+database__client = "mysql"
+database__connection__host = "db"
+database__connection__port = "3306"
+database__connection__user = "ghost"
+database__connection__database = "ghost"
+
+[services.secret_env]
+database__connection__password = "${secret.db_password}"

@@ -1,0 +1,43 @@
+id = "baserow"
+name = "Baserow"
+category = "productivity"
+website = "https://baserow.io"
+docs = "https://baserow.io/docs/installation/install-with-docker"
+tags = ["no-code", "database", "spreadsheet", "airtable-alternative"]
+
+[description]
+en = "Open-source no-code database and Airtable alternative (all-in-one image)."
+es = "Base de datos no-code de código abierto, alternativa a Airtable (imagen todo en uno)."
+
+[notes]
+en = "The first account created in the web UI becomes the administrator: create it right after deploying. The first start takes a few minutes."
+es = "La primera cuenta creada en la interfaz web es la de administrador: créala justo después de desplegar. El primer arranque tarda unos minutos."
+
+[secrets.secret_key]
+length = 64
+charset = "alphanumeric"
+
+[secrets.jwt_signing_key]
+length = 64
+charset = "alphanumeric"
+
+# All-in-one image: embedded PostgreSQL, Redis, and Caddy on :80 (its default
+# BASEROW_CADDY_ADDRESSES), so Zefir's Caddy terminates HTTPS in front of it.
+[[services]]
+name = "baserow"
+image = "baserow/baserow:3.0.2"
+port = 80
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = []
+volumes = [{ source = "data", target = "/baserow/data" }]
+probe = { kind = "http", path = "/api/_health/" }
+stop_grace_secs = 60
+
+[services.env]
+BASEROW_PUBLIC_URL = "https://${domain}"
+
+[services.secret_env]
+SECRET_KEY = "${secret.secret_key}"
+BASEROW_JWT_SIGNING_KEY = "${secret.jwt_signing_key}"

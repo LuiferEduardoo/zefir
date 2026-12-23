@@ -1,0 +1,102 @@
+# Postgres 16 and ClickHouse 24.12 follow the versions pinned by the official CE compose (v3.2.2).
+# The low-resource ClickHouse config files of the official compose are not mounted; ClickHouse needs ~2 GB RAM.
+# First user registers in the UI; later registrations are invite-only by default.
+
+id = "plausible"
+name = "Plausible Analytics"
+category = "analytics"
+website = "https://plausible.io"
+docs = "https://github.com/plausible/community-edition"
+tags = ["analytics", "privacy", "postgres", "clickhouse"]
+
+[description]
+en = "Lightweight, privacy-friendly web analytics (Community Edition), backed by PostgreSQL and ClickHouse."
+es = "Analítica web ligera y respetuosa con la privacidad (Community Edition), con PostgreSQL y ClickHouse."
+
+[notes]
+en = "The first account created in the web UI becomes the administrator: create it right after deploying. ClickHouse needs about 2 GB of RAM."
+es = "La primera cuenta creada en la interfaz web es la de administrador: créala justo después de desplegar. ClickHouse necesita unos 2 GB de RAM."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.clickhouse_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.secret_key_base]
+length = 64
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "postgres:16.16-alpine"
+port = 5432
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "db", target = "/var/lib/postgresql/data" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+POSTGRES_USER = "plausible"
+POSTGRES_DB = "plausible_db"
+
+[services.secret_env]
+POSTGRES_PASSWORD = "${secret.db_password}"
+
+[services.connection]
+scheme = "postgresql"
+user = "plausible"
+password = "db_password"
+database = "plausible_db"
+
+[[services]]
+name = "events"
+image = "clickhouse/clickhouse-server:24.12.6.70-alpine"
+port = 8123
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "events", target = "/var/lib/clickhouse" }, { source = "events-logs", target = "/var/log/clickhouse-server" }]
+probe = { kind = "http", path = "/ping" }
+stop_grace_secs = 60
+
+[services.env]
+CLICKHOUSE_DB = "plausible_events_db"
+CLICKHOUSE_USER = "plausible"
+
+[services.secret_env]
+CLICKHOUSE_PASSWORD = "${secret.clickhouse_password}"
+
+[services.connection]
+scheme = "clickhouse"
+user = "plausible"
+password = "clickhouse_password"
+database = "plausible_events_db"
+
+[[services]]
+name = "plausible"
+image = "ghcr.io/plausible/community-edition:v3.2.2"
+port = 8000
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = ["db", "events"]
+command = ["sh", "-c", "/entrypoint.sh db createdb && /entrypoint.sh db migrate && /entrypoint.sh run"]
+volumes = [{ source = "data", target = "/var/lib/plausible" }]
+probe = { kind = "http", path = "/api/system/health/live" }
+
+[services.env]
+BASE_URL = "https://${domain}"
+TMPDIR = "/var/lib/plausible/tmp"
+HTTP_PORT = "8000"
+
+[services.secret_env]
+SECRET_KEY_BASE = "${secret.secret_key_base}"
+DATABASE_URL = "postgres://plausible:${secret.db_password}@db:5432/plausible_db"
+CLICKHOUSE_DATABASE_URL = "http://plausible:${secret.clickhouse_password}@events:8123/plausible_events_db"

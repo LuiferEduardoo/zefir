@@ -1,0 +1,79 @@
+# The owner account is created in the web UI on first visit.
+
+id = "n8n"
+name = "n8n"
+category = "automation"
+website = "https://n8n.io"
+docs = "https://docs.n8n.io/hosting/installation/server-setups/docker-compose/"
+tags = ["workflow", "automation", "postgres"]
+
+[description]
+en = "Fair-code workflow automation platform with hundreds of integrations, backed by PostgreSQL."
+es = "Plataforma de automatización de flujos de trabajo con cientos de integraciones, con PostgreSQL."
+
+[notes]
+en = "Create the owner account in the web UI right after deploying. Keep the generated encryption key: credentials cannot be restored without it."
+es = "Crea la cuenta de propietario en la interfaz web justo después de desplegar. Guarda la clave de cifrado generada: sin ella no se recuperan las credenciales."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.encryption_key]
+length = 64
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "postgres:18.7"
+port = 5432
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "db", target = "/var/lib/postgresql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+POSTGRES_USER = "n8n"
+POSTGRES_DB = "n8n"
+
+[services.secret_env]
+POSTGRES_PASSWORD = "${secret.db_password}"
+
+[services.connection]
+scheme = "postgresql"
+user = "n8n"
+password = "db_password"
+database = "n8n"
+
+[[services]]
+name = "n8n"
+image = "n8nio/n8n:3.7.4"
+port = 5678
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = ["db"]
+volumes = [{ source = "data", target = "/home/node/.n8n" }]
+probe = { kind = "http", path = "/healthz" }
+stop_grace_secs = 30
+
+[services.env]
+NODE_ENV = "production"
+N8N_HOST = "${domain}"
+N8N_PORT = "5678"
+N8N_PROTOCOL = "https"
+N8N_EDITOR_BASE_URL = "https://${domain}"
+N8N_WEBHOOK_URL = "https://${domain}/"
+N8N_PROXY_HOPS = "1"
+DB_TYPE = "postgresdb"
+DB_POSTGRESDB_HOST = "db"
+DB_POSTGRESDB_PORT = "5432"
+DB_POSTGRESDB_DATABASE = "n8n"
+DB_POSTGRESDB_USER = "n8n"
+
+[services.secret_env]
+DB_POSTGRESDB_PASSWORD = "${secret.db_password}"
+N8N_ENCRYPTION_KEY = "${secret.encryption_key}"

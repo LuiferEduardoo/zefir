@@ -1,0 +1,63 @@
+//! The template files compiled into the binary. A test checks that every
+//! `catalog/*.toml` file is listed here.
+
+/// `(id, TOML source)` of every embedded template.
+pub(super) const FILES: &[(&str, &str)] = &[
+    (
+        "activepieces",
+        include_str!("../../catalog/activepieces.toml"),
+    ),
+    ("adminer", include_str!("../../catalog/adminer.toml")),
+    ("baserow", include_str!("../../catalog/baserow.toml")),
+    ("clickhouse", include_str!("../../catalog/clickhouse.toml")),
+    ("directus", include_str!("../../catalog/directus.toml")),
+    ("docmost", include_str!("../../catalog/docmost.toml")),
+    ("forgejo", include_str!("../../catalog/forgejo.toml")),
+    ("ghost", include_str!("../../catalog/ghost.toml")),
+    ("gitea", include_str!("../../catalog/gitea.toml")),
+    ("gotify", include_str!("../../catalog/gotify.toml")),
+    ("grafana", include_str!("../../catalog/grafana.toml")),
+    ("it-tools", include_str!("../../catalog/it-tools.toml")),
+    ("keycloak", include_str!("../../catalog/keycloak.toml")),
+    ("linkding", include_str!("../../catalog/linkding.toml")),
+    ("listmonk", include_str!("../../catalog/listmonk.toml")),
+    ("mariadb", include_str!("../../catalog/mariadb.toml")),
+    ("mattermost", include_str!("../../catalog/mattermost.toml")),
+    (
+        "meilisearch",
+        include_str!("../../catalog/meilisearch.toml"),
+    ),
+    ("memos", include_str!("../../catalog/memos.toml")),
+    ("metabase", include_str!("../../catalog/metabase.toml")),
+    ("mongodb", include_str!("../../catalog/mongodb.toml")),
+    ("mysql", include_str!("../../catalog/mysql.toml")),
+    ("n8n", include_str!("../../catalog/n8n.toml")),
+    ("nextcloud", include_str!("../../catalog/nextcloud.toml")),
+    ("nocodb", include_str!("../../catalog/nocodb.toml")),
+    ("ntfy", include_str!("../../catalog/ntfy.toml")),
+    ("ollama", include_str!("../../catalog/ollama.toml")),
+    ("open-webui", include_str!("../../catalog/open-webui.toml")),
+    ("pgadmin", include_str!("../../catalog/pgadmin.toml")),
+    ("plausible", include_str!("../../catalog/plausible.toml")),
+    ("postgresql", include_str!("../../catalog/postgresql.toml")),
+    ("prometheus", include_str!("../../catalog/prometheus.toml")),
+    ("rabbitmq", include_str!("../../catalog/rabbitmq.toml")),
+    ("redis", include_str!("../../catalog/redis.toml")),
+    ("searxng", include_str!("../../catalog/searxng.toml")),
+    (
+        "stirling-pdf",
+        include_str!("../../catalog/stirling-pdf.toml"),
+    ),
+    ("typesense", include_str!("../../catalog/typesense.toml")),
+    (
+        "uptime-kuma",
+        include_str!("../../catalog/uptime-kuma.toml"),
+    ),
+    ("valkey", include_str!("../../catalog/valkey.toml")),
+    (
+        "vaultwarden",
+        include_str!("../../catalog/vaultwarden.toml"),
+    ),
+    ("wikijs", include_str!("../../catalog/wikijs.toml")),
+    ("wordpress", include_str!("../../catalog/wordpress.toml")),
+];

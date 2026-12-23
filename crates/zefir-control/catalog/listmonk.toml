@@ -1,0 +1,76 @@
+# Admin 'admin' is created from the generated password on the first start only.
+# Set Settings > General > Root URL to https://<domain> and an SMTP server in the UI after install.
+
+id = "listmonk"
+name = "listmonk"
+category = "communication"
+website = "https://listmonk.app"
+docs = "https://github.com/knadh/listmonk/blob/v6.2.0/docker-compose.yml"
+tags = ["newsletter", "mailing-list", "email", "postgres"]
+
+[description]
+en = "Self-hosted newsletter and mailing list manager, backed by PostgreSQL."
+es = "Gestor autoalojado de newsletters y listas de correo, con PostgreSQL."
+
+[notes]
+en = "Sign in as `admin` with the generated `admin_password`, shown once after creation. Then set the root URL and an SMTP server in Settings."
+es = "Inicia sesión como `admin` con la contraseña generada `admin_password`, que se muestra una sola vez tras la creación. Después define la URL raíz y un servidor SMTP en Ajustes."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.admin_password]
+length = 24
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "postgres:18.7"
+port = 5432
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "db", target = "/var/lib/postgresql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+POSTGRES_USER = "listmonk"
+POSTGRES_DB = "listmonk"
+
+[services.secret_env]
+POSTGRES_PASSWORD = "${secret.db_password}"
+
+[services.connection]
+scheme = "postgresql"
+user = "listmonk"
+password = "db_password"
+database = "listmonk"
+
+[[services]]
+name = "listmonk"
+image = "listmonk/listmonk:v6.2.0"
+port = 9000
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = ["db"]
+command = ["sh", "-c", "./listmonk --install --idempotent --yes --config '' && ./listmonk --upgrade --yes --config '' && ./listmonk --config ''"]
+volumes = [{ source = "uploads", target = "/listmonk/uploads" }]
+probe = { kind = "http", path = "/health" }
+
+[services.env]
+LISTMONK_app__address = "0.0.0.0:9000"
+LISTMONK_db__host = "db"
+LISTMONK_db__port = "5432"
+LISTMONK_db__user = "listmonk"
+LISTMONK_db__database = "listmonk"
+LISTMONK_db__ssl_mode = "disable"
+LISTMONK_ADMIN_USER = "admin"
+TZ = "Etc/UTC"
+
+[services.secret_env]
+LISTMONK_db__password = "${secret.db_password}"
+LISTMONK_ADMIN_PASSWORD = "${secret.admin_password}"

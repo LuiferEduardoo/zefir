@@ -1,0 +1,78 @@
+# Production mode ('start') with TLS terminated at the edge proxy. The bootstrap admin is temporary:
+# create a permanent admin in the master realm, then delete it. The admin console is served on the public domain.
+
+id = "keycloak"
+name = "Keycloak"
+category = "security"
+website = "https://www.keycloak.org"
+docs = "https://www.keycloak.org/server/containers"
+tags = ["sso", "identity", "oidc", "saml", "postgres"]
+
+[description]
+en = "Open-source identity and access management with SSO, OIDC and SAML, backed by PostgreSQL."
+es = "Gestión de identidades y accesos de código abierto con SSO, OIDC y SAML, con PostgreSQL."
+
+[notes]
+en = "Sign in as `admin` with the generated `admin_password`, shown once after creation. It is a temporary bootstrap admin: create a permanent one in the master realm, then delete it."
+es = "Inicia sesión como `admin` con la contraseña generada `admin_password`, que se muestra una sola vez tras la creación. Es un administrador temporal: crea uno permanente en el realm master y luego bórralo."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.admin_password]
+length = 24
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "postgres:18.7"
+port = 5432
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "db", target = "/var/lib/postgresql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+POSTGRES_USER = "keycloak"
+POSTGRES_DB = "keycloak"
+
+[services.secret_env]
+POSTGRES_PASSWORD = "${secret.db_password}"
+
+[services.connection]
+scheme = "postgresql"
+user = "keycloak"
+password = "db_password"
+database = "keycloak"
+
+[[services]]
+name = "keycloak"
+image = "quay.io/keycloak/keycloak:26.8.4"
+port = 8080
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = ["db"]
+command = ["start"]
+volumes = []
+probe = { kind = "http", path = "/health/ready", port = 9000 }
+stop_grace_secs = 30
+
+[services.env]
+KC_DB = "postgres"
+KC_DB_URL = "jdbc:postgresql://db:5432/keycloak"
+KC_DB_USERNAME = "keycloak"
+KC_HOSTNAME = "https://${domain}"
+KC_HTTP_ENABLED = "true"
+KC_HTTP_PORT = "8080"
+KC_PROXY_HEADERS = "xforwarded"
+KC_HEALTH_ENABLED = "true"
+KC_BOOTSTRAP_ADMIN_USERNAME = "admin"
+
+[services.secret_env]
+KC_DB_PASSWORD = "${secret.db_password}"
+KC_BOOTSTRAP_ADMIN_PASSWORD = "${secret.admin_password}"

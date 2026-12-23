@@ -1,0 +1,28 @@
+id = "memos"
+name = "Memos"
+category = "productivity"
+website = "https://usememos.com"
+docs = "https://usememos.com/docs/installation/docker"
+tags = ["notes", "markdown", "journal"]
+
+[description]
+en = "Privacy-first, lightweight note-taking service with Markdown."
+es = "Servicio ligero de notas en Markdown centrado en la privacidad."
+
+[notes]
+en = "The first account created in the web UI becomes the administrator: create it right after deploying."
+es = "La primera cuenta creada en la interfaz web es la de administrador: créala justo después de desplegar."
+
+# MEMOS_INSTANCE_URL is intentionally unset: per the docs, setting it on a fresh
+# instance initializes public access; leaving it unset keeps the instance private.
+[[services]]
+name = "memos"
+image = "neosmemo/memos:26.11.3"
+port = 5230
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = []
+volumes = [{ source = "data", target = "/var/opt/memos" }]
+probe = { kind = "http", path = "/healthz" }
+stop_grace_secs = 30

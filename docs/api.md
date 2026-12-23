@@ -388,6 +388,41 @@ A credential: `{"host": "ghcr.io", "username": "acme-bot", "created_at",
 password. Changes apply at the next deployment (or rollback) of an image of
 that registry. Audited as `registry.set` and `registry.delete`.
 
+## Service catalog
+
+One-click templates (`admin` scope for every route). See [catalog](catalog.md).
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| `GET` | `/templates` | | `200` list, sorted by name |
+| `GET` | `/templates/{id}` | | `200` template; `404` when unknown |
+
+A template:
+
+```json
+{
+  "id": "wordpress", "name": "WordPress", "category": "cms",
+  "description": { "en": "…", "es": "…" },
+  "notes": { "en": "…", "es": "…" },
+  "website": "https://wordpress.org", "docs": "https://hub.docker.com/_/wordpress",
+  "tags": ["blog", "php"],
+  "needs_domain": true,
+  "inputs": [{ "key": "admin_email", "kind": "email", "label": { "en": "…", "es": "…" },
+               "required": true, "default": null }],
+  "secrets": ["db_password", "…"],
+  "services": [
+    { "name": "db", "image": "mysql:8.4.13", "port": 3306, "public": false,
+      "depends_on": [], "connection": "mysql" },
+    { "name": "web", "image": "wordpress:7.2.0-php8.3-apache", "port": 80,
+      "public": true, "depends_on": ["db"], "connection": null }
+  ]
+}
+```
+
+`needs_domain` is `true` when the template has a public service; `secrets` are
+the names of the values generated at instantiation (never values);
+`connection` is the URL scheme of a service clients connect to.
+
 ## Deployments and releases
 
 | Method | Path | Body | Response |

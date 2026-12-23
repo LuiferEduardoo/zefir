@@ -1,0 +1,43 @@
+id = "clickhouse"
+name = "ClickHouse"
+category = "database"
+website = "https://clickhouse.com"
+docs = "https://hub.docker.com/r/clickhouse/clickhouse-server"
+tags = ["olap", "analytics", "columnar", "sql"]
+
+[description]
+en = "Fast column-oriented database for real-time analytics."
+es = "Base de datos columnar muy rápida para analítica en tiempo real."
+
+[notes]
+en = "Internal only. Other services of the project use the HTTP interface at `clickhouse:8123` with user `app`."
+es = "Solo interno. Los demás servicios del proyecto usan la interfaz HTTP en `clickhouse:8123` con el usuario `app`."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "clickhouse"
+image = "clickhouse/clickhouse-server:26.12.4.14"
+port = 8123
+public = false
+strategy = "stop-first"
+tier = "critical"
+volumes = [{ source = "data", target = "/var/lib/clickhouse" }]
+probe = { kind = "http", path = "/ping" }
+stop_grace_secs = 30
+
+[services.env]
+CLICKHOUSE_USER = "app"
+CLICKHOUSE_DB = "app"
+CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT = "1"
+
+[services.secret_env]
+CLICKHOUSE_PASSWORD = "${secret.db_password}"
+
+[services.connection]
+scheme = "clickhouse"
+user = "app"
+password = "db_password"
+database = "app"

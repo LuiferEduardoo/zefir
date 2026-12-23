@@ -1,0 +1,47 @@
+id = "mysql"
+name = "MySQL"
+category = "database"
+website = "https://www.mysql.com"
+docs = "https://hub.docker.com/_/mysql"
+tags = ["sql", "relational"]
+
+[description]
+en = "The widely used open-source relational database, on its long-term support release."
+es = "La popular base de datos relacional de código abierto, en su versión de soporte extendido."
+
+[notes]
+en = "Internal only: reachable by the other services of the project as `db:3306`."
+es = "Solo interno: accesible por los demás servicios del proyecto como `db:3306`."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.root_password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "mysql:9.7.4"
+port = 3306
+public = false
+strategy = "stop-first"
+tier = "critical"
+volumes = [{ source = "data", target = "/var/lib/mysql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+MYSQL_DATABASE = "app"
+MYSQL_USER = "app"
+
+[services.secret_env]
+MYSQL_PASSWORD = "${secret.db_password}"
+MYSQL_ROOT_PASSWORD = "${secret.root_password}"
+
+[services.connection]
+scheme = "mysql"
+user = "app"
+password = "db_password"
+database = "app"

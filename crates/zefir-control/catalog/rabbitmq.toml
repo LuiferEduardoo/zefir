@@ -1,0 +1,45 @@
+id = "rabbitmq"
+name = "RabbitMQ"
+category = "messaging"
+website = "https://www.rabbitmq.com"
+docs = "https://hub.docker.com/_/rabbitmq"
+tags = ["amqp", "queue", "broker"]
+
+[description]
+en = "Message broker speaking AMQP, with the management web UI on your domain."
+es = "Broker de mensajes AMQP, con la interfaz web de administración en tu dominio."
+
+[notes]
+en = "Sign in to the management UI as `admin` with the generated `password`, shown once after creation. AMQP is internal: `rabbitmq:5672`."
+es = "Inicia sesión en la interfaz de administración como `admin` con la contraseña generada `password`, que se muestra una sola vez. AMQP es interno: `rabbitmq:5672`."
+
+[secrets.password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "rabbitmq"
+image = "rabbitmq:4.4.2-management"
+# Management UI (HTTP). AMQP listens on 5672 and is reachable by other services as rabbitmq:5672.
+port = 15672
+public = true
+strategy = "stop-first"
+tier = "critical"
+volumes = [{ source = "data", target = "/var/lib/rabbitmq" }]
+probe = { kind = "http", path = "/" }
+stop_grace_secs = 30
+
+[services.env]
+# RabbitMQ stores data under its node name, which defaults to the (random) container hostname.
+# A fixed node name keeps the same data directory across container re-creations.
+RABBITMQ_NODENAME = "rabbit@localhost"
+RABBITMQ_DEFAULT_USER = "admin"
+
+[services.secret_env]
+RABBITMQ_DEFAULT_PASS = "${secret.password}"
+
+[services.connection]
+scheme = "amqp"
+user = "admin"
+password = "password"
+port = 5672

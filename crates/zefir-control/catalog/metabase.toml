@@ -1,0 +1,73 @@
+# The admin account is created in the setup wizard on first visit.
+
+id = "metabase"
+name = "Metabase"
+category = "analytics"
+website = "https://www.metabase.com"
+docs = "https://www.metabase.com/docs/latest/installation-and-operation/running-metabase-on-docker"
+tags = ["bi", "dashboards", "sql", "postgres"]
+
+[description]
+en = "Open-source business intelligence: dashboards and questions over your databases, with a PostgreSQL app database."
+es = "Inteligencia de negocio de código abierto: paneles y consultas sobre tus bases de datos, con PostgreSQL como base interna."
+
+[notes]
+en = "Create the admin account in the setup wizard right after deploying."
+es = "Crea la cuenta de administrador en el asistente de configuración justo después de desplegar."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.encryption_key]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "postgres:18.7"
+port = 5432
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "db", target = "/var/lib/postgresql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+POSTGRES_USER = "metabase"
+POSTGRES_DB = "metabase"
+
+[services.secret_env]
+POSTGRES_PASSWORD = "${secret.db_password}"
+
+[services.connection]
+scheme = "postgresql"
+user = "metabase"
+password = "db_password"
+database = "metabase"
+
+[[services]]
+name = "metabase"
+image = "metabase/metabase:v0.66.3.1"
+port = 3000
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = ["db"]
+volumes = []
+probe = { kind = "http", path = "/api/health" }
+stop_grace_secs = 30
+
+[services.env]
+MB_DB_TYPE = "postgres"
+MB_DB_HOST = "db"
+MB_DB_PORT = "5432"
+MB_DB_DBNAME = "metabase"
+MB_DB_USER = "metabase"
+MB_SITE_URL = "https://${domain}"
+
+[services.secret_env]
+MB_DB_PASS = "${secret.db_password}"
+MB_ENCRYPTION_SECRET_KEY = "${secret.encryption_key}"

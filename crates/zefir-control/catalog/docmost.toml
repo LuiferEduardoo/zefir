@@ -1,0 +1,85 @@
+# Workspace and owner account are created on the setup page on first visit.
+# Redis runs without a password on the private project network. Email invites need SMTP env (not set).
+
+id = "docmost"
+name = "Docmost"
+category = "productivity"
+website = "https://docmost.com"
+docs = "https://docmost.com/docs/installation"
+tags = ["wiki", "docs", "collaboration", "postgres", "redis"]
+
+[description]
+en = "Open-source collaborative wiki and documentation software (Confluence/Notion alternative)."
+es = "Wiki colaborativa y software de documentación de código abierto (alternativa a Confluence/Notion)."
+
+[notes]
+en = "Create the workspace and its owner on the setup page right after deploying. Email invitations need SMTP settings."
+es = "Crea el espacio de trabajo y su propietario en la página de configuración justo después de desplegar. Las invitaciones por correo necesitan SMTP."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.app_secret]
+length = 64
+charset = "hex"
+
+[[services]]
+name = "db"
+image = "postgres:18.7"
+port = 5432
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "db", target = "/var/lib/postgresql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+POSTGRES_USER = "docmost"
+POSTGRES_DB = "docmost"
+
+[services.secret_env]
+POSTGRES_PASSWORD = "${secret.db_password}"
+
+[services.connection]
+scheme = "postgresql"
+user = "docmost"
+password = "db_password"
+database = "docmost"
+
+[[services]]
+name = "redis"
+image = "redis:8.12.2"
+port = 6379
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+command = ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+volumes = [{ source = "redis", target = "/data" }]
+probe = { kind = "tcp" }
+
+[services.connection]
+scheme = "redis"
+
+[[services]]
+name = "docmost"
+image = "docmost/docmost:0.98.2"
+port = 3000
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = ["db", "redis"]
+volumes = [{ source = "storage", target = "/app/data/storage" }]
+probe = { kind = "http", path = "/api/health" }
+stop_grace_secs = 30
+
+[services.env]
+APP_URL = "https://${domain}"
+REDIS_URL = "redis://redis:6379"
+
+[services.secret_env]
+APP_SECRET = "${secret.app_secret}"
+DATABASE_URL = "postgresql://docmost:${secret.db_password}@db:5432/docmost"

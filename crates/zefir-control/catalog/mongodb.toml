@@ -1,0 +1,40 @@
+id = "mongodb"
+name = "MongoDB"
+category = "database"
+website = "https://www.mongodb.com"
+docs = "https://hub.docker.com/_/mongo"
+tags = ["nosql", "document"]
+
+[description]
+en = "Document database that stores flexible JSON-like records."
+es = "Base de datos documental que guarda registros flexibles similares a JSON."
+
+[notes]
+en = "Internal only. The root user `admin` lives in the `admin` database: clients connect with `authSource=admin`."
+es = "Solo interno. El usuario root `admin` vive en la base `admin`: los clientes se conectan con `authSource=admin`."
+
+[secrets.root_password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "mongo"
+image = "mongo:9.0.9-resolute"
+port = 27017
+public = false
+strategy = "stop-first"
+tier = "critical"
+volumes = [{ source = "data", target = "/data/db" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+MONGO_INITDB_ROOT_USERNAME = "admin"
+
+[services.secret_env]
+MONGO_INITDB_ROOT_PASSWORD = "${secret.root_password}"
+
+[services.connection]
+scheme = "mongodb"
+user = "admin"
+password = "root_password"

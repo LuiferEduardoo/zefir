@@ -53,7 +53,7 @@ use zefir_domain::{
 use self::auth::Client;
 use self::dto::{
     DeploymentDto, EventDto, ProjectDto, RegistryDto, ReleaseDto, RolloutDto, SecretDto,
-    ServiceDto, ServiceRefDto,
+    ServiceDto, ServiceRefDto, TemplateDto,
 };
 pub use self::error::ApiError;
 use crate::app::{
@@ -239,7 +239,24 @@ fn admin_routes(svc: &str) -> Router<AppState> {
             put(set_registry).delete(delete_registry),
         )
         .route("/audit", get(admin::audit_log))
+        .route("/templates", get(list_templates))
+        .route("/templates/{id}", get(get_template))
         .route_layer(middleware::from_fn_with_state(Scope::Admin, require_scope))
+}
+
+/// `GET /templates`: the service catalog.
+async fn list_templates(State(app): State<AppState>) -> ApiResult<Json<Vec<TemplateDto>>> {
+    Ok(Json(
+        app.templates()?.iter().map(TemplateDto::from).collect(),
+    ))
+}
+
+/// `GET /templates/{id}`.
+async fn get_template(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<TemplateDto>> {
+    Ok(Json(TemplateDto::from(app.template(&id)?)))
 }
 
 /// Authenticates the request (`401` otherwise) by its bearer token or, without

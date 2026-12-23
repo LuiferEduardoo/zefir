@@ -1,0 +1,100 @@
+# Redis runs without a password; it is reachable only on the private project network.
+# Single container runs API and worker (AP_CONTAINER_TYPE=WORKER_AND_APP). First user signs up in the UI.
+
+id = "activepieces"
+name = "Activepieces"
+category = "automation"
+website = "https://www.activepieces.com"
+docs = "https://www.activepieces.com/docs/install/options/docker-compose"
+tags = ["workflow", "automation", "postgres", "redis"]
+
+[description]
+en = "Open-source no-code business automation (Zapier alternative), backed by PostgreSQL and Redis."
+es = "Automatización de procesos sin código y de código abierto (alternativa a Zapier), con PostgreSQL y Redis."
+
+[notes]
+en = "The first account created in the web UI becomes the administrator: create it right after deploying."
+es = "La primera cuenta creada en la interfaz web es la de administrador: créala justo después de desplegar."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.encryption_key]
+length = 32
+charset = "hex"
+
+[secrets.jwt_secret]
+length = 64
+charset = "hex"
+
+[[services]]
+name = "db"
+image = "pgvector/pgvector:1.0.0-pg18"
+port = 5432
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "db", target = "/var/lib/postgresql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+POSTGRES_USER = "activepieces"
+POSTGRES_DB = "activepieces"
+
+[services.secret_env]
+POSTGRES_PASSWORD = "${secret.db_password}"
+
+[services.connection]
+scheme = "postgresql"
+user = "activepieces"
+password = "db_password"
+database = "activepieces"
+
+[[services]]
+name = "redis"
+image = "redis:8.12.2"
+port = 6379
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "redis", target = "/data" }]
+probe = { kind = "tcp" }
+
+[services.connection]
+scheme = "redis"
+
+[[services]]
+name = "app"
+image = "ghcr.io/activepieces/activepieces:0.95.0"
+port = 80
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = ["db", "redis"]
+volumes = [{ source = "cache", target = "/usr/src/app/cache" }]
+probe = { kind = "http", path = "/api/v1/health" }
+stop_grace_secs = 120
+
+[services.env]
+AP_CONTAINER_TYPE = "WORKER_AND_APP"
+AP_ENVIRONMENT = "prod"
+AP_ENGINE_EXECUTABLE_PATH = "dist/packages/engine/main.js"
+AP_FRONTEND_URL = "https://${domain}"
+AP_EXECUTION_MODE = "UNSANDBOXED"
+AP_POSTGRES_HOST = "db"
+AP_POSTGRES_PORT = "5432"
+AP_POSTGRES_DATABASE = "activepieces"
+AP_POSTGRES_USERNAME = "activepieces"
+AP_REDIS_HOST = "redis"
+AP_REDIS_PORT = "6379"
+AP_FLOW_TIMEOUT_SECONDS = "600"
+AP_TELEMETRY_ENABLED = "false"
+
+[services.secret_env]
+AP_POSTGRES_PASSWORD = "${secret.db_password}"
+AP_ENCRYPTION_KEY = "${secret.encryption_key}"
+AP_JWT_SECRET = "${secret.jwt_secret}"

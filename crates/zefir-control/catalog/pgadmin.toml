@@ -1,0 +1,42 @@
+id = "pgadmin"
+name = "pgAdmin"
+category = "admin"
+website = "https://www.pgadmin.org"
+docs = "https://www.pgadmin.org/docs/pgadmin4/latest/container_deployment.html"
+tags = ["postgres", "database", "gui"]
+
+[description]
+en = "Feature-rich web administration tool for PostgreSQL."
+es = "Herramienta web de administración completa para PostgreSQL."
+
+[notes]
+en = "Sign in with the admin email you entered and the generated `admin_password`, shown once after creation. It reaches databases of its own project only."
+es = "Inicia sesión con el correo de administrador indicado y la contraseña generada `admin_password`, que se muestra una sola vez. Solo alcanza bases de datos de su propio proyecto."
+
+[[inputs]]
+key = "admin_email"
+kind = "email"
+label = { en = "Admin email", es = "Correo del administrador" }
+
+[secrets.admin_password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "pgadmin"
+image = "dpage/pgadmin4:9.20.0"
+port = 8080
+public = true
+strategy = "stop-first"
+tier = "normal"
+volumes = [{ source = "data", target = "/var/lib/pgadmin" }]
+probe = { kind = "http", path = "/misc/ping" }
+
+[services.env]
+PGADMIN_DEFAULT_EMAIL = "${input.admin_email}"
+# Unprivileged port, so the non-root pgadmin user never needs to bind below 1024.
+PGADMIN_LISTEN_PORT = "8080"
+PGADMIN_LISTEN_ADDRESS = "0.0.0.0"
+
+[services.secret_env]
+PGADMIN_DEFAULT_PASSWORD = "${secret.admin_password}"

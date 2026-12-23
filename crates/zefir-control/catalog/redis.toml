@@ -1,0 +1,41 @@
+id = "redis"
+name = "Redis"
+category = "database"
+website = "https://redis.io"
+docs = "https://hub.docker.com/_/redis"
+tags = ["cache", "key-value", "queue"]
+
+[description]
+en = "In-memory key-value store for caching, queues and sessions, with a generated password and persistence."
+es = "Almacén clave-valor en memoria para caché, colas y sesiones, con contraseña generada y persistencia."
+
+[notes]
+en = "Internal only: reachable by the other services of the project as `redis:6379`, with the generated password."
+es = "Solo interno: accesible por los demás servicios del proyecto como `redis:6379`, con la contraseña generada."
+
+[secrets.password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "redis"
+image = "redis:8.12.2"
+port = 6379
+public = false
+strategy = "stop-first"
+tier = "critical"
+# The official image reads no password variable: the shell expands the sealed
+# REDIS_PASSWORD at start (so the password never appears in the plain command)
+# and hands over to the image entrypoint, which drops root privileges.
+command = ["sh", "-c", "exec docker-entrypoint.sh redis-server --appendonly yes --requirepass \"$REDIS_PASSWORD\""]
+volumes = [{ source = "data", target = "/data" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.secret_env]
+REDIS_PASSWORD = "${secret.password}"
+
+[services.connection]
+scheme = "redis"
+user = "default"
+password = "password"

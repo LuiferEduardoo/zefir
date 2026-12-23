@@ -1,0 +1,84 @@
+# The first user who signs up in the UI becomes super admin.
+# Redis (cache only) runs without a password on the private project network.
+
+id = "nocodb"
+name = "NocoDB"
+category = "productivity"
+website = "https://nocodb.com"
+docs = "https://nocodb.com/docs/self-hosting/environment-variables"
+tags = ["database", "spreadsheet", "airtable", "postgres", "redis"]
+
+[description]
+en = "Open-source Airtable alternative that turns a database into a smart spreadsheet, backed by PostgreSQL."
+es = "Alternativa de código abierto a Airtable que convierte una base de datos en una hoja de cálculo inteligente, con PostgreSQL."
+
+[notes]
+en = "The first account created in the web UI becomes the administrator: create it right after deploying."
+es = "La primera cuenta creada en la interfaz web es la de administrador: créala justo después de desplegar."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.jwt_secret]
+length = 64
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "postgres:18.7"
+port = 5432
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "db", target = "/var/lib/postgresql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+POSTGRES_USER = "nocodb"
+POSTGRES_DB = "nocodb"
+
+[services.secret_env]
+POSTGRES_PASSWORD = "${secret.db_password}"
+
+[services.connection]
+scheme = "postgresql"
+user = "nocodb"
+password = "db_password"
+database = "nocodb"
+
+[[services]]
+name = "redis"
+image = "redis:8.12.2"
+port = 6379
+public = false
+strategy = "stop-first"
+tier = "normal"
+depends_on = []
+volumes = []
+probe = { kind = "tcp" }
+
+[services.connection]
+scheme = "redis"
+
+[[services]]
+name = "nocodb"
+image = "nocodb/nocodb:2026.12.0"
+port = 8080
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = ["db", "redis"]
+volumes = [{ source = "data", target = "/usr/app/data" }]
+probe = { kind = "http", path = "/api/v1/health" }
+stop_grace_secs = 30
+
+[services.env]
+NC_SITE_URL = "https://${domain}"
+NC_REDIS_URL = "redis://redis:6379"
+
+[services.secret_env]
+NC_DB = "pg://db:5432?u=nocodb&p=${secret.db_password}&d=nocodb"
+NC_AUTH_JWT_SECRET = "${secret.jwt_secret}"

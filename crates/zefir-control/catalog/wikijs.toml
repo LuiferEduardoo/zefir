@@ -1,0 +1,73 @@
+# Wiki.js 3 requires PostgreSQL >= 17. ADMIN_PASS creates admin@example.com on the first start only;
+# change the admin email and set the site URL and 'trust proxy' in the admin area after install.
+
+id = "wikijs"
+name = "Wiki.js"
+category = "productivity"
+website = "https://js.wiki"
+docs = "https://github.com/requarks/wiki/blob/scarlett/dev/packer/files/wiki/compose.yaml"
+tags = ["wiki", "docs", "knowledge-base", "postgres"]
+
+[description]
+en = "Modern, powerful open-source wiki built on Node.js, backed by PostgreSQL."
+es = "Wiki moderna y potente de código abierto construida con Node.js, con PostgreSQL."
+
+[notes]
+en = "Sign in as `admin@example.com` with the generated `admin_password`, shown once after creation. Change the email and set the site URL in the admin area."
+es = "Inicia sesión como `admin@example.com` con la contraseña generada `admin_password`, que se muestra una sola vez tras la creación. Cambia el correo y define la URL del sitio en el área de administración."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.admin_password]
+length = 24
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "postgres:18.7"
+port = 5432
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "db", target = "/var/lib/postgresql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+POSTGRES_USER = "wiki"
+POSTGRES_DB = "wiki"
+
+[services.secret_env]
+POSTGRES_PASSWORD = "${secret.db_password}"
+
+[services.connection]
+scheme = "postgresql"
+user = "wiki"
+password = "db_password"
+database = "wiki"
+
+[[services]]
+name = "wiki"
+image = "ghcr.io/requarks/wiki:3.11.0"
+port = 3000
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = ["db"]
+volumes = [{ source = "data", target = "/wiki/data" }]
+probe = { kind = "http", path = "/_live" }
+stop_grace_secs = 30
+
+[services.env]
+DB_HOST = "db"
+DB_PORT = "5432"
+DB_USER = "wiki"
+DB_NAME = "wiki"
+DB_SSL = "false"
+
+[services.secret_env]
+DB_PASS = "${secret.db_password}"
+ADMIN_PASS = "${secret.admin_password}"

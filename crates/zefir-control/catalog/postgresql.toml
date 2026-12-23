@@ -1,0 +1,43 @@
+id = "postgresql"
+name = "PostgreSQL"
+category = "database"
+website = "https://www.postgresql.org"
+docs = "https://hub.docker.com/_/postgres"
+tags = ["sql", "relational", "postgres"]
+
+[description]
+en = "Powerful open-source relational database with strong SQL compliance and extensibility."
+es = "Potente base de datos relacional de código abierto, con gran compatibilidad SQL y extensible."
+
+[notes]
+en = "Internal only: reachable by the other services of the project as `db:5432`."
+es = "Solo interno: accesible por los demás servicios del proyecto como `db:5432`."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "postgres:18.7-trixie"
+port = 5432
+public = false
+strategy = "stop-first"
+tier = "critical"
+# PostgreSQL 18+ images keep PGDATA at /var/lib/postgresql/<major>/docker and declare the volume at /var/lib/postgresql.
+volumes = [{ source = "data", target = "/var/lib/postgresql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+POSTGRES_USER = "app"
+POSTGRES_DB = "app"
+
+[services.secret_env]
+POSTGRES_PASSWORD = "${secret.db_password}"
+
+[services.connection]
+scheme = "postgresql"
+user = "app"
+password = "db_password"
+database = "app"

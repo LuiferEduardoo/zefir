@@ -1,0 +1,58 @@
+id = "open-webui"
+name = "Open WebUI"
+category = "ai"
+website = "https://openwebui.com"
+docs = "https://docs.openwebui.com/reference/env-configuration"
+tags = ["llm", "chat", "ai", "ollama"]
+
+[description]
+en = "Self-hosted ChatGPT-style interface bundled with an Ollama model server (CPU only)."
+es = "Interfaz de chat estilo ChatGPT autoalojada, junto con un servidor de modelos Ollama (solo CPU)."
+
+[notes]
+en = "Sign in with the admin email you entered and the generated `admin_password`, shown once after creation. Ollama runs on CPU only; the first start downloads a model and can be slow."
+es = "Inicia sesión con el correo de administrador indicado y la contraseña generada `admin_password`, que se muestra una sola vez. Ollama usa solo CPU; el primer arranque descarga un modelo y puede tardar."
+
+[[inputs]]
+key = "admin_email"
+kind = "email"
+label = { en = "Admin email", es = "Correo del administrador" }
+
+[secrets.secret_key]
+length = 48
+charset = "alphanumeric"
+
+[secrets.admin_password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "ollama"
+image = "ollama/ollama:0.40.25"
+port = 11434
+public = false
+strategy = "stop-first"
+tier = "normal"
+volumes = [{ source = "models", target = "/root/.ollama" }]
+probe = { kind = "http", path = "/" }
+
+[[services]]
+name = "webui"
+image = "ghcr.io/open-webui/open-webui:v0.14.3"
+port = 8080
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = ["ollama"]
+volumes = [{ source = "data", target = "/app/backend/data" }]
+probe = { kind = "http", path = "/health" }
+
+[services.env]
+OLLAMA_BASE_URL = "http://ollama:11434"
+WEBUI_URL = "https://${domain}"
+# Creates the admin account on first start and disables open sign-up.
+WEBUI_ADMIN_EMAIL = "${input.admin_email}"
+
+[services.secret_env]
+WEBUI_SECRET_KEY = "${secret.secret_key}"
+WEBUI_ADMIN_PASSWORD = "${secret.admin_password}"

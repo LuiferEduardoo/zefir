@@ -1,0 +1,41 @@
+id = "stirling-pdf"
+name = "Stirling-PDF"
+category = "productivity"
+website = "https://www.stirlingpdf.com"
+docs = "https://docs.stirlingpdf.com/Server/Install/Docker/"
+tags = ["pdf", "ocr", "documents"]
+
+[description]
+en = "Web toolkit to edit, convert, merge, sign, and OCR PDF files."
+es = "Conjunto de herramientas web para editar, convertir, unir, firmar y aplicar OCR a PDF."
+
+[notes]
+en = "Sign in as `admin` with the generated `admin_password`, shown once after creation. The first sign-in opens a setup wizard."
+es = "Inicia sesión como `admin` con la contraseña generada `admin_password`, que se muestra una sola vez tras la creación. El primer inicio de sesión abre un asistente de configuración."
+
+[secrets.admin_password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "stirling-pdf"
+image = "stirlingtools/stirling-pdf:3.6.2"
+port = 8080
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = []
+volumes = [
+  { source = "configs", target = "/configs" },
+  { source = "storage", target = "/storage" },
+]
+probe = { kind = "http", path = "/api/v1/info/status" }
+stop_grace_secs = 30
+
+[services.env]
+SECURITY_ENABLELOGIN = "true"
+SECURITY_INITIALLOGIN_USERNAME = "admin"
+
+[services.secret_env]
+# Used only before the first start, while the user database is empty.
+SECURITY_INITIALLOGIN_PASSWORD = "${secret.admin_password}"

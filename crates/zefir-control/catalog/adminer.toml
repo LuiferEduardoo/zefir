@@ -1,0 +1,23 @@
+id = "adminer"
+name = "Adminer"
+category = "admin"
+website = "https://www.adminer.org"
+docs = "https://hub.docker.com/_/adminer"
+tags = ["database", "gui", "sql"]
+
+[description]
+en = "Lightweight web UI to manage MySQL, MariaDB, PostgreSQL, SQLite and more."
+es = "Interfaz web ligera para administrar MySQL, MariaDB, PostgreSQL, SQLite y más."
+
+[notes]
+en = "Adminer can only reach databases of its own project (connect to them by service name, for example `db`)."
+es = "Adminer solo alcanza las bases de datos de su propio proyecto (conéctate por nombre de servicio, por ejemplo `db`)."
+
+[[services]]
+name = "adminer"
+image = "adminer:6.3.2-standalone"
+port = 8080
+public = true
+strategy = "blue-green"
+tier = "normal"
+probe = { kind = "http", path = "/" }

@@ -1,0 +1,38 @@
+id = "linkding"
+name = "linkding"
+category = "productivity"
+website = "https://linkding.link"
+docs = "https://linkding.link/installation/"
+tags = ["bookmarks", "read-later"]
+
+[description]
+en = "Minimal, fast self-hosted bookmark manager."
+es = "Gestor de marcadores autoalojado, minimalista y rápido."
+
+[notes]
+en = "Sign in as `admin` with the generated `admin_password`, shown once after creation."
+es = "Inicia sesión como `admin` con la contraseña generada `admin_password`, que se muestra una sola vez tras la creación."
+
+[secrets.admin_password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "linkding"
+image = "sissbruecker/linkding:1.47.0"
+port = 9090
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = []
+volumes = [{ source = "data", target = "/etc/linkding/data" }]
+probe = { kind = "http", path = "/health" }
+stop_grace_secs = 30
+
+[services.env]
+LD_SUPERUSER_NAME = "admin"
+LD_CSRF_TRUSTED_ORIGINS = "https://${domain}"
+
+[services.secret_env]
+# Used only when the superuser does not exist yet.
+LD_SUPERUSER_PASSWORD = "${secret.admin_password}"

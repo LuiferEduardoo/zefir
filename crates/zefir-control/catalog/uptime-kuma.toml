@@ -1,0 +1,30 @@
+id = "uptime-kuma"
+name = "Uptime Kuma"
+category = "monitoring"
+website = "https://uptime.kuma.pet"
+docs = "https://github.com/louislam/uptime-kuma/wiki/%F0%9F%94%A7-How-to-Install"
+tags = ["uptime", "status-page", "alerts"]
+
+[description]
+en = "Self-hosted uptime monitor with status pages and notifications."
+es = "Monitor de disponibilidad autoalojado con páginas de estado y notificaciones."
+
+[notes]
+en = "The first account created in the web UI becomes the administrator: create it right after deploying."
+es = "La primera cuenta creada en la interfaz web es la de administrador: créala justo después de desplegar."
+
+[[services]]
+name = "app"
+image = "louislam/uptime-kuma:2.5.13"
+port = 3001
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = []
+volumes = [{ source = "data", target = "/app/data" }]
+probe = { kind = "http", path = "/" }
+stop_grace_secs = 30
+
+[services.env]
+# Use the embedded SQLite database and skip the first-start database selection page.
+UPTIME_KUMA_DB_TYPE = "sqlite"

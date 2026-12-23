@@ -1,0 +1,43 @@
+id = "forgejo"
+name = "Forgejo"
+category = "devtools"
+website = "https://forgejo.org"
+docs = "https://forgejo.org/docs/latest/admin/installation/docker/"
+tags = ["git", "code-hosting", "ci"]
+
+[description]
+en = "Community-governed self-hosted Git forge with SQLite storage (HTTP(S) clone only)."
+es = "Forja Git autoalojada y gobernada por la comunidad, con almacenamiento SQLite (clonado solo por HTTP(S))."
+
+[notes]
+en = "The first account created in the web UI becomes the administrator: create it right after deploying. Then set FORGEJO__service__DISABLE_REGISTRATION=true. Clone over HTTPS (no SSH)."
+es = "La primera cuenta creada en la interfaz web es la de administrador: créala justo después de desplegar. Después define FORGEJO__service__DISABLE_REGISTRATION=true. Clona por HTTPS (sin SSH)."
+
+[secrets.secret_key]
+length = 64
+charset = "alphanumeric"
+
+# Rootful image: its entrypoint fixes ownership of /data, so a named volume works as is.
+# SSH is disabled because Zefir only routes HTTP; clone and push over HTTPS.
+[[services]]
+name = "forgejo"
+image = "codeberg.org/forgejo/forgejo:17.0.4"
+port = 3000
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = []
+volumes = [{ source = "data", target = "/data" }]
+probe = { kind = "http", path = "/api/healthz" }
+stop_grace_secs = 30
+
+[services.env]
+FORGEJO__database__DB_TYPE = "sqlite3"
+FORGEJO__server__DOMAIN = "${domain}"
+FORGEJO__server__ROOT_URL = "https://${domain}/"
+FORGEJO__server__DISABLE_SSH = "true"
+# Skip the web installer; the first account registered becomes the administrator.
+FORGEJO__security__INSTALL_LOCK = "true"
+
+[services.secret_env]
+FORGEJO__security__SECRET_KEY = "${secret.secret_key}"

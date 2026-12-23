@@ -1,0 +1,26 @@
+id = "it-tools"
+name = "IT-Tools"
+category = "devtools"
+website = "https://it-tools.tech"
+docs = "https://github.com/CorentinTh/it-tools"
+tags = ["utilities", "converters", "developer"]
+
+[description]
+en = "Collection of handy online tools for developers, served as a static site."
+es = "Colección de herramientas en línea para desarrolladores, servida como sitio estático."
+
+[notes]
+en = "Stateless: no account, nothing stored."
+es = "Sin estado: sin cuentas, no guarda nada."
+
+# Static site with no state: safe for zero-downtime blue-green deploys.
+[[services]]
+name = "it-tools"
+image = "corentinth/it-tools:2024.10.22-7ca5933"
+port = 80
+public = true
+strategy = "blue-green"
+tier = "expendable"
+depends_on = []
+volumes = []
+probe = { kind = "http", path = "/" }

@@ -1,0 +1,33 @@
+id = "ntfy"
+name = "ntfy"
+category = "messaging"
+website = "https://ntfy.sh"
+docs = "https://docs.ntfy.sh/install/"
+tags = ["notifications", "push", "pubsub"]
+
+[description]
+en = "Simple HTTP-based pub-sub push notification service."
+es = "Servicio sencillo de notificaciones push publicar-suscribir basado en HTTP."
+
+[notes]
+en = "Anyone can publish and subscribe to topics, as in ntfy's default configuration; pick unguessable topic names."
+es = "Cualquiera puede publicar y suscribirse a temas, como en la configuración por defecto de ntfy; usa nombres de tema difíciles de adivinar."
+
+[[services]]
+name = "ntfy"
+image = "binwiederhier/ntfy:v2.39.0"
+port = 80
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = []
+command = ["serve"]
+volumes = [{ source = "cache", target = "/var/cache/ntfy" }]
+probe = { kind = "http", path = "/v1/health" }
+stop_grace_secs = 30
+
+[services.env]
+NTFY_BASE_URL = "https://${domain}"
+NTFY_BEHIND_PROXY = "true"
+NTFY_CACHE_FILE = "/var/cache/ntfy/cache.db"
+NTFY_ATTACHMENT_CACHE_DIR = "/var/cache/ntfy/attachments"

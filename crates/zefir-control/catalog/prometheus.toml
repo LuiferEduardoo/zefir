@@ -1,0 +1,29 @@
+id = "prometheus"
+name = "Prometheus"
+category = "monitoring"
+website = "https://prometheus.io"
+docs = "https://prometheus.io/docs/prometheus/latest/installation/"
+tags = ["metrics", "time-series", "observability"]
+
+[description]
+en = "Metrics collection and time-series database, reachable only inside the project (it has no built-in authentication)."
+es = "Recolección de métricas y base de datos de series temporales, accesible solo dentro del proyecto (no tiene autenticación propia)."
+
+[notes]
+en = "Internal only (Prometheus has no authentication): services of the project, such as Grafana, reach it at `http://prometheus:9090`."
+es = "Solo interno (Prometheus no tiene autenticación): los servicios del proyecto, como Grafana, lo alcanzan en `http://prometheus:9090`."
+
+# Internal on purpose: Prometheus has no built-in authentication, so it is never
+# routed to a public domain. Other services of the project (e.g. Grafana) reach it at
+# http://prometheus:9090. The image's default config scrapes Prometheus itself.
+[[services]]
+name = "prometheus"
+image = "prom/prometheus:v3.17.0"
+port = 9090
+public = false
+strategy = "stop-first"
+tier = "normal"
+depends_on = []
+volumes = [{ source = "data", target = "/prometheus" }]
+probe = { kind = "http", path = "/-/healthy" }
+stop_grace_secs = 60

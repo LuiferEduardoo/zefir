@@ -1,0 +1,35 @@
+id = "typesense"
+name = "Typesense"
+category = "search"
+website = "https://typesense.org"
+docs = "https://typesense.org/docs/30.2/api/server-configuration.html"
+tags = ["search", "full-text", "vector", "api"]
+
+[description]
+en = "Open-source, typo-tolerant search engine with faceting and vector search."
+es = "Motor de búsqueda de código abierto, tolerante a errores, con facetas y búsqueda vectorial."
+
+[notes]
+en = "Internal only. Clients authenticate with the generated API key (`TYPESENSE_API_KEY`)."
+es = "Solo interno. Los clientes se autentican con la clave de API generada (`TYPESENSE_API_KEY`)."
+
+[secrets.api_key]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "typesense"
+image = "typesense/typesense:30.2"
+port = 8108
+public = false
+strategy = "stop-first"
+tier = "critical"
+volumes = [{ source = "data", target = "/data" }]
+probe = { kind = "http", path = "/health" }
+stop_grace_secs = 30
+
+[services.env]
+TYPESENSE_DATA_DIR = "/data"
+
+[services.secret_env]
+TYPESENSE_API_KEY = "${secret.api_key}"

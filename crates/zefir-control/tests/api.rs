@@ -563,6 +563,8 @@ async fn routes_require_their_scope() {
         ("POST", "/api/v1/alert-channels".to_owned(), Some(json!({}))),
         ("PUT", "/api/v1/shedding/policy".to_owned(), Some(json!({}))),
         ("POST", "/api/v1/shedding/pause".to_owned(), None),
+        ("GET", "/api/v1/templates".to_owned(), None),
+        ("GET", "/api/v1/templates/postgresql".to_owned(), None),
     ] {
         for token in [&read, &deploy] {
             let (status, body_out, _) = h.call(method, &uri, body.clone(), Some(token)).await;
@@ -2189,4 +2191,60 @@ async fn a_credential_that_does_not_open_fails_the_deploy_before_anything_is_rec
         .api("GET", "/projects/shop/services/api/releases", None)
         .await;
     assert_eq!(releases.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn the_catalog_lists_and_shows_templates() {
+    let h = harness().await;
+    let (status, body) = h.api("GET", "/templates", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let templates = body.as_array().unwrap();
+    assert!(templates.len() >= 40);
+    let names: Vec<&str> = templates
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    let mut sorted = names.clone();
+    sorted.sort_by_key(|n| n.to_ascii_lowercase());
+    assert_eq!(names, sorted, "sorted by name");
+
+    let (status, wp) = h.api("GET", "/templates/wordpress", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(wp["category"], "cms");
+    assert_eq!(wp["needs_domain"], true);
+    assert!(
+        wp["description"]["es"]
+            .as_str()
+            .is_some_and(|d| !d.is_empty())
+    );
+    assert_eq!(wp["services"][0]["name"], "db");
+    assert_eq!(wp["services"][0]["connection"], "mysql");
+    assert_eq!(wp["services"][1]["depends_on"], json!(["db"]));
+    assert!(
+        wp["secrets"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("db_password"))
+    );
+    let text = wp.to_string();
+    assert!(
+        !text.contains("secret_env") && !text.contains("${secret."),
+        "{text}"
+    );
+
+    let (_, pg) = h.api("GET", "/templates/postgresql", None).await;
+    assert_eq!(pg["needs_domain"], false);
+    let (_, pgadmin) = h.api("GET", "/templates/pgadmin", None).await;
+    assert_eq!(
+        pgadmin["inputs"],
+        json!([{
+            "key": "admin_email",
+            "kind": "email",
+            "label": { "en": "Admin email", "es": "Correo del administrador" },
+            "required": true,
+            "default": null,
+        }])
+    );
+    let (status, _) = h.api("GET", "/templates/portainer", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

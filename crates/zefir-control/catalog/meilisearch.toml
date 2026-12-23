@@ -1,0 +1,35 @@
+id = "meilisearch"
+name = "Meilisearch"
+category = "search"
+website = "https://www.meilisearch.com"
+docs = "https://www.meilisearch.com/docs/resources/self_hosting/configuration/reference"
+tags = ["search", "full-text", "api"]
+
+[description]
+en = "Lightning-fast, typo-tolerant search engine with a simple REST API."
+es = "Motor de búsqueda ultrarrápido y tolerante a errores tipográficos, con una API REST sencilla."
+
+[notes]
+en = "Internal only. Clients authenticate with the generated master key (`MEILI_MASTER_KEY`)."
+es = "Solo interno. Los clientes se autentican con la clave maestra generada (`MEILI_MASTER_KEY`)."
+
+[secrets.master_key]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "meilisearch"
+image = "getmeili/meilisearch:v1.60.2"
+port = 7700
+public = false
+strategy = "stop-first"
+tier = "critical"
+volumes = [{ source = "data", target = "/meili_data" }]
+probe = { kind = "http", path = "/health" }
+stop_grace_secs = 30
+
+[services.env]
+MEILI_ENV = "production"
+
+[services.secret_env]
+MEILI_MASTER_KEY = "${secret.master_key}"

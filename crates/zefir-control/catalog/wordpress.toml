@@ -1,0 +1,107 @@
+id = "wordpress"
+name = "WordPress"
+category = "cms"
+website = "https://wordpress.org"
+docs = "https://hub.docker.com/_/wordpress"
+tags = ["blog", "cms", "php", "mysql"]
+
+[description]
+en = "The world's most popular open-source CMS for blogs and websites, backed by MySQL."
+es = "El CMS de código abierto más popular del mundo para blogs y sitios web, con MySQL."
+
+[notes]
+en = "Finish the installation wizard (site title and admin account) right after deploying."
+es = "Completa el asistente de instalación (título y cuenta de administrador) justo después de desplegar."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.db_root_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.auth_key]
+length = 64
+charset = "alphanumeric"
+
+[secrets.secure_auth_key]
+length = 64
+charset = "alphanumeric"
+
+[secrets.logged_in_key]
+length = 64
+charset = "alphanumeric"
+
+[secrets.nonce_key]
+length = 64
+charset = "alphanumeric"
+
+[secrets.auth_salt]
+length = 64
+charset = "alphanumeric"
+
+[secrets.secure_auth_salt]
+length = 64
+charset = "alphanumeric"
+
+[secrets.logged_in_salt]
+length = 64
+charset = "alphanumeric"
+
+[secrets.nonce_salt]
+length = 64
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "mysql:8.4.13"
+port = 3306
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "db", target = "/var/lib/mysql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+MYSQL_DATABASE = "wordpress"
+MYSQL_USER = "wordpress"
+
+[services.secret_env]
+MYSQL_PASSWORD = "${secret.db_password}"
+MYSQL_ROOT_PASSWORD = "${secret.db_root_password}"
+
+[services.connection]
+scheme = "mysql"
+user = "wordpress"
+password = "db_password"
+database = "wordpress"
+
+[[services]]
+name = "web"
+image = "wordpress:7.2.0-php8.3-apache"
+port = 80
+public = true
+strategy = "blue-green"
+tier = "normal"
+depends_on = ["db"]
+volumes = [{ source = "html", target = "/var/www/html" }]
+probe = { kind = "http", path = "/wp-login.php" }
+
+[services.env]
+WORDPRESS_DB_HOST = "db:3306"
+WORDPRESS_DB_USER = "wordpress"
+WORDPRESS_DB_NAME = "wordpress"
+
+[services.secret_env]
+WORDPRESS_DB_PASSWORD = "${secret.db_password}"
+WORDPRESS_AUTH_KEY = "${secret.auth_key}"
+WORDPRESS_SECURE_AUTH_KEY = "${secret.secure_auth_key}"
+WORDPRESS_LOGGED_IN_KEY = "${secret.logged_in_key}"
+WORDPRESS_NONCE_KEY = "${secret.nonce_key}"
+WORDPRESS_AUTH_SALT = "${secret.auth_salt}"
+WORDPRESS_SECURE_AUTH_SALT = "${secret.secure_auth_salt}"
+WORDPRESS_LOGGED_IN_SALT = "${secret.logged_in_salt}"
+WORDPRESS_NONCE_SALT = "${secret.nonce_salt}"

@@ -1,0 +1,43 @@
+id = "gitea"
+name = "Gitea"
+category = "devtools"
+website = "https://about.gitea.com"
+docs = "https://docs.gitea.com/installation/install-with-docker"
+tags = ["git", "code-hosting", "ci"]
+
+[description]
+en = "Lightweight self-hosted Git service with SQLite storage (HTTP(S) clone only)."
+es = "Servicio Git autoalojado y ligero con almacenamiento SQLite (clonado solo por HTTP(S))."
+
+[notes]
+en = "The first account created in the web UI becomes the administrator: create it right after deploying. Then set GITEA__service__DISABLE_REGISTRATION=true. Clone over HTTPS (no SSH)."
+es = "La primera cuenta creada en la interfaz web es la de administrador: créala justo después de desplegar. Después define GITEA__service__DISABLE_REGISTRATION=true. Clona por HTTPS (sin SSH)."
+
+[secrets.secret_key]
+length = 64
+charset = "alphanumeric"
+
+# Rootful image: its entrypoint fixes ownership of /data, so a named volume works as is.
+# SSH is disabled because Zefir only routes HTTP; clone and push over HTTPS.
+[[services]]
+name = "gitea"
+image = "docker.gitea.com/gitea:28.5.0"
+port = 3000
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = []
+volumes = [{ source = "data", target = "/data" }]
+probe = { kind = "http", path = "/api/healthz" }
+stop_grace_secs = 30
+
+[services.env]
+GITEA__database__DB_TYPE = "sqlite3"
+GITEA__server__DOMAIN = "${domain}"
+GITEA__server__ROOT_URL = "https://${domain}/"
+GITEA__server__DISABLE_SSH = "true"
+# Skip the web installer; the first account registered becomes the administrator.
+GITEA__security__INSTALL_LOCK = "true"
+
+[services.secret_env]
+GITEA__security__SECRET_KEY = "${secret.secret_key}"

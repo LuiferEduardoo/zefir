@@ -745,6 +745,9 @@ fn external_heartbeat(
 }
 
 async fn serve(config: &Config, with_agent: bool) -> Result<()> {
+    // A broken embedded template is a build defect: refuse to start rather
+    // than serve half a catalog.
+    zefir_control::templates::embedded_catalog().map_err(anyhow::Error::msg)?;
     let key = master_key(config)?;
     // Fail fast on a bad certificate, before touching the databases.
     let tls = match config.tls_files() {

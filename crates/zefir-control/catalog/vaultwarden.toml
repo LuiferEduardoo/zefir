@@ -1,0 +1,32 @@
+id = "vaultwarden"
+name = "Vaultwarden"
+category = "security"
+website = "https://github.com/dani-garcia/vaultwarden"
+docs = "https://github.com/dani-garcia/vaultwarden/wiki/Using-Docker-Compose"
+tags = ["passwords", "bitwarden", "vault"]
+
+[description]
+en = "Lightweight Bitwarden-compatible password manager server."
+es = "Servidor ligero de gestor de contraseñas compatible con Bitwarden."
+
+[notes]
+en = "Create your account right after deploying, then set SIGNUPS_ALLOWED=false. The /admin panel is disabled."
+es = "Crea tu cuenta justo después de desplegar y luego define SIGNUPS_ALLOWED=false. El panel /admin está desactivado."
+
+# No ADMIN_TOKEN: the /admin panel stays disabled.
+[[services]]
+name = "vaultwarden"
+image = "vaultwarden/server:1.38.0"
+port = 80
+public = true
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "data", target = "/data" }]
+probe = { kind = "http", path = "/alive" }
+stop_grace_secs = 30
+
+[services.env]
+DOMAIN = "https://${domain}"
+# Open so the owner can create the first account; set to "false" afterwards.
+SIGNUPS_ALLOWED = "true"

@@ -14,6 +14,7 @@ mod placement;
 mod registries;
 mod secrets;
 mod shedding;
+mod templates;
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;

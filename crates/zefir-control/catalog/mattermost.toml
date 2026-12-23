@@ -1,0 +1,65 @@
+# The first account created in the web UI becomes the system admin.
+# Calls (voice/video) need UDP 8443 and will not work; everything else is HTTP/WebSocket.
+
+id = "mattermost"
+name = "Mattermost"
+category = "communication"
+website = "https://mattermost.com"
+docs = "https://github.com/mattermost/docker"
+tags = ["chat", "team", "postgres"]
+
+[description]
+en = "Open-source team messaging and collaboration (Team Edition), backed by PostgreSQL."
+es = "Mensajería y colaboración en equipo de código abierto (Team Edition), con PostgreSQL."
+
+[notes]
+en = "The first account created in the web UI becomes the administrator: create it right after deploying. Calls (voice and video) need UDP and do not work."
+es = "La primera cuenta creada en la interfaz web es la de administrador: créala justo después de desplegar. Las llamadas (voz y vídeo) necesitan UDP y no funcionan."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "postgres:18.7"
+port = 5432
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "db", target = "/var/lib/postgresql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+POSTGRES_USER = "mattermost"
+POSTGRES_DB = "mattermost"
+
+[services.secret_env]
+POSTGRES_PASSWORD = "${secret.db_password}"
+
+[services.connection]
+scheme = "postgresql"
+user = "mattermost"
+password = "db_password"
+database = "mattermost"
+
+[[services]]
+name = "mattermost"
+image = "mattermost/mattermost-team-edition:12.2.1"
+port = 8065
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = ["db"]
+volumes = [{ source = "config", target = "/mattermost/config" }, { source = "data", target = "/mattermost/data" }, { source = "logs", target = "/mattermost/logs" }, { source = "plugins", target = "/mattermost/plugins" }, { source = "client-plugins", target = "/mattermost/client/plugins" }]
+probe = { kind = "http", path = "/api/v4/system/ping" }
+stop_grace_secs = 30
+
+[services.env]
+MM_SQLSETTINGS_DRIVERNAME = "postgres"
+MM_SERVICESETTINGS_SITEURL = "https://${domain}"
+
+[services.secret_env]
+MM_SQLSETTINGS_DATASOURCE = "postgres://mattermost:${secret.db_password}@db:5432/mattermost?sslmode=disable&connect_timeout=10"

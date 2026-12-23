@@ -1,0 +1,78 @@
+# ADMIN_EMAIL / ADMIN_PASSWORD only create the first admin on the first start against an empty database.
+
+id = "directus"
+name = "Directus"
+category = "cms"
+website = "https://directus.io"
+docs = "https://directus.com/docs/self-hosting/deploying"
+tags = ["headless-cms", "api", "postgres"]
+
+[description]
+en = "Headless CMS and data platform that turns a PostgreSQL database into REST and GraphQL APIs with an admin app."
+es = "CMS headless y plataforma de datos que convierte una base PostgreSQL en APIs REST y GraphQL con panel de administración."
+
+[notes]
+en = "Sign in as `admin@example.com` with the generated `admin_password`, shown once after creation. Change the email in the app."
+es = "Inicia sesión como `admin@example.com` con la contraseña generada `admin_password`, que se muestra una sola vez tras la creación. Cambia el correo en la aplicación."
+
+[secrets.db_password]
+length = 32
+charset = "alphanumeric"
+
+[secrets.secret]
+length = 64
+charset = "alphanumeric"
+
+[secrets.admin_password]
+length = 24
+charset = "alphanumeric"
+
+[[services]]
+name = "db"
+image = "postgres:18.7"
+port = 5432
+public = false
+strategy = "stop-first"
+tier = "critical"
+depends_on = []
+volumes = [{ source = "db", target = "/var/lib/postgresql" }]
+probe = { kind = "tcp" }
+stop_grace_secs = 30
+
+[services.env]
+POSTGRES_USER = "directus"
+POSTGRES_DB = "directus"
+
+[services.secret_env]
+POSTGRES_PASSWORD = "${secret.db_password}"
+
+[services.connection]
+scheme = "postgresql"
+user = "directus"
+password = "db_password"
+database = "directus"
+
+[[services]]
+name = "directus"
+image = "directus/directus:12.8.0"
+port = 8055
+public = true
+strategy = "stop-first"
+tier = "normal"
+depends_on = ["db"]
+volumes = [{ source = "uploads", target = "/directus/uploads" }, { source = "extensions", target = "/directus/extensions" }]
+probe = { kind = "http", path = "/server/ping" }
+
+[services.env]
+PUBLIC_URL = "https://${domain}"
+DB_CLIENT = "pg"
+DB_HOST = "db"
+DB_PORT = "5432"
+DB_DATABASE = "directus"
+DB_USER = "directus"
+ADMIN_EMAIL = "admin@example.com"
+
+[services.secret_env]
+DB_PASSWORD = "${secret.db_password}"
+SECRET = "${secret.secret}"
+ADMIN_PASSWORD = "${secret.admin_password}"
