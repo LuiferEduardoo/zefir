@@ -74,6 +74,9 @@ All ports live in `zefir_domain::ports`.
 | `ShedStateRepository` | Priority Shedding state and API policy override (agent side) | `adapters::sqlite::SqliteShedStateRepository` (M4) |
 | `Clock` | Current time; `ManualClock` for deterministic tests | system clock |
 | `ContainerDiscovery` | Read-only listing and inspection of the containers Zefir does not manage, for the migration | `adapters::discovery::DockerDiscovery` (M6e) |
+| `GithubApi` | The GitHub REST API as a GitHub App: manifest conversion, installations, repositories, branches, commits, source archives (RS256 JWTs, cached installation tokens) | `adapters::github::GithubClient` (plan 0009) |
+| `ImageBuilder` | Builds an image from a source archive (BuildKit through the Engine API, build secrets over the session; or the classic builder with CPU/memory limits), prunes the build cache | `adapters::docker::DockerBuilder` (plan 0009) |
+| `GithubRepository`, `GitSourceRepository`, `BuildRepository` | GitHub Apps (sealed key and secrets), installations, one-time `state` values and webhook delivery ids; the Git source of each service built on the server; builds and their stored log tails | `adapters::sqlite::Sqlite*Repository` (plan 0009) |
 | `NginxConfigSource` | Read-only `nginx -T` dump of the host's or a container's nginx, for the migration | `adapters::discovery::HostNginx`, `adapters::discovery::ContainerNginx` (`docker exec`), parsed by `adapters::discovery::nginx::parse` (M6e) |
 
 Async ports use `#[async_trait]` instead of native `async fn` in traits, because use
@@ -141,7 +144,7 @@ SQLite through `sqlx`, one database per role:
 
 | Database | Migrations | Tables |
 |---|---|---|
-| `cp.db` | `crates/zefir-adapters/migrations/control` | `users`, `api_tokens`, `nodes`, `node_tags`, `projects`, `services`, `service_domains`, `service_probes`, `secrets`, `releases`, `deployments`, `deployment_events`, `shed_rules`, `alert_channels`, `alerts`, `metric_rollups`, `audit_log`, `webhook_nonces`, `enroll_tokens` (hashed enrollment tokens, M6b), `service_webhooks`, `pki` (the internal CA: certificate and sealed key, M6b) |
+| `cp.db` | `crates/zefir-adapters/migrations/control` | `users`, `api_tokens`, `nodes`, `node_tags`, `projects`, `services`, `service_domains`, `service_probes`, `secrets`, `releases`, `deployments`, `deployment_events`, `shed_rules`, `alert_channels`, `alerts`, `metric_rollups`, `audit_log`, `webhook_nonces`, `enroll_tokens` (hashed enrollment tokens, M6b), `service_webhooks`, `pki` (the internal CA: certificate and sealed key, M6b), `github_apps`, `github_installations`, `github_states`, `github_deliveries`, `service_git_sources`, `builds`, `build_logs` (GitHub sources and server builds, plan 0009) |
 | `agent.db` | `crates/zefir-adapters/migrations/agent` | `desired_services`, `secrets_cache` (sealed with the node key, with its `key_id`), `shed_state` (Priority Shedding state and policy override, M4), `applied_commands`, `outbox_events` (bounded), `metric_rollups`, `service_instances`, `releases`/`deployments`/`deployment_events` (a remote node's deployment history, M6), `identity` (node id, Control Plane URL, pinned CA fingerprint, M6) |
 
 On a remote node, `agent.db`'s `releases`, `deployments` and `deployment_events`

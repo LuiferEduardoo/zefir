@@ -12,7 +12,7 @@ authors.workspace = true
 workspace = true
 
 [features]
-default = ["caddy", "crypto", "discovery", "docker", "host", "migration", "notify", "pki", "probe", "sqlite", "tls", "update"]
+default = ["builder", "caddy", "crypto", "discovery", "docker", "github", "host", "migration", "notify", "pki", "probe", "sqlite", "tls", "update"]
 ## Caddy Admin API proxy gateway (reqwest).
 caddy = ["dep:reqwest", "dep:serde_json"]
 ## XChaCha20-Poly1305 secret cipher and master key handling.
@@ -26,6 +26,12 @@ discovery = ["docker", "tokio/process"]
 migration = ["discovery", "dep:serde_json", "tokio/io-util", "tokio/time"]
 ## Docker container runtime (bollard).
 docker = ["dep:bollard", "dep:futures-util", "dep:tokio"]
+## The image builder of GitHub sources (BuildKit through the Docker Engine
+## API): source archives repacked into build contexts (flate2, tar).
+builder = ["docker", "dep:flate2", "dep:tar", "dep:tokio-util", "tokio/fs", "tokio/rt"]
+## The GitHub REST API as a GitHub App: RS256 JWTs (aws-lc-rs), installation
+## tokens, repositories, branches, commits and source archives (reqwest).
+github = ["dep:reqwest", "reqwest/rustls", "dep:serde", "dep:serde_json", "dep:aws-lc-rs", "dep:rustls-pki-types", "dep:base64", "dep:tokio", "tokio/fs", "tokio/io-util", "dep:zeroize"]
 ## Host metrics from /proc and statvfs.
 host = ["dep:rustix", "dep:tokio"]
 ## Telegram, Discord and Slack notifiers and the external heartbeat (reqwest, rustls).
@@ -45,13 +51,17 @@ tls = ["dep:rustls", "dep:x509-parser", "dep:sha2", "dep:hex", "dep:zeroize"]
 update = ["dep:reqwest", "reqwest/rustls", "dep:serde", "dep:serde_json", "dep:sha2", "dep:tokio", "tokio/fs"]
 ## Helpers for Docker-backed integration tests (test scopes, a Caddy harness and an
 ## HTTPS client). Never enable this in production builds.
-test-support = ["caddy", "docker", "probe", "reqwest/rustls", "reqwest/http2", "dep:tokio"]
+test-support = ["builder", "caddy", "docker", "probe", "reqwest/rustls", "reqwest/http2", "dep:tokio"]
 
 [dependencies]
 zefir-domain.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
 argon2 = { workspace = true, optional = true }
+aws-lc-rs = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+rustls-pki-types = { workspace = true, optional = true }
+tar = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 bollard = { workspace = true, optional = true }
 chacha20poly1305 = { workspace = true, optional = true }
@@ -70,9 +80,11 @@ sqlx = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["fs", "net"] }
+tokio-util = { workspace = true, optional = true, features = ["io"] }
 
 [dev-dependencies]
 axum.workspace = true
+base64.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 # Enables `test-support` for this crate's own integration tests.

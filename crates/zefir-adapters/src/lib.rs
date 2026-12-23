@@ -6,7 +6,8 @@
 //! mutual TLS material of the agent ↔ Control Plane gRPC link (rustls), the fleet's
 //! internal CA (rcgen), the read-only discovery of a Docker + nginx host for the
 //! migration, the host operations of that migration (Docker, nginx), and the
-//! self-update's release feed and verified downloads.
+//! self-update's release feed and verified downloads, and the GitHub App client and
+//! image builder of services built from GitHub (plan 0009).
 //!
 //! Adapters are thin translators between domain types and external systems. They hold
 //! no business rules. Each adapter lives behind a cargo feature of the same name so
@@ -21,6 +22,8 @@ pub mod crypto;
 pub mod discovery;
 #[cfg(feature = "docker")]
 pub mod docker;
+#[cfg(feature = "github")]
+pub mod github;
 #[cfg(feature = "host")]
 pub mod host;
 #[cfg(feature = "migration")]

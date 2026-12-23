@@ -422,3 +422,100 @@ pub async fn wait_for_https(
     }
     panic!("https://{host} never matched; last response: {last:?}");
 }
+
+/// Writes a `.tar.gz` shaped like GitHub's source archives (a pax global
+/// header, then every file under one `<repo>-<sha>/` folder) holding `files`
+/// (path, content), and returns its path.
+#[cfg(feature = "builder")]
+#[must_use]
+pub fn github_archive(dir: &std::path::Path, files: &[(&str, &str)]) -> std::path::PathBuf {
+    use std::io::Write as _;
+
+    let path = dir.join("source.tar.gz");
+    let gz = flate2::write::GzEncoder::new(
+        std::fs::File::create(&path).unwrap(),
+        flate2::Compression::fast(),
+    );
+    let mut builder = tar::Builder::new(gz);
+    let comment = b"52 comment=0123456789abcdef0123456789abcdef01234567\n";
+    let mut pax = tar::Header::new_ustar();
+    pax.set_entry_type(tar::EntryType::XGlobalHeader);
+    pax.set_size(comment.len() as u64);
+    pax.set_cksum();
+    builder
+        .append_data(&mut pax, "pax_global_header", &comment[..])
+        .unwrap();
+    for (name, content) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o644);
+        header.set_size(content.len() as u64);
+        builder
+            .append_data(
+                &mut header,
+                format!("acme-app-0123456/{name}"),
+                content.as_bytes(),
+            )
+            .unwrap();
+    }
+    builder
+        .into_inner()
+        .unwrap()
+        .finish()
+        .unwrap()
+        .flush()
+        .unwrap();
+    path
+}
+
+/// The ids of the Docker build cache records that exist now.
+#[cfg(feature = "builder")]
+pub async fn build_cache_ids(docker: &Docker) -> std::collections::BTreeSet<String> {
+    docker
+        // bollard cannot encode the `type` filter: every kind is listed.
+        .df(Some(bollard::query_parameters::DataUsageOptions {
+            _type: None,
+            verbose: true,
+        }))
+        .await
+        .ok()
+        .and_then(|usage| usage.build_cache_usage)
+        .and_then(|usage| usage.items)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|record| {
+            record
+                .get("ID")
+                .or_else(|| record.get("Id"))
+                .and_then(|id| id.as_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// Removes the build cache records created since `before` (a
+/// [`build_cache_ids`] snapshot), and only those. Call it once the images
+/// built meanwhile are removed; parents become removable once their children
+/// are gone, hence the rounds.
+#[cfg(feature = "builder")]
+pub async fn prune_build_cache_since(docker: &Docker, before: &std::collections::BTreeSet<String>) {
+    for _ in 0..8 {
+        let created: Vec<String> = build_cache_ids(docker)
+            .await
+            .difference(before)
+            .cloned()
+            .collect();
+        if created.is_empty() {
+            return;
+        }
+        // One record per call: several `id` values do not match.
+        for id in created {
+            let _ = docker
+                .prune_build(Some(bollard::query_parameters::PruneBuildOptions {
+                    all: Some(true),
+                    filters: Some(HashMap::from([("id".to_owned(), vec![id])])),
+                    ..Default::default()
+                }))
+                .await;
+        }
+    }
+}

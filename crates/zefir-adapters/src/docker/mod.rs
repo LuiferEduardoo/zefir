@@ -18,6 +18,10 @@
 //! once symlinks are resolved (when this process can see it). Their source must
 //! exist: Docker does not create it.
 
+#[cfg(feature = "builder")]
+mod build;
+#[cfg(feature = "builder")]
+mod context;
 mod convert;
 
 use std::collections::HashMap;
@@ -46,6 +50,10 @@ use zefir_domain::ports::{
 };
 use zefir_domain::{BindPolicy, HostPath, ImageRef, RegistryAuth, Service, Volume, VolumeSource};
 
+#[cfg(feature = "builder")]
+pub use self::build::{BuilderMode, ClassicLimits, DockerBuilder};
+#[cfg(feature = "builder")]
+pub use self::context::prepare_context;
 use self::convert::{is_not_found, map_err, split_log_line, to_hash_map};
 
 /// Request timeout for the Docker client. It must outlast the longest stop grace

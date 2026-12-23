@@ -45,6 +45,8 @@ uuid.workspace = true
 
 [dev-dependencies]
 zefir-domain = { workspace = true, features = ["mocks"] }
+# Image inspection in the build end-to-end test.
+bollard.workspace = true
 zefir-adapters = { workspace = true, features = ["test-support"] }
 # Enables `test-support` for this crate's own integration tests.
 zefir-agent = { path = ".", features = ["test-support"] }
