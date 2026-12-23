@@ -115,6 +115,21 @@ Spanish copy uses a neutral register: infinitives for actions ("Guardar",
 A light and a dark theme follow the system preference; the button at the bottom of
 the sidebar switches between system, light and dark (remembered in the browser).
 
+### Sidebar
+
+The sidebar groups the pages in four sections, each item with an icon:
+**Overview** (Overview, Fleet), **Workloads** (Projects, Deployments),
+**Operations** (Metrics, Shedding, Alerts) and **Settings**. The current page is
+highlighted (`aria-current="page"`); catalog pages highlight Projects, since the
+catalog is opened from **New service**. On narrow screens (760 px and less) the
+sidebar folds behind a menu button (`aria-expanded`); Escape closes it and returns
+the focus to the button.
+
+At the bottom, the running version (`Zefir v0.2.1`, from `GET /api/v1/update`'s
+`current_version`, which every signed-in user can read) links to **Settings →
+Updates**, with an **Update available** badge when a newer release can be
+installed. Nothing is shown when the server does not answer.
+
 ## Argument fields
 
 The **migration command** and the **container command** are argument vectors:

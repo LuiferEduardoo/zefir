@@ -65,6 +65,8 @@ export const en = {
 	// App shell.
 	'shell.skipToContent': 'Skip to content',
 	'shell.menu': 'Menu',
+	'shell.versionTitle': 'The running version; open Settings → Updates',
+	'shell.updateAvailable': 'Update available',
 	'shell.mainNav': 'Main',
 	'shell.signedInAs': 'Signed in as {name}',
 	'shell.switchTheme': 'Switch theme',
@@ -230,6 +232,8 @@ export const es: Translation<typeof en> = {
 
 	'shell.skipToContent': 'Saltar al contenido',
 	'shell.menu': 'Menú',
+	'shell.versionTitle': 'La versión en ejecución; abrir Configuración → Actualizaciones',
+	'shell.updateAvailable': 'Actualización disponible',
 	'shell.mainNav': 'Principal',
 	'shell.signedInAs': 'Sesión iniciada como {name}',
 	'shell.switchTheme': 'Cambiar tema',

@@ -26,6 +26,10 @@ export const en = {
 	'common.justNow': 'just now',
 	'common.unexpectedError': 'Unexpected error.',
 
+	'nav.groupOverview': 'Overview',
+	'nav.groupWorkloads': 'Workloads',
+	'nav.groupOperations': 'Operations',
+	'nav.groupSettings': 'Settings',
 	'nav.overview': 'Overview',
 	'nav.fleet': 'Fleet',
 	'nav.projects': 'Projects',
@@ -115,6 +119,10 @@ export const es: Translation<typeof en> = {
 	'common.justNow': 'justo ahora',
 	'common.unexpectedError': 'Error inesperado.',
 
+	'nav.groupOverview': 'General',
+	'nav.groupWorkloads': 'Cargas de trabajo',
+	'nav.groupOperations': 'Operaciones',
+	'nav.groupSettings': 'Configuración',
 	'nav.overview': 'Resumen',
 	'nav.fleet': 'Flota',
 	'nav.projects': 'Proyectos',

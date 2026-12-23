@@ -1,16 +1,22 @@
 <script lang="ts">
 	import { t } from '../../i18n/i18n.svelte.ts';
 	import type { Snippet } from 'svelte';
-	import type { NavItem } from '../../nav.ts';
-	import { isActive } from '../../nav.ts';
+	import type { NavGroup } from '../../nav.ts';
+	import { isItemActive } from '../../nav.ts';
 	import type { LiveStatus } from '../../stores/live.svelte.ts';
 	import type { ThemeMode } from '../../stores/theme.svelte.ts';
 	import Button from '../atoms/Button.svelte';
+	import Icon from '../atoms/Icon.svelte';
 	import LiveIndicator from '../molecules/LiveIndicator.svelte';
 
 	interface Props {
-		nav: readonly NavItem[];
+		/** The sidebar sections. */
+		groups: readonly NavGroup[];
 		pathname: string;
+		/** The running Zefir version; `null` while unknown. */
+		version?: string | null;
+		/** A newer release can be installed (links to Settings → Updates). */
+		updateAvailable?: boolean;
 		username: string;
 		live: LiveStatus;
 		theme: ThemeMode;
@@ -19,9 +25,28 @@
 		children: Snippet;
 	}
 
-	let { nav, pathname, username, live, theme, onToggleTheme, onLogout, children }: Props = $props();
+	let {
+		groups,
+		pathname,
+		version = null,
+		updateAvailable = false,
+		username,
+		live,
+		theme,
+		onToggleTheme,
+		onLogout,
+		children
+	}: Props = $props();
 
 	let menuOpen = $state(false);
+	let toggle = $state<HTMLButtonElement>();
+
+	// Escape closes the small-screen menu and gives the focus back to its button.
+	function onKeydown(event: KeyboardEvent) {
+		if (event.key !== 'Escape' || !menuOpen) return;
+		menuOpen = false;
+		toggle?.focus();
+	}
 	const themeLabel = $derived(
 		theme === 'system' ? t('shell.themeSystem') : theme === 'light' ? t('shell.themeLight') : t('shell.themeDark')
 	);
@@ -34,6 +59,8 @@
 		menuOpen = false;
 	});
 </script>
+
+<svelte:window onkeydown={onKeydown} />
 
 <a class="skip" href="#main">{t('shell.skipToContent')}</a>
 <div class="shell">
@@ -57,26 +84,39 @@
 			class="menu-toggle"
 			aria-expanded={menuOpen}
 			aria-controls="sidebar"
+			bind:this={toggle}
 			onclick={() => (menuOpen = !menuOpen)}
 		>
 			<span class="sr-only">{t('shell.menu')}</span>
-			<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-				<path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-			</svg>
+			<Icon name={menuOpen ? 'close' : 'menu'} size={22} />
 		</button>
 	</header>
 
 	<aside id="sidebar" class={{ open: menuOpen }}>
 		<nav aria-label={t('shell.mainNav')}>
-			<ul>
-				{#each nav as item (item.href)}
-					<li>
-						<a href={item.href} aria-current={isActive(item.href, pathname) ? 'page' : undefined}>{item.label}</a>
-					</li>
-				{/each}
-			</ul>
+			{#each groups as group (group.id)}
+				<div class="group">
+					<h2 class="group-title" id="nav-{group.id}">{group.label}</h2>
+					<ul aria-labelledby="nav-{group.id}">
+						{#each group.items as item (item.href)}
+							<li>
+								<a href={item.href} aria-current={isItemActive(item, pathname) ? 'page' : undefined}>
+									{#if item.icon}<Icon name={item.icon} />{/if}
+									<span>{item.label}</span>
+								</a>
+							</li>
+						{/each}
+					</ul>
+				</div>
+			{/each}
 		</nav>
 		<div class="account">
+			{#if version}
+				<a class="version small" href="/settings/updates" title={t('shell.versionTitle')}>
+					<span class="muted">Zefir <span class="mono">v{version}</span></span>
+					{#if updateAvailable}<span class="update-badge">{t('shell.updateAvailable')}</span>{/if}
+				</a>
+			{/if}
 			<span class="small muted truncate" title={t('shell.signedInAs', { name: username })}
 				>{signedIn[0]}<strong>{username}</strong>{signedIn[1] ?? ''}</span
 			>
@@ -159,6 +199,20 @@
 		height: calc(100vh - 3.1rem);
 		overflow-y: auto;
 	}
+	nav {
+		display: flex;
+		flex-direction: column;
+		gap: 0.9rem;
+	}
+	.group-title {
+		margin: 0 0 0.3rem;
+		padding: 0 0.7rem;
+		font-size: 0.7rem;
+		font-weight: 700;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--text-muted);
+	}
 	ul {
 		list-style: none;
 		margin: 0;
@@ -168,19 +222,58 @@
 		gap: 0.15rem;
 	}
 	nav a {
-		display: block;
+		position: relative;
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
 		padding: 0.45rem 0.7rem;
 		border-radius: var(--radius-sm);
-		color: var(--text);
+		color: var(--text-muted);
 	}
 	nav a:hover {
 		background: var(--surface-2);
+		color: var(--text);
 		text-decoration: none;
+	}
+	nav a:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 1px;
 	}
 	nav a[aria-current='page'] {
 		background: var(--accent-soft);
 		color: var(--accent);
 		font-weight: 600;
+	}
+	nav a[aria-current='page']::before {
+		content: '';
+		position: absolute;
+		left: -0.75rem;
+		top: 0.35rem;
+		bottom: 0.35rem;
+		width: 3px;
+		border-radius: 0 3px 3px 0;
+		background: var(--accent);
+	}
+	.version {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+		color: var(--text);
+	}
+	.version:hover {
+		text-decoration: none;
+	}
+	.version:hover .muted {
+		color: var(--text);
+	}
+	.update-badge {
+		padding: 0.05rem 0.45rem;
+		border-radius: 999px;
+		font-size: 0.72rem;
+		font-weight: 600;
+		background: var(--accent-soft);
+		color: var(--accent);
 	}
 	.account {
 		display: flex;

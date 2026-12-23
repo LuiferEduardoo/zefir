@@ -1,28 +1,70 @@
 // Navigation of the app shell. Labels are message keys, translated with
-// `translateNav` where the menu is rendered (so they follow the language).
+// `translateNav`/`translateNavGroups` where the menu is rendered (so they
+// follow the language).
 
+import type { IconName } from './components/atoms/icons.ts';
 import { t, type MessageKey } from './i18n/i18n.svelte.ts';
 
 export interface NavItem {
 	href: string;
 	label: string;
+	icon?: IconName;
+	/** Other path prefixes that make the item current (pages reached from it). */
+	also?: readonly string[];
 }
 
 export interface NavEntry {
 	href: string;
 	key: MessageKey;
+	icon?: IconName;
+	also?: readonly string[];
 }
 
-export const NAV: readonly NavEntry[] = [
-	{ href: '/', key: 'nav.overview' },
-	{ href: '/fleet', key: 'nav.fleet' },
-	{ href: '/projects', key: 'nav.projects' },
-	{ href: '/deployments', key: 'nav.deployments' },
-	{ href: '/metrics', key: 'nav.metrics' },
-	{ href: '/shedding', key: 'nav.shedding' },
-	{ href: '/alerts', key: 'nav.alerts' },
-	{ href: '/settings', key: 'nav.settings' }
+export interface NavGroupEntry {
+	key: MessageKey;
+	items: readonly NavEntry[];
+}
+
+export interface NavGroup {
+	/** Stable id, for `aria-labelledby`. */
+	id: string;
+	label: string;
+	items: NavItem[];
+}
+
+/** The sidebar: sections of the existing pages, in order. */
+export const NAV_GROUPS: readonly NavGroupEntry[] = [
+	{
+		key: 'nav.groupOverview',
+		items: [
+			{ href: '/', key: 'nav.overview', icon: 'home' },
+			{ href: '/fleet', key: 'nav.fleet', icon: 'server' }
+		]
+	},
+	{
+		key: 'nav.groupWorkloads',
+		items: [
+			// The catalog has no entry: it is reached from "New service".
+			{ href: '/projects', key: 'nav.projects', icon: 'folder', also: ['/catalog'] },
+			{ href: '/deployments', key: 'nav.deployments', icon: 'rocket' }
+		]
+	},
+	{
+		key: 'nav.groupOperations',
+		items: [
+			{ href: '/metrics', key: 'nav.metrics', icon: 'chart' },
+			{ href: '/shedding', key: 'nav.shedding', icon: 'gauge' },
+			{ href: '/alerts', key: 'nav.alerts', icon: 'bell' }
+		]
+	},
+	{
+		key: 'nav.groupSettings',
+		items: [{ href: '/settings', key: 'nav.settings', icon: 'settings' }]
+	}
 ];
+
+/** Every sidebar entry, in order. */
+export const NAV: readonly NavEntry[] = NAV_GROUPS.flatMap((group) => group.items);
 
 export const SETTINGS_NAV: readonly NavEntry[] = [
 	{ href: '/settings', key: 'nav.account' },
@@ -35,11 +77,25 @@ export const SETTINGS_NAV: readonly NavEntry[] = [
 
 /** The entries with their labels in the current language. */
 export function translateNav(entries: readonly NavEntry[]): NavItem[] {
-	return entries.map(({ href, key }) => ({ href, label: t(key) }));
+	return entries.map(({ key, ...rest }) => ({ ...rest, label: t(key) }));
+}
+
+/** The sidebar sections with their labels in the current language. */
+export function translateNavGroups(groups: readonly NavGroupEntry[]): NavGroup[] {
+	return groups.map((group) => ({
+		id: group.key.replace('.', '-'),
+		label: t(group.key),
+		items: translateNav(group.items)
+	}));
 }
 
 /** Whether `href` is the current section for `pathname`. */
 export function isActive(href: string, pathname: string): boolean {
 	if (href === '/') return pathname === '/';
 	return pathname === href || pathname.startsWith(`${href}/`);
+}
+
+/** Whether a sidebar item is current: its own section or one reached from it. */
+export function isItemActive(item: Pick<NavItem, 'href' | 'also'>, pathname: string): boolean {
+	return isActive(item.href, pathname) || (item.also ?? []).some((prefix) => isActive(prefix, pathname));
 }
