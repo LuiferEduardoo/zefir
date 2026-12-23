@@ -38,6 +38,8 @@ import type {
 	SheddingPolicyResponse,
 	SheddingStatus,
 	Template,
+	UpdateSettings,
+	UpdateStatus,
 	User
 } from './types.ts';
 
@@ -185,6 +187,13 @@ export function makeApi(client: ApiClient) {
 			/** Creates a new project from the template; the generated secrets appear only in this answer. */
 			instantiate: (id: string, body: InstantiateBody) =>
 				post<Instantiation>(`/templates/${seg(id)}/instantiate`, body)
+		},
+		update: {
+			status: () => get<UpdateStatus>('/update'),
+			check: () => post<UpdateStatus>('/update/check'),
+			/** Asks this host's updater for the latest release (or updates lagging agents). */
+			apply: () => post<UpdateStatus>('/update/apply'),
+			setSettings: (settings: UpdateSettings) => put<UpdateSettings>('/update/settings', settings)
 		},
 		shedding: {
 			status: () => get<SheddingStatus>('/shedding/status'),

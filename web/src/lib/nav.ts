@@ -30,6 +30,7 @@ export const SETTINGS_NAV: readonly NavEntry[] = [
 	{ href: '/settings/users', key: 'nav.users' },
 	{ href: '/settings/tokens', key: 'nav.tokens' },
 	{ href: '/settings/registries', key: 'nav.registries' },
+	{ href: '/settings/updates', key: 'nav.updates' },
 	{ href: '/settings/audit', key: 'nav.audit' }
 ];
 

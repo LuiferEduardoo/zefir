@@ -40,6 +40,7 @@ export const en = {
 	'nav.tokens': 'API tokens',
 	'nav.registries': 'Registries',
 	'nav.audit': 'Audit log',
+	'nav.updates': 'Updates',
 
 	'language.label': 'Language',
 	'language.hint': 'Saved in this browser. Messages from the server stay in English.',
@@ -128,6 +129,7 @@ export const es: Translation<typeof en> = {
 	'nav.tokens': 'Tokens de API',
 	'nav.registries': 'Registros de contenedores',
 	'nav.audit': 'Registro de auditoría',
+	'nav.updates': 'Actualizaciones',
 
 	'language.label': 'Idioma',
 	'language.hint': 'Se guarda en este navegador. Los mensajes del servidor se muestran en inglés.',

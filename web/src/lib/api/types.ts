@@ -667,3 +667,75 @@ export const LIVE_EVENT_TYPES: readonly LiveEventType[] = [
 	'node_liveness',
 	'lagged'
 ];
+
+/** The update mode (Settings → Updates). */
+export type UpdateMode = 'automatic' | 'notify' | 'off';
+
+/** The daily maintenance window, `HH:MM` UTC. */
+export interface UpdateWindow {
+	start: string;
+	end: string;
+}
+
+/** Body and answer of `PUT /update/settings`. */
+export interface UpdateSettings {
+	mode: UpdateMode;
+	window: UpdateWindow;
+}
+
+/** A published release. `notes` is Markdown source: shown as text. */
+export interface ReleaseInfo {
+	version: string;
+	name: string;
+	notes: string;
+	url: string;
+	published_at: string;
+	installable: boolean;
+}
+
+/** One run of a host's privileged updater. */
+export interface UpdateRun {
+	id: string;
+	from: string;
+	to: string | null;
+	phase:
+		| 'requested'
+		| 'downloading'
+		| 'installing'
+		| 'restarting'
+		| 'checking'
+		| 'succeeded'
+		| 'rolling_back'
+		| 'rolled_back'
+		| 'failed';
+	error: string | null;
+	started_at: number;
+	updated_at: number;
+}
+
+/** A remote node's agent and the update. */
+export interface AgentUpdate {
+	node: string;
+	version: string | null;
+	state: 'up_to_date' | 'behind' | 'unsupported' | 'offline' | 'updating' | 'updated' | 'failed';
+	error: string | null;
+}
+
+/** `GET /update`. */
+export interface UpdateStatus {
+	current_version: string;
+	status: 'up_to_date' | 'available' | 'major_upgrade' | 'not_installable';
+	available: boolean;
+	latest: ReleaseInfo | null;
+	checked_at: number | null;
+	check_error: string | null;
+	check_enabled: boolean;
+	settings: UpdateSettings;
+	next_window_at: number | null;
+	updater_installed: boolean;
+	request: { version: string; requested_at: number } | null;
+	last_run: UpdateRun | null;
+	skipped_version: string | null;
+	agents: AgentUpdate[];
+	agents_updating: boolean;
+}

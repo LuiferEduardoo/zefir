@@ -59,6 +59,11 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 - **Placement** by node name or tags; **rollouts** deploy a service to all of its nodes at once, with per-node results.
 - **Unified fleet view**: per-node metrics, health, shedding and logs, in the dashboard and the CLI (`--node`, `deploy --target`).
 
+### Self-update
+- **Updates itself like Coolify**: the Control Plane watches the GitHub releases, shows the new version and its notes in the dashboard (`notify`, the default), or applies it inside a daily maintenance window (`automatic`).
+- **Privilege-separated**: the hardened services only write the requested version to a file; a small root oneshot unit re-downloads the release, verifies `SHA256SUMS`, swaps the binaries atomically, restarts Zefir and **rolls back automatically** if it is not healthy. Your containers keep running.
+- **Fleet-wide**: the nodes follow one at a time over the mutual-TLS link, never past the Control Plane's version; offline nodes are skipped and reported. See [docs/updates.md](docs/updates.md).
+
 ### Installation & migration
 - **One-line install**: `curl … | sudo sh -s -- --domain …` installs Docker when missing, verifies the static binaries against `SHA256SUMS`, checks the domain's DNS, and ends with the dashboard on `https://<domain>/` (Let's Encrypt) and a one-time setup token.
 - **`zefir install`**: a full-screen installer (or flags for automation) for all-in-one or agent mode: system checks, Caddy, configuration and hardened systemd units.
@@ -209,6 +214,7 @@ See [`docs/development.md`](docs/development.md) for details.
 - [Monitoring & alerts](docs/monitoring.md) — metrics, health checks, crash loops, heartbeats, Telegram/Discord/Slack, alert catalog
 - [Priority Shedding](docs/shedding.md) — tiers, hysteresis, defaults, interactions with deploys and health checks, tuning
 - [Service catalog](docs/catalog.md) — one-click templates: using them, generated secrets, networking between services, the template format and how to add one
+- [Updates](docs/updates.md) — self-update: detection, modes and maintenance window, the privileged updater and its rollback, fleet rollout, recovering by hand
 - [Dashboard](docs/dashboard.md) — pages, sign-in, write-only values, building and serving
 - [HTTP API](docs/api.md) — endpoints, authentication, webhook, live events
 - [CLI](docs/cli.md) — profiles, deploys with follow, logs, secrets, registry credentials, health, alerts, shedding and nodes from a terminal

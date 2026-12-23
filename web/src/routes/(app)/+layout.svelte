@@ -12,15 +12,25 @@
 	import { theme } from '#lib/stores/theme.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import Toasts from '#lib/components/organisms/Toasts.svelte';
+	import UpdateBanner from '#lib/components/organisms/UpdateBanner.svelte';
+	import type { UpdateStatus } from '#lib/api/types.ts';
 	import { onMount } from 'svelte';
 
 	let { children } = $props();
+
+	// The update banner: a newer release (docs/updates.md). Best effort: a
+	// server without the self-update simply shows none.
+	let update = $state<UpdateStatus | null>(null);
 
 	onMount(() => {
 		clock.start();
 		activity.start();
 		live.connect();
 		void projectNames.load(() => api.projects.list());
+		api.update.status().then(
+			(status) => (update = status),
+			() => (update = null)
+		);
 		return () => {
 			live.disconnect();
 			activity.stop();
@@ -64,6 +74,7 @@
 		onToggleTheme={() => theme.cycle()}
 		onLogout={logout}
 	>
+		{#if !page.url.pathname.startsWith('/settings/updates')}<UpdateBanner status={update} />{/if}
 		{@render children()}
 	</AppShell>
 	<Toasts items={toasts.items} onDismiss={(id) => toasts.dismiss(id)} />

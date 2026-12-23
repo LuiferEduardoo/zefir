@@ -21,7 +21,8 @@ does can be scripted with an [API token](api.md#api-tokens).
 | Metrics | Host and service charts (CPU, memory, load, network, disk, block I/O, PIDs) for 15 minutes to 7 days; raw ranges keep updating live. The host charts are the [default node's](api.md#choosing-a-node); another node's are on its Fleet page. |
 | Shedding | [Priority Shedding](shedding.md) status, pause/resume, release all, and the policy override (or revert to the configuration file), on the [default node](api.md#choosing-a-node). |
 | Alerts | Alert history (paginated, firing only) and Telegram/Discord/Slack channels: add, enable/disable, minimum severity, replace credentials, send a test, delete. |
-| Settings | Your password and sessions (revoke the others), users, API tokens, registries and the audit log. |
+| Settings | Your password and sessions (revoke the others), users, API tokens, registries, updates and the audit log. |
+| Updates | Settings page for the [self-update](updates.md): the running and latest versions, the release notes (shown as plain text, never rendered as HTML), **Check now**, **Apply now** (with a confirmation; it also updates the nodes that lag), the last update of this server and its outcome, every node's agent (version and state), and the mode (`automatic`, `notify`, `off`) and maintenance window (UTC). Reading it needs `read`; the actions and the settings need `admin`. A banner on every page announces a newer release and links here. |
 | Registries | Settings page for private container registry credentials (for example a `ghcr.io` token with `read:packages`), shared by every project: list (host, username, last update), add or replace, remove. The agent uses the credential whose host matches the image's registry (`docker.io` for images without one); changes apply at the next deployment. |
 
 ### Project display names

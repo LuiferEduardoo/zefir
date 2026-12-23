@@ -6,18 +6,20 @@ import * as catalog from './messages/catalog.ts';
 import * as common from './messages/common.ts';
 import * as operations from './messages/operations.ts';
 import * as shell from './messages/shell.ts';
+import * as updates from './messages/updates.ts';
 import * as workloads from './messages/workloads.ts';
 import type { Locale, Translation } from './types.ts';
 
 /** The area modules, for the catalog tests (duplicate keys). */
-export const AREAS = { common, shell, workloads, catalog, operations } as const;
+export const AREAS = { common, shell, workloads, catalog, operations, updates } as const;
 
 export const en = {
 	...common.en,
 	...shell.en,
 	...workloads.en,
 	...catalog.en,
-	...operations.en
+	...operations.en,
+	...updates.en
 } as const;
 
 export type MessageKey = keyof typeof en;
@@ -27,7 +29,8 @@ export const es: Translation<typeof en> = {
 	...shell.es,
 	...workloads.es,
 	...catalog.es,
-	...operations.es
+	...operations.es,
+	...updates.es
 };
 
 export const CATALOGS: Record<Locale, Translation<typeof en>> = { en, es };
