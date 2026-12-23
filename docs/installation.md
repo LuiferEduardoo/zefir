@@ -474,9 +474,12 @@ other than nginx.
 ### "cannot reach the Caddy Admin API"
 
 The Control Plane (or `zefir-agent`) talks to Caddy through
-`/run/zefir/caddy/caddy-admin.sock` and stops at startup when it cannot reach
-it; systemd starts it again every 5 seconds (`journalctl -u zefir-control`).
-Check the edge container and the socket:
+`/run/zefir/caddy/caddy-admin.sock`. When it cannot reach it at startup it
+waits: `journalctl -u zefir-control` (or `-u zefir-agent`) shows the warning
+`cannot reach the Caddy Admin API, retrying` with the attempt number, retried
+after 1 s and then up to every 30 s ([networking](networking.md#managed-configuration)),
+and the service starts as soon as Caddy answers. While it waits, the dashboard
+and the API do not answer. Check the edge container and the socket:
 
 ```bash
 docker ps -a --filter name=zefir-caddy     # exists and is "Up"?

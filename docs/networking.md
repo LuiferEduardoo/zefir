@@ -86,7 +86,11 @@ agent's [route keeper](#route-keeper) puts back routes that Caddy lost.
 ### Managed configuration
 
 `CaddyGateway::bootstrap` loads (via `POST /load`) a config with one HTTP server,
-preserving any routes already present:
+preserving any routes already present. Every agent (embedded or remote) runs it
+at startup and waits for Caddy while its Admin API does not answer (the
+container restarting, or not up yet at boot): it logs a warning per attempt
+and retries after 1 s, doubling up to 30 s, until Caddy answers or the process
+is stopped. A configuration Caddy rejects ends the startup instead.
 
 ```json
 {

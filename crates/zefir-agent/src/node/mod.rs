@@ -4,7 +4,8 @@
 //!   deploy, monitoring, shedding), flattened into the Control Plane's
 //!   `zefir.toml` and reused by a standalone agent.
 //! - [`NodeRuntime`]: wires the agent of a node to Docker, Caddy, `/proc`, the
-//!   prober and the agent database ([`NodeRuntime::build`]) and starts its
+//!   prober and the agent database ([`NodeRuntime::build`], waiting for the
+//!   Caddy Admin API through [`bootstrap_proxy`]) and starts its
 //!   background loops ([`NodeRuntime::spawn`]): monitor, shedder and route
 //!   keeper.
 //! - [`NodeOps`]: every command and query of a node, coordinated with Priority
@@ -23,4 +24,7 @@ pub use config::{
     NodeConfigError, RecoveryInput, ShedPolicyInput, TriggerInput, is_loopback_http,
 };
 pub use ops::{LogLines, NodeOps, monitoring_disabled, shedding_disabled};
-pub use runtime::{AGENT_DB_CONNECTIONS, NodeError, NodeLinks, NodeRuntime};
+pub use runtime::{
+    AGENT_DB_CONNECTIONS, CADDY_RETRY_MAX, CADDY_RETRY_MIN, NodeError, NodeLinks, NodeRuntime,
+    bootstrap_proxy,
+};
