@@ -60,7 +60,7 @@
 		const service = await create.run(() => api.services.create(name, body));
 		if (service) {
 			toasts.push(`Service ${service.name} created. Deploy it to start it.`);
-			await goto(`/projects${servicePath(name, service.name)}`);
+			await goto(servicePath(name, service.name));
 		}
 	}
 
@@ -140,7 +140,7 @@
 					<tbody>
 						{#each services as service (service.id)}
 							<tr>
-								<td><a href="/projects{servicePath(name, service.name)}">{service.name}</a></td>
+								<td><a href={servicePath(name, service.name)}>{service.name}</a></td>
 								<td class="mono small break">{service.image}</td>
 								<td>{service.tier}</td>
 								<td>

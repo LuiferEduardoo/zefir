@@ -179,7 +179,7 @@
 			{#if node.services.length}
 				<ul class="services">
 					{#each node.services as s (s.id)}
-						<li><a href="/projects{servicePath(s.project, s.name)}">{s.project}/{s.name}</a></li>
+						<li><a href={servicePath(s.project, s.name)}>{s.project}/{s.name}</a></li>
 					{/each}
 				</ul>
 			{:else}

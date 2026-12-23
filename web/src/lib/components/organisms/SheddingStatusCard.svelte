@@ -14,7 +14,7 @@
 	const phaseTone = $derived(
 		status.phase === 'normal' ? 'success' : status.phase === 'recovering' ? 'info' : 'warning'
 	);
-	const link = (s: { project: string; name: string }) => `/projects${servicePath(s.project, s.name)}`;
+	const link = (s: { project: string; name: string }) => servicePath(s.project, s.name);
 </script>
 
 <div class="stack">

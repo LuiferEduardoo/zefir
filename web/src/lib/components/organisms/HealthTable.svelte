@@ -26,7 +26,7 @@
 					<tr>
 						<td>
 							{#if h.service}
-								<a href="/projects{servicePath(h.service.project, h.service.name)}">{h.service.project}/{h.service.name}</a>
+								<a href={servicePath(h.service.project, h.service.name)}>{h.service.project}/{h.service.name}</a>
 							{/if}
 						</td>
 						<td>

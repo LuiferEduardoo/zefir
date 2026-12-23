@@ -75,7 +75,7 @@
 					<div>
 						<dt>Service</dt>
 						<dd>
-							<a href="/projects{servicePath(serviceRef.project, serviceRef.name)}">{serviceRef.project}/{serviceRef.name}</a>
+							<a href={servicePath(serviceRef.project, serviceRef.name)}>{serviceRef.project}/{serviceRef.name}</a>
 						</dd>
 					</div>
 				{/if}
