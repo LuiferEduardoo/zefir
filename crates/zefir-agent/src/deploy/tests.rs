@@ -18,9 +18,9 @@ use zefir_domain::ports::{
 };
 use zefir_domain::{
     DeployStrategy, DeployTrigger, Deployment, DeploymentId, DeploymentStatus, DomainId, EnvKey,
-    Exposure, Hostname, ImageRef, Project, ProjectId, ProjectName, Release, ReleaseId, Secret,
-    SecretId, SecretRef, SecretScope, SecretValue, Service, ServiceDomain, ServiceId,
-    ServiceInstance, ServiceName, Timestamp,
+    Exposure, Hostname, ImageRef, Project, ProjectId, ProjectName, RegistryAuth, RegistryHost,
+    Release, ReleaseId, Secret, SecretId, SecretRef, SecretScope, SecretValue, Service,
+    ServiceDomain, ServiceId, ServiceInstance, ServiceName, Timestamp,
 };
 
 use super::{DeployOptions, DeployPorts, DeployRequest, Deployer, PullPolicy};
@@ -187,6 +187,7 @@ impl Harness {
             deployment,
             release,
             definition: self.def.clone(),
+            registry_auth: None,
         }
     }
 
@@ -581,6 +582,118 @@ async fn failed_migration_aborts_before_any_candidate() {
     );
     assert_eq!(h.runtime.names(), Vec::<String>::new());
     assert_eq!(h.proxy.route(ROUTE), None, "the route was never touched");
+}
+
+fn ghcr_auth(token: &str) -> RegistryAuth {
+    RegistryAuth {
+        host: RegistryHost::new("ghcr.io").unwrap(),
+        username: "acme-bot".to_owned(),
+        password: SecretValue::new(token),
+    }
+}
+
+impl Harness {
+    /// Deploys `image` with `auth` as the request's registry credential.
+    async fn deploy_with(&self, image: &str, auth: Option<RegistryAuth>) -> Deployment {
+        self.clock.advance(Duration::from_secs(1));
+        let mut request = self.queue(image).await;
+        request.registry_auth = auth;
+        self.deployer.run(request).await.unwrap()
+    }
+
+    fn make_private(&self, image: &str, auth: RegistryAuth) {
+        self.runtime
+            .state
+            .lock()
+            .unwrap()
+            .private_images
+            .insert(image.to_owned(), auth);
+    }
+
+    fn pull_auths(&self) -> Vec<Option<RegistryAuth>> {
+        self.runtime.state.lock().unwrap().pull_auths.clone()
+    }
+
+    async fn messages(&self, id: DeploymentId) -> String {
+        self.deployments
+            .events(id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.message)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+#[tokio::test]
+async fn private_images_are_pulled_with_the_registry_credential() {
+    let h = harness().await;
+    let image = "ghcr.io/acme/api:1";
+    h.make_private(image, ghcr_auth("ghp_canary-token"));
+
+    let done = h
+        .deploy_with(image, Some(ghcr_auth("ghp_canary-token")))
+        .await;
+
+    assert_eq!(done.status, DeploymentStatus::Succeeded, "{:?}", done.error);
+    assert_eq!(h.pull_auths(), [Some(ghcr_auth("ghp_canary-token"))]);
+    let messages = h.messages(done.id).await;
+    assert!(
+        messages.contains("authenticating to registry ghcr.io"),
+        "{messages}"
+    );
+    assert!(!messages.contains("ghp_canary-token"), "{messages}");
+    assert!(!messages.contains("acme-bot"), "{messages}");
+}
+
+#[tokio::test]
+async fn private_images_fail_without_a_credential_and_touch_nothing() {
+    let h = harness().await;
+    let image = "ghcr.io/acme/api:1";
+    h.make_private(image, ghcr_auth("ghp_token"));
+
+    let failed = h.deploy_with(image, None).await;
+
+    assert_eq!(failed.status, DeploymentStatus::Failed);
+    assert!(failed.error.unwrap().contains("unauthorized"));
+    assert_eq!(h.pull_auths(), [None]);
+    assert_eq!(h.runtime.names(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_credential_for_another_registry_is_never_sent() {
+    let h = harness().await;
+    let image = "ghcr.io/acme/api:1";
+    h.make_private(image, ghcr_auth("ghp_token"));
+    let hub = RegistryAuth {
+        host: RegistryHost::docker_hub(),
+        ..ghcr_auth("hub-token")
+    };
+
+    let failed = h.deploy_with(image, Some(hub.clone())).await;
+    assert_eq!(failed.status, DeploymentStatus::Failed);
+    // A public Docker Hub image gets the Docker Hub credential.
+    let done = h.deploy_with("acme/api:2", Some(hub.clone())).await;
+    assert_eq!(done.status, DeploymentStatus::Succeeded, "{:?}", done.error);
+
+    assert_eq!(h.pull_auths(), [None, Some(hub)]);
+}
+
+#[tokio::test]
+async fn nothing_is_pulled_when_the_image_is_present_or_the_policy_forbids_it() {
+    let h = harness().await;
+    let image = "ghcr.io/acme/api:1";
+    h.runtime
+        .state
+        .lock()
+        .unwrap()
+        .images
+        .insert(image.to_owned());
+    // `if-missing` and a local image: the credential is not needed.
+    let done = h.deploy_with(image, Some(ghcr_auth("ghp_token"))).await;
+    assert_eq!(done.status, DeploymentStatus::Succeeded, "{:?}", done.error);
+    assert_eq!(h.pull_auths(), Vec::<Option<RegistryAuth>>::new());
 }
 
 #[tokio::test]

@@ -181,6 +181,7 @@ impl Stack {
                 deployment,
                 release,
                 definition: def.clone(),
+                registry_auth: None,
             })
             .await
             .unwrap()

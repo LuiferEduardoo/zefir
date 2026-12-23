@@ -412,6 +412,21 @@ message Deploy {
   Release release = 2;
   // The service.
   ServiceDefinition definition = 3;
+  // The credential of the image's registry, when the Control Plane has one
+  // (private images). Used for this deployment's pull only and never stored
+  // by the agent. Absent: anonymous pull.
+  RegistryAuth registry_auth = 4;
+}
+
+// A private registry credential, in plaintext (it only travels inside the
+// mTLS stream).
+message RegistryAuth {
+  // The registry host, normalized (`ghcr.io`, `docker.io`, `host:5000`).
+  string host = 1;
+  // The account.
+  string username = 2;
+  // The password or token.
+  bytes password = 3;
 }
 
 // Recovers an interrupted deployment.

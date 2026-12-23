@@ -13,8 +13,8 @@ use zefir_domain::ports::{
     ReleaseRepository, RepositoryError,
 };
 use zefir_domain::{
-    AppliedCommand, CommandId, Deployment, DeploymentStatus, DesiredSnapshot, Release, ServiceId,
-    ValidationError,
+    AppliedCommand, CommandId, Deployment, DeploymentStatus, DesiredSnapshot, RegistryAuth,
+    Release, ServiceId, ValidationError,
 };
 
 use super::LocalWorkloads;
@@ -60,7 +60,8 @@ type InFlight = Arc<OnceCell<proto::Reply>>;
 /// into the desired state (sealing the secrets with the node key) and read back
 /// sealed, so the node keeps running the latest definition while the Control
 /// Plane is away. `Remove` drops the service from the desired state once its
-/// containers are gone.
+/// containers are gone. A `Deploy`'s registry credential is never stored:
+/// it lives in memory for the deployment (the record keeps replies only).
 pub struct CommandExecutor {
     ops: NodeOps,
     workloads: LocalWorkloads,
@@ -188,7 +189,11 @@ impl CommandExecutor {
                 deployment,
                 release,
                 definition,
-            } => ReplyResult::Deployment(self.deploy(deployment, release, definition).await?),
+                registry_auth,
+            } => ReplyResult::Deployment(
+                self.deploy(deployment, release, definition, registry_auth)
+                    .await?,
+            ),
             CommandKind::Recover {
                 deployment,
                 definition,
@@ -248,12 +253,14 @@ impl CommandExecutor {
     }
 
     /// Records the deployment and its release on this node, then runs it. A
-    /// deployment this node already finished is answered as it is.
+    /// deployment this node already finished is answered as it is. The
+    /// registry credential is handed to the deployer in memory only.
     async fn deploy(
         &self,
         deployment: Deployment,
         release: Release,
         definition: PlainDefinition,
+        registry_auth: Option<RegistryAuth>,
     ) -> Result<Deployment, AgentError> {
         let definition = self.definition(definition).await?;
         if let Some(known) = self.ports.deployments.get(deployment.id).await? {
@@ -278,6 +285,7 @@ impl CommandExecutor {
                 deployment,
                 release,
                 definition,
+                registry_auth,
             })
             .await
     }

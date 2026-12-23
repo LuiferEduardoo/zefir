@@ -19,7 +19,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
-use zefir_domain::ImageRef;
 use zefir_domain::monitor::MonitorEvent;
 use zefir_domain::ports::{
     BoxStream, ContainerEvent, ContainerId, ContainerInfo, ContainerRuntime, ContainerSpec,
@@ -27,6 +26,7 @@ use zefir_domain::ports::{
     ObservedRoute, ProbeOutcome, ProbeTarget, Prober, ProxyError, ProxyGateway, ProxyRoute,
     PruneReport, RouteId, RouteTarget, RuntimeError, Upstream,
 };
+use zefir_domain::{ImageRef, RegistryAuth};
 use zefir_domain::{NodeName, ProbeSpec, ValidationError};
 
 use crate::monitor::{ControlLink, Heartbeat, MetricsSnapshot, WorkloadSource};
@@ -71,6 +71,11 @@ pub struct RuntimeState {
     pub unpullable: BTreeSet<String>,
     /// Output of each container, returned by `logs` (honoring `tail`).
     pub logs: BTreeMap<String, Vec<LogLine>>,
+    /// Private images: pulling one fails ("unauthorized") unless this exact
+    /// credential is passed.
+    pub private_images: BTreeMap<String, RegistryAuth>,
+    /// The credential passed to every pull, in order.
+    pub pull_auths: Vec<Option<RegistryAuth>>,
     next_ip: u8,
 }
 
@@ -170,9 +175,21 @@ impl ContainerRuntime for FakeRuntime {
         Ok(self.state.lock().unwrap().images.contains(image.as_str()))
     }
 
-    async fn pull_image(&self, image: &ImageRef) -> Result<(), RuntimeError> {
+    async fn pull_image<'a>(
+        &self,
+        image: &ImageRef,
+        auth: Option<&'a RegistryAuth>,
+    ) -> Result<(), RuntimeError> {
         log(&self.ops, format!("pull {image}"));
         let mut st = self.state.lock().unwrap();
+        st.pull_auths.push(auth.cloned());
+        if let Some(required) = st.private_images.get(image.as_str())
+            && auth != Some(required)
+        {
+            return Err(RuntimeError::Other(format!(
+                "error from registry: unauthorized (pulling `{image}`)"
+            )));
+        }
         if st.unpullable.contains(image.as_str()) {
             return Err(RuntimeError::NotFound(format!("image `{image}`")));
         }

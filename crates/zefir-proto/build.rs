@@ -15,7 +15,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         .btree_map(".")
         // Messages carrying plaintext secrets get a hand-written, redacting
         // `Debug` in `lib.rs`.
-        .skip_debug([".zefir.agent.v1.Secret", ".zefir.agent.v1.EnrollRequest"])
+        .skip_debug([
+            ".zefir.agent.v1.Secret",
+            ".zefir.agent.v1.EnrollRequest",
+            ".zefir.agent.v1.RegistryAuth",
+        ])
         .compile_with_config(config, &[proto], &["proto"])?;
     Ok(())
 }

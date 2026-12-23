@@ -267,6 +267,7 @@ impl NodeAgent for RemoteAgent {
             deployment: request.deployment,
             release: request.release,
             definition: self.plain(request.definition)?,
+            registry_auth: request.registry_auth,
         };
         match self.command(kind).await? {
             ReplyResult::Deployment(deployment) => Ok(deployment),

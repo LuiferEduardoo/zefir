@@ -4,7 +4,8 @@
 //! [`DeployMachine`], persisting every transition (and a progress event) so the
 //! history is visible while it runs and a crashed agent can [`Deployer::recover`]:
 //!
-//! 1. **Pulling**: ensure networks, pull the image (per [`PullPolicy`]) and resolve
+//! 1. **Pulling**: ensure networks, pull the image (per [`PullPolicy`], with
+//!    the request's registry credential when it is for the image's registry) and resolve
 //!    its registry digest.
 //! 2. **Migrating** (only with `migrate_cmd`): run the command to completion in an
 //!    ephemeral container of the new image, with the service's environment and
@@ -47,7 +48,7 @@ use zefir_domain::ports::{
 };
 use zefir_domain::{
     DeployMachine, DeployStrategy, Deployment, DeploymentEvent, DeploymentStatus, DesiredState,
-    ImageRef, ProbeSpec, Release, ServiceInstance, ValidationError,
+    ImageRef, ProbeSpec, RegistryAuth, Release, ServiceInstance, ValidationError,
 };
 
 use crate::spec::{ContainerPlan, ContainerRole, container_spec};
@@ -104,6 +105,10 @@ pub struct DeployRequest {
     /// The service to deploy. The deployment runs it regardless of its desired
     /// state: deploying implies running.
     pub definition: ServiceDefinition,
+    /// The credential of the image's registry, when the Control Plane has
+    /// one (private images). Used for the pull only when its host matches the
+    /// image's registry; never persisted.
+    pub registry_auth: Option<RegistryAuth>,
 }
 
 /// Executes blue-green deployments on this node.
@@ -175,6 +180,7 @@ impl Deployer {
             deployment,
             release,
             definition,
+            registry_auth,
         } = request;
         if deployment.status != DeploymentStatus::Queued {
             return Err(AgentError::Invalid(ValidationError::new(
@@ -191,6 +197,7 @@ impl Deployer {
             deployment,
             release,
             def: definition,
+            registry_auth,
             previous: None,
             digest: None,
             candidate: None,
@@ -440,6 +447,8 @@ struct Run<'a> {
     deployment: Deployment,
     release: Release,
     def: ServiceDefinition,
+    /// The credential of the image's registry, if any (memory only).
+    registry_auth: Option<RegistryAuth>,
     /// The live instance when the deployment started.
     previous: Option<ServiceInstance>,
     digest: Option<ImageRef>,
@@ -553,7 +562,22 @@ impl Run<'_> {
             PullPolicy::Never => false,
         };
         if pull {
-            runtime.pull_image(image).await?;
+            // Defence in depth: a credential only ever goes to its registry.
+            let auth = self
+                .registry_auth
+                .as_ref()
+                .filter(|auth| auth.matches(image));
+            match (&self.registry_auth, auth) {
+                (_, Some(auth)) => {
+                    self.note(format!("authenticating to registry {}", auth.host))
+                        .await?;
+                }
+                (Some(other), None) => {
+                    warn!(image = %image, registry = %other.host, "registry credential ignored: it is for another registry");
+                }
+                (None, None) => {}
+            }
+            runtime.pull_image(image, auth).await?;
         }
         self.digest = if image.has_digest() {
             Some(image.clone())

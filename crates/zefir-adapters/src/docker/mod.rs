@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bollard::Docker;
+use bollard::auth::DockerCredentials;
 use bollard::models::{
     ContainerCreateBody, EndpointSettings, HostConfig, Mount, MountBindOptions, MountType,
     NetworkConnectRequest, NetworkCreateRequest, NetworkingConfig, PortBinding,
@@ -43,7 +44,7 @@ use zefir_domain::ports::{
     ContainerStats, ImagePruneFilter, Labels, LogLine, LogOptions, LogStream, NetworkSpec,
     PortProtocol, PruneReport, RuntimeError,
 };
-use zefir_domain::{BindPolicy, HostPath, ImageRef, Service, Volume, VolumeSource};
+use zefir_domain::{BindPolicy, HostPath, ImageRef, RegistryAuth, Service, Volume, VolumeSource};
 
 use self::convert::{is_not_found, map_err, split_log_line, to_hash_map};
 
@@ -359,6 +360,28 @@ fn pull_options(image: &ImageRef) -> CreateImageOptions {
     }
 }
 
+/// The `X-Registry-Auth` credentials of a pull. The plaintext only lives in
+/// this short-lived value (bollard's type cannot zeroize it).
+///
+/// # Errors
+///
+/// [`RuntimeError::Other`] when the password is not UTF-8 (the Control Plane
+/// refuses such passwords, so this never happens in practice).
+fn registry_credentials(auth: &RegistryAuth) -> Result<DockerCredentials, RuntimeError> {
+    let password = std::str::from_utf8(auth.password.expose()).map_err(|_| {
+        RuntimeError::Other(format!(
+            "the password of registry `{}` is not UTF-8",
+            auth.host
+        ))
+    })?;
+    Ok(DockerCredentials {
+        username: Some(auth.username.clone()),
+        password: Some(password.to_owned()),
+        serveraddress: Some(auth.host.to_string()),
+        ..Default::default()
+    })
+}
+
 #[async_trait]
 impl ContainerRuntime for DockerRuntime {
     async fn ensure_network(&self, spec: &NetworkSpec) -> Result<(), RuntimeError> {
@@ -408,9 +431,14 @@ impl ContainerRuntime for DockerRuntime {
         }
     }
 
-    async fn pull_image(&self, image: &ImageRef) -> Result<(), RuntimeError> {
+    async fn pull_image<'a>(
+        &self,
+        image: &ImageRef,
+        auth: Option<&'a RegistryAuth>,
+    ) -> Result<(), RuntimeError> {
+        let credentials = auth.map(registry_credentials).transpose()?;
         self.docker
-            .create_image(Some(pull_options(image)), None, None)
+            .create_image(Some(pull_options(image)), None, credentials)
             .try_for_each(|_progress| future::ok(()))
             .await
             .map_err(|e| map_err(e, &format!("image `{image}`")))
@@ -762,6 +790,26 @@ mod tests {
             "nginx@sha256:cc"
         );
         assert_eq!(matching_digest(&image, &[]), None);
+    }
+
+    #[test]
+    fn registry_credentials_carry_the_account_and_host() {
+        let auth = RegistryAuth {
+            host: zefir_domain::RegistryHost::new("ghcr.io").unwrap(),
+            username: "acme-bot".to_owned(),
+            password: zefir_domain::SecretValue::new("ghp_token"),
+        };
+        let credentials = registry_credentials(&auth).unwrap();
+        assert_eq!(credentials.username.as_deref(), Some("acme-bot"));
+        assert_eq!(credentials.password.as_deref(), Some("ghp_token"));
+        assert_eq!(credentials.serveraddress.as_deref(), Some("ghcr.io"));
+        assert_eq!(credentials.identitytoken, None);
+        let binary = RegistryAuth {
+            password: zefir_domain::SecretValue::new(vec![0xff]),
+            ..auth
+        };
+        let err = registry_credentials(&binary).unwrap_err().to_string();
+        assert!(err.contains("ghcr.io"));
     }
 
     #[test]

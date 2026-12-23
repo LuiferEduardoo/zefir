@@ -18,9 +18,9 @@ use zefir_domain::{
     CommandId, DeployStrategy, DeployTrigger, Deployment, DeploymentEvent, DeploymentId,
     DeploymentSnapshot, DeploymentStatus, DesiredSecret, DesiredService, DesiredSnapshot,
     DesiredState, DomainId, EnvKey, EnvVars, Exposure, Hostname, ImageRef, NodeId, NodeName,
-    OutboxEntry, OutboxPayload, OutboxSeq, ProbeSpec, Project, ProjectId, ProjectName, Release,
-    ReleaseId, SecretRef, SecretScope, SecretValue, Service, ServiceDomain, ServiceId, ServiceName,
-    Tier, Timestamp, ValidationError, Volume,
+    OutboxEntry, OutboxPayload, OutboxSeq, ProbeSpec, Project, ProjectId, ProjectName,
+    RegistryAuth, RegistryHost, Release, ReleaseId, SecretRef, SecretScope, SecretValue, Service,
+    ServiceDomain, ServiceId, ServiceName, Tier, Timestamp, ValidationError, Volume,
 };
 
 use super::proto as pb;
@@ -285,11 +285,13 @@ fn shed_status() -> ShedStatus {
 
 fn commands() -> Vec<Command> {
     let definition = definition();
+    let definition_for_auth = definition.clone();
     let kinds = vec![
         CommandKind::Deploy {
             deployment: deployment(),
             release: release(),
             definition: definition.clone(),
+            registry_auth: None,
         },
         CommandKind::Recover {
             deployment: deployment(),
@@ -304,6 +306,16 @@ fn commands() -> Vec<Command> {
         CommandKind::ResetShedPolicy,
         CommandKind::ReleaseAllShed,
         CommandKind::PauseShedding(true),
+        CommandKind::Deploy {
+            deployment: deployment(),
+            release: release(),
+            definition: definition_for_auth,
+            registry_auth: Some(RegistryAuth {
+                host: RegistryHost::new("ghcr.io").unwrap(),
+                username: "acme-bot".to_owned(),
+                password: SecretValue::new(CANARY),
+            }),
+        },
     ];
     kinds
         .into_iter()
@@ -457,7 +469,8 @@ fn health_and_shedding_round_trip() {
 #[test]
 fn commands_round_trip() {
     let commands = commands();
-    assert_eq!(commands.len(), 11, "every command kind is covered");
+    // Every kind, plus a deploy carrying a registry credential.
+    assert_eq!(commands.len(), 12, "every command kind is covered");
     for command in commands {
         assert_round_trip::<_, pb::Command>(command.clone());
         let back = Command::try_from(pb::Command::from(command.clone())).unwrap();
@@ -688,8 +701,56 @@ fn command_kinds_have_stable_names() {
             "reset_shed_policy",
             "release_all_shed",
             "pause_shedding",
+            "deploy",
         ]
     );
+}
+
+#[test]
+fn registry_credentials_round_trip_and_are_validated() {
+    let command = commands().pop().unwrap();
+    let CommandKind::Deploy { registry_auth, .. } = &command.kind else {
+        panic!("the last command is a deploy with a registry credential");
+    };
+    let expected = registry_auth.clone().unwrap();
+    let proto: pb::Command = command.clone().into_proto();
+    let decoded = Command::from_proto(proto.clone()).unwrap();
+    assert_eq!(decoded, command);
+
+    let with_auth = |auth: pb::RegistryAuth| {
+        let mut proto = proto.clone();
+        let Some(pb::command::Kind::Deploy(deploy)) = &mut proto.kind else {
+            unreachable!()
+        };
+        deploy.registry_auth = Some(auth);
+        Command::from_proto(proto)
+    };
+    let good = pb::RegistryAuth {
+        host: "HTTPS://GHCR.IO/".to_owned(),
+        username: expected.username.clone(),
+        password: expected.password.expose().to_vec(),
+    };
+    // The host is normalized on decode.
+    let normalized = with_auth(good.clone()).unwrap();
+    assert_eq!(normalized, command);
+    for bad in [
+        pb::RegistryAuth {
+            host: "not a host".to_owned(),
+            ..good.clone()
+        },
+        pb::RegistryAuth {
+            username: String::new(),
+            ..good.clone()
+        },
+        pb::RegistryAuth {
+            password: Vec::new(),
+            ..good.clone()
+        },
+    ] {
+        let err = with_auth(bad).unwrap_err().to_string();
+        assert!(err.contains("registry_auth"), "{err}");
+        assert!(!err.contains(CANARY), "{err}");
+    }
 }
 
 // ---------------------------------------------------------------------------

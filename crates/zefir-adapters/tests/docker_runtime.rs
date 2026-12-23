@@ -56,7 +56,7 @@ fn whoami_spec(name: &str, networks: &[(&str, &[&str])]) -> ContainerSpec {
 async fn ensure_whoami(scope: &TestScope) {
     let image = ImageRef::new(WHOAMI).unwrap();
     if !scope.runtime.image_exists(&image).await.unwrap() {
-        scope.runtime.pull_image(&image).await.unwrap();
+        scope.runtime.pull_image(&image, None).await.unwrap();
     }
     assert!(scope.runtime.image_exists(&image).await.unwrap());
 }

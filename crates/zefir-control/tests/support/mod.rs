@@ -358,6 +358,7 @@ impl CpDb {
             deployment,
             release,
             definition,
+            registry_auth: None,
         }
     }
 

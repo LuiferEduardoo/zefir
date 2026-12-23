@@ -240,6 +240,13 @@ Control Plane is away. The Control Plane sends the complete set:
   its secrets (or a secret of its project) is set or deleted, and when the
   node's tags change.
 
+Registry credentials (see [deployments](deployments.md#private-registries))
+are **not** part of that cache: the matching one travels inside each `Deploy`
+command (`Deploy.registry_auth`, plaintext inside the mTLS stream), is used for
+that deployment's pull and is never written to `agent.db`. A node working
+without the Control Plane never pulls (only a deploy or rollback does, and both
+come from the Control Plane), so it loses nothing by not keeping it.
+
 A node that stops matching a placement (the placement or the node's tags
 changed) gets a `Remove` for the service: its containers and route go away. A
 node that is offline at that moment catches up on its next session: the

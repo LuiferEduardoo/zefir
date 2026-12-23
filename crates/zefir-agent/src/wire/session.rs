@@ -8,8 +8,9 @@ use zefir_domain::monitor::{MetricSeries, MetricsQuery};
 use zefir_domain::ports::{LogLine, LogOptions, LogStream};
 use zefir_domain::shedding::ShedPolicy;
 use zefir_domain::{
-    CommandId, Deployment, DesiredSnapshot, NodeId, OutboxEntry, OutboxPayload, OutboxSeq, Release,
-    ServiceId, Timestamp, ValidationError,
+    CommandId, Deployment, DesiredSnapshot, NodeId, OutboxEntry, OutboxPayload, OutboxSeq,
+    RegistryAuth, Release, SecretValue, ServiceId, Timestamp, ValidationError,
+    validate_registry_password, validate_registry_username,
 };
 use zefir_proto::v1 as pb;
 
@@ -327,6 +328,9 @@ pub enum CommandKind {
         release: Release,
         /// The service.
         definition: PlainDefinition,
+        /// The credential of the image's registry (plaintext; never stored
+        /// by the agent).
+        registry_auth: Option<RegistryAuth>,
     },
     /// Cleans up a deployment interrupted by a restart; replies
     /// [`ReplyResult::Deployment`].
@@ -378,6 +382,35 @@ impl CommandKind {
     }
 }
 
+impl FromProto<pb::RegistryAuth> for RegistryAuth {
+    fn from_proto(proto: pb::RegistryAuth) -> Result<Self, WireError> {
+        let password = SecretValue::new(proto.password);
+        validate_registry_username(&proto.username).map_err(|source| WireError::Invalid {
+            field: "registry_auth.username",
+            source,
+        })?;
+        validate_registry_password(&password).map_err(|source| WireError::Invalid {
+            field: "registry_auth.password",
+            source,
+        })?;
+        Ok(Self {
+            host: parse("registry_auth.host", &proto.host)?,
+            username: proto.username,
+            password,
+        })
+    }
+}
+
+impl IntoProto<pb::RegistryAuth> for RegistryAuth {
+    fn into_proto(self) -> pb::RegistryAuth {
+        pb::RegistryAuth {
+            host: self.host.to_string(),
+            username: self.username,
+            password: self.password.expose().to_vec(),
+        }
+    }
+}
+
 /// Decodes the definition of a lifecycle command.
 fn target(proto: pb::ServiceTarget) -> Result<PlainDefinition, WireError> {
     PlainDefinition::from_proto(required("target.definition", proto.definition)?)
@@ -404,6 +437,10 @@ impl FromProto<pb::Command> for Command {
                     "deploy.definition",
                     deploy.definition,
                 )?)?,
+                registry_auth: deploy
+                    .registry_auth
+                    .map(RegistryAuth::from_proto)
+                    .transpose()?,
             },
             Kind::Recover(recover) => CommandKind::Recover {
                 deployment: FromProto::from_proto(required(
@@ -443,10 +480,12 @@ impl IntoProto<pb::Command> for Command {
                 deployment,
                 release,
                 definition,
+                registry_auth,
             } => Kind::Deploy(pb::Deploy {
                 deployment: Some(deployment.into_proto()),
                 release: Some(release.into_proto()),
                 definition: Some(definition.into_proto()),
+                registry_auth: registry_auth.map(IntoProto::into_proto),
             }),
             CommandKind::Recover {
                 deployment,

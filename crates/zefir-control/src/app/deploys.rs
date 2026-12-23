@@ -420,6 +420,7 @@ impl ControlPlane {
                 deployment: deployment.clone(),
                 release: release.clone(),
                 definition: definition.clone(),
+                registry_auth: None,
             };
             // A remote node reports its outcome as snapshots, and the progress
             // sink raises its alert; only the local node's is raised here (and

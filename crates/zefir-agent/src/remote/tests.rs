@@ -24,8 +24,8 @@ use zefir_domain::{
     AppliedCommand, CommandId, DeployTrigger, Deployment, DeploymentEvent, DeploymentId,
     DeploymentSnapshot, DeploymentStatus, DesiredSecret, DesiredSnapshot, DomainId, EnvKey,
     EnvVars, Exposure, Hostname, ImageRef, OutboxBound, OutboxPayload, OutboxSeq, Project,
-    ProjectId, ProjectName, Release, ReleaseId, SecretRef, SecretScope, SecretValue, Service,
-    ServiceDomain, ServiceId, ServiceName, Timestamp,
+    ProjectId, ProjectName, RegistryAuth, RegistryHost, Release, ReleaseId, SecretRef, SecretScope,
+    SecretValue, Service, ServiceDomain, ServiceId, ServiceName, Timestamp,
 };
 
 use super::{
@@ -279,6 +279,7 @@ pub(super) fn deploy_command(definition: &PlainDefinition, image: &str) -> (Comm
         deployment: deployment.clone(),
         release,
         definition: definition.clone(),
+        registry_auth: None,
     });
     (command, deployment)
 }
@@ -299,6 +300,40 @@ pub(super) fn count(ops: &[String], prefix: &str) -> usize {
 }
 
 // --- Idempotent commands -----------------------------------------------------
+
+#[tokio::test]
+async fn a_deploy_pulls_with_its_registry_credential_and_never_stores_it() {
+    let n = node().await;
+    let definition = plain(&project("shop"), "api");
+    let image = "ghcr.io/acme/api:1";
+    let auth = RegistryAuth {
+        host: RegistryHost::new("ghcr.io").unwrap(),
+        username: "acme-bot".to_owned(),
+        password: SecretValue::new("ghp_executor-canary"),
+    };
+    n.runtime
+        .state
+        .lock()
+        .unwrap()
+        .private_images
+        .insert(image.to_owned(), auth.clone());
+    let (mut deploy, _) = deploy_command(&definition, image);
+    let CommandKind::Deploy { registry_auth, .. } = &mut deploy.kind else {
+        unreachable!()
+    };
+    *registry_auth = Some(auth.clone());
+
+    let done = deployed(n.executor.execute(deploy.clone()).await);
+    assert_eq!(done.status, DeploymentStatus::Succeeded, "{done:?}");
+    assert_eq!(n.runtime.state.lock().unwrap().pull_auths, [Some(auth)]);
+
+    // Neither the applied-command record nor the desired state holds it.
+    let record = n.applied.get(deploy.id).await.unwrap().unwrap();
+    let canary = b"ghp_executor-canary";
+    assert!(!record.outcome.windows(canary.len()).any(|w| w == canary));
+    let cached = format!("{:?}", n.desired.list().await.unwrap());
+    assert!(!cached.contains("ghp_executor-canary") && !cached.contains("acme-bot"));
+}
 
 #[tokio::test]
 async fn a_replayed_command_returns_the_stored_reply_without_running_again() {
@@ -425,6 +460,7 @@ async fn a_finished_deployment_is_answered_as_it_is() {
         deployment: pulling,
         release,
         definition,
+        registry_auth: None,
     });
     assert!(matches!(
         decode(n.executor.execute(refused).await),

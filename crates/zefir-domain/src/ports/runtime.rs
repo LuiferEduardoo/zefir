@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use thiserror::Error;
 
 use super::BoxStream;
-use crate::{EnvVars, ImageRef, Timestamp, ValidationError, Volume};
+use crate::{EnvVars, ImageRef, RegistryAuth, Timestamp, ValidationError, Volume};
 
 /// Docker labels (`key -> value`).
 pub type Labels = BTreeMap<String, String>;
@@ -397,6 +397,8 @@ pub enum RuntimeError {
 }
 
 /// Manages containers, networks and images on one node.
+// The mock stores `pull_image`'s `Option<&RegistryAuth>` argument by reference.
+#[cfg_attr(feature = "mocks", allow(clippy::ref_option_ref))]
 #[cfg_attr(feature = "mocks", mockall::automock)]
 #[async_trait]
 pub trait ContainerRuntime: Send + Sync {
@@ -411,8 +413,14 @@ pub trait ContainerRuntime: Send + Sync {
     /// Returns `true` if the image is present locally.
     async fn image_exists(&self, image: &ImageRef) -> Result<bool, RuntimeError>;
 
-    /// Pulls an image from its registry.
-    async fn pull_image(&self, image: &ImageRef) -> Result<(), RuntimeError>;
+    /// Pulls an image from its registry, authenticating with `auth` when
+    /// given (callers pass only the credential of the image's registry; it is
+    /// used for this pull and never stored).
+    async fn pull_image<'a>(
+        &self,
+        image: &ImageRef,
+        auth: Option<&'a RegistryAuth>,
+    ) -> Result<(), RuntimeError>;
 
     /// Creates (but does not start) a container and joins all its networks.
     async fn create_container(&self, spec: &ContainerSpec) -> Result<ContainerId, RuntimeError>;

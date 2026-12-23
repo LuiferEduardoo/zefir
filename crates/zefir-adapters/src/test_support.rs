@@ -291,7 +291,7 @@ impl TestScope {
     pub async fn ensure_image(&self, image: &str) {
         let image = ImageRef::new(image).unwrap();
         if !self.runtime.image_exists(&image).await.unwrap() {
-            self.runtime.pull_image(&image).await.unwrap();
+            self.runtime.pull_image(&image, None).await.unwrap();
         }
     }
 

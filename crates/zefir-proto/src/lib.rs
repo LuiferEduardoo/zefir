@@ -13,7 +13,7 @@
 //!
 //! This crate holds the wire types only: no mapping, no validation and no
 //! dependency on `zefir-domain`. The `Debug` output of the messages that carry
-//! plaintext secrets (`Secret`, `EnrollRequest`) redacts them. The conversions
+//! plaintext secrets (`Secret`, `RegistryAuth`, `EnrollRequest`) redacts them. The conversions
 //! live in `zefir_agent::wire`. The generated client and server stubs are transport-agnostic (no
 //! `tonic::transport`), so callers choose the channel or listener.
 
@@ -48,6 +48,16 @@ impl std::fmt::Debug for v1::secret::Scope {
             Self::ProjectId(id) => f.debug_tuple("ProjectId").field(id).finish(),
             Self::ServiceId(id) => f.debug_tuple("ServiceId").field(id).finish(),
         }
+    }
+}
+
+impl std::fmt::Debug for v1::RegistryAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegistryAuth")
+            .field("host", &self.host)
+            .field("username", &self.username)
+            .field("password_len", &self.password.len())
+            .finish()
     }
 }
 
@@ -115,6 +125,11 @@ mod tests {
                     }),
                     release: None,
                     definition: Some(definition()),
+                    registry_auth: Some(super::v1::RegistryAuth {
+                        host: "ghcr.io".to_owned(),
+                        username: "acme-bot".to_owned(),
+                        password: b"ghp_token".to_vec(),
+                    }),
                 })),
             })),
         };
@@ -155,6 +170,30 @@ mod tests {
             ..super::v1::EnrollRequest::default()
         };
         assert!(!format!("{enroll:?}").contains("canary"));
+
+        let auth = super::v1::RegistryAuth {
+            host: "ghcr.io".to_owned(),
+            username: "acme-bot".to_owned(),
+            password: b"registry-canary".to_vec(),
+        };
+        let printed = format!("{auth:?}");
+        assert!(!printed.contains("canary"), "{printed}");
+        assert!(!printed.contains("114, 101"), "{printed}");
+        assert!(printed.contains("password_len: 15"), "{printed}");
+    }
+
+    #[test]
+    fn a_deploy_without_registry_auth_decodes_as_before() {
+        // An older Control Plane never sets field 4: the agent sees `None`.
+        let old = Deploy {
+            deployment: None,
+            release: None,
+            definition: Some(definition()),
+            registry_auth: None,
+        };
+        let decoded = Deploy::decode(old.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(decoded.registry_auth, None);
+        assert_eq!(decoded, old);
     }
 
     #[test]
