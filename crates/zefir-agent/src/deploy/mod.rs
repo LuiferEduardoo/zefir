@@ -189,7 +189,7 @@ impl Deployer {
                 "the deployment must be queued",
             )));
         }
-        let _deploying = self.manager.begin_deploy(definition.service.id);
+        let _deploying = self.manager.begin_deploy(&definition);
         let invalid = validate_request(&deployment, &release, &definition).err();
         let mut run = Run {
             deployer: self,
@@ -243,7 +243,7 @@ impl Deployer {
         mut deployment: Deployment,
         def: &ServiceDefinition,
     ) -> Result<Deployment, AgentError> {
-        let _deploying = self.manager.begin_deploy(def.service.id);
+        let _deploying = self.manager.begin_deploy(def);
         let live = self.manager.instance(def).await?;
         for container in self.manager.service_containers(def).await? {
             if live.as_ref().is_some_and(|l| l.container == container.name) {

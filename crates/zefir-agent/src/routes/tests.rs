@@ -269,7 +269,7 @@ async fn services_being_deployed_are_skipped_until_the_next_check() {
     h.live(&api, "zefir-shop--api-1").await;
     h.serve(std::slice::from_ref(&api));
 
-    let deploying = h.manager.begin_deploy(api.service.id);
+    let deploying = h.manager.begin_deploy(&api);
     let check = h.keeper.check().await.unwrap();
     assert_eq!(check.skipped, [route_id("api")]);
     assert_eq!(check.repaired, [] as [RouteRepair; 0]);
@@ -335,7 +335,7 @@ async fn a_repair_is_dropped_when_a_deployment_starts_after_planning() {
     let h = harness();
     let api = public(&project(), "api");
     let epochs = h.manager.route_epochs();
-    let _deploying = h.manager.begin_deploy(api.service.id);
+    let _deploying = h.manager.begin_deploy(&api);
     let repair = RouteRepair::Create(ProxyRoute {
         id: route_id("api"),
         hosts: vec![Hostname::new("api.example.com").unwrap()],

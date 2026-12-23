@@ -224,7 +224,7 @@ step.
 | `POST` | `/projects` | `{"name": "shop", "display_name"?: "Online Shop", "internal_network": false}` | `201` project |
 | `GET` | `/projects/{project}` | | `200` project |
 | `PATCH` | `/projects/{project}` | `{"display_name": "Online Shop"}` or `{"display_name": null}` | `200` project (audited as `project.update`) |
-| `DELETE` | `/projects/{project}` | | `204`; removes every service's containers and routes first |
+| `DELETE` | `/projects/{project}` | | `204`; removes every service's containers and routes first, then the project network on every node (see [networking](networking.md#network-cleanup)) |
 
 A project: `{"id", "name", "display_name", "internal_network", "created_at"}`.
 
@@ -246,7 +246,7 @@ as `{"id", "project", "name"}` keep using the slug.
 | `POST` | `/projects/{project}/services` | service (with `name`) | `201` service |
 | `GET` | `/projects/{project}/services/{service}` | | `200` service, with `instances` |
 | `PUT` | `/projects/{project}/services/{service}` | service (full replacement) | `200` service |
-| `DELETE` | `/projects/{project}/services/{service}` | | `204`; removes containers and route |
+| `DELETE` | `/projects/{project}/services/{service}` | | `204`; removes containers and route (and the project network when it was the last service on the node) |
 | `POST` | `…/{service}/start?node=` | | `204`; a [shed](shedding.md) service is released and pinned until shedding ends |
 | `POST` | `…/{service}/stop?node=` | | `204`; domains answer `503` (a shed service is no longer restored) |
 | `POST` | `…/{service}/restart?node=` | | `204`; like `start` for a shed service |

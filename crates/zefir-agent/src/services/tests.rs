@@ -291,6 +291,77 @@ async fn remove_drops_the_route_every_container_and_the_instance() {
     assert_eq!(h.instances.get(def.service.id).await.unwrap(), None);
 }
 
+fn network_names(h: &Harness) -> Vec<String> {
+    h.runtime
+        .state
+        .lock()
+        .unwrap()
+        .networks
+        .iter()
+        .map(|n| n.name.clone())
+        .collect()
+}
+
+/// A second service of the same project as `def`.
+fn sibling(def: &ServiceDefinition) -> ServiceDefinition {
+    let mut other = def.clone();
+    other.service.id = ServiceId::generate();
+    other.service.name = ServiceName::new("worker").unwrap();
+    other.service.exposure = Exposure::Internal;
+    other.domains.clear();
+    other
+}
+
+#[tokio::test]
+async fn removing_the_last_service_of_a_project_removes_its_network() {
+    let h = harness().await;
+    let def = public_api();
+    let worker = sibling(&def);
+    h.manager.ensure_networks(&def).await.unwrap();
+    h.deployed(&def).await;
+    h.runtime.insert(
+        spec("zefir-shop--worker-0000000001", &worker),
+        ContainerState::Exited,
+    );
+
+    // A stopped container of another service still uses the network.
+    h.manager.remove_service(&def).await.unwrap();
+    assert_eq!(network_names(&h), ["zefir-p-shop", "zefir-edge"]);
+
+    h.manager.remove_service(&worker).await.unwrap();
+    assert_eq!(
+        network_names(&h),
+        ["zefir-edge"],
+        "the edge network is shared by every project"
+    );
+    assert!(h.ops().contains(&"remove-network zefir-p-shop".to_owned()));
+
+    // Idempotent: removing again succeeds and touches nothing.
+    h.manager.remove_service(&worker).await.unwrap();
+    assert_eq!(network_names(&h), ["zefir-edge"]);
+}
+
+#[tokio::test]
+async fn the_project_network_is_kept_while_a_deployment_into_the_project_runs() {
+    let h = harness().await;
+    let def = public_api();
+    let worker = sibling(&def);
+    h.manager.ensure_networks(&def).await.unwrap();
+    h.deployed(&def).await;
+
+    let deploying = h.manager.begin_deploy(&worker);
+    h.manager.remove_service(&def).await.unwrap();
+    assert!(network_names(&h).contains(&"zefir-p-shop".to_owned()));
+    drop(deploying);
+
+    // Another project's deployment does not hold this project's network.
+    let mut other = public_api();
+    other.project.name = ProjectName::new("blog").unwrap();
+    let _other = h.manager.begin_deploy(&other);
+    h.manager.remove_service(&def).await.unwrap();
+    assert!(!network_names(&h).contains(&"zefir-p-shop".to_owned()));
+}
+
 #[tokio::test]
 async fn internal_project_network_is_created_internal() {
     let h = harness().await;

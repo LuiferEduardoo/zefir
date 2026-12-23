@@ -10,17 +10,18 @@
 //! starts a new, distinctly named container, so the agent records which one is live
 //! in its [`InstanceRepository`]. These use cases act on that live container.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use tracing::{info, warn};
 use zefir_domain::naming::{ResourceNaming, labels};
 use zefir_domain::ports::{
     BoxStream, ContainerInfo, ContainerRuntime, InstanceRepository, Labels, LogLine, LogOptions,
     NetworkSpec, ProxyGateway, ProxyRoute, RouteId, RouteTarget, RuntimeError, Upstream,
 };
 use zefir_domain::routing::{ExpectedRoute, RouteRepair};
-use zefir_domain::{Exposure, ServiceId, ServiceInstance, ValidationError};
+use zefir_domain::{Exposure, ProjectName, ServiceId, ServiceInstance, ValidationError};
 
 use crate::{AgentError, ServiceDefinition};
 
@@ -31,7 +32,7 @@ pub struct ServiceManager {
     proxy: Arc<dyn ProxyGateway>,
     instances: Arc<dyn InstanceRepository>,
     naming: ResourceNaming,
-    deploying: Arc<Mutex<HashSet<ServiceId>>>,
+    deploying: Arc<Mutex<HashMap<ServiceId, ProjectName>>>,
     routes: Arc<RouteLedger>,
 }
 
@@ -82,7 +83,7 @@ impl RouteEpochs {
 /// [`ServiceManager::is_deploying`]).
 #[derive(Debug)]
 pub(crate) struct DeployGuard {
-    deploying: Arc<Mutex<HashSet<ServiceId>>>,
+    deploying: Arc<Mutex<HashMap<ServiceId, ProjectName>>>,
     service: ServiceId,
 }
 
@@ -129,14 +130,24 @@ impl ServiceManager {
         self.deploying
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains(&service)
+            .contains_key(&service)
     }
 
-    pub(crate) fn begin_deploy(&self, service: ServiceId) -> DeployGuard {
+    /// `true` while any service of `project` is being deployed on this node.
+    fn is_deploying_into(&self, project: &ProjectName) -> bool {
         self.deploying
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(service);
+            .values()
+            .any(|p| p == project)
+    }
+
+    pub(crate) fn begin_deploy(&self, def: &ServiceDefinition) -> DeployGuard {
+        let service = def.service.id;
+        self.deploying
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(service, def.project.name.clone());
         // A route repair computed before the deployment started is stale.
         self.routes.bump(service);
         DeployGuard {
@@ -288,8 +299,9 @@ impl ServiceManager {
     }
 
     /// Removes the route, every container of the service (live, candidates,
-    /// migrations) and the live-instance record. Networks are kept: other services
-    /// may still use them.
+    /// migrations) and the live-instance record. Then removes the project
+    /// network if no container is left on it (see
+    /// [`Self::prune_project_network`]); the edge network is always kept.
     ///
     /// # Errors
     ///
@@ -307,7 +319,41 @@ impl ServiceManager {
             self.runtime.remove_container(&container.name, true).await?;
         }
         self.instances.delete(def.service.id).await?;
+        self.prune_project_network(&def.project.name).await;
         Ok(())
+    }
+
+    /// Removes the network of `project` once no managed container (running or
+    /// not) is attached to it and no deployment into the project runs on this
+    /// node, so deleting a project's last service (or the project) leaves no
+    /// network behind. Docker itself refuses while any other container is
+    /// attached. Best effort: a network still in use, or a failure, is logged
+    /// and kept. Removing a missing network succeeds, so this is idempotent.
+    async fn prune_project_network(&self, project: &ProjectName) {
+        let network = self.naming.project_network(project);
+        if self.is_deploying_into(project) {
+            info!(%network, "project network kept: a deployment into the project is running");
+            return;
+        }
+        let in_use = match self.runtime.list_containers(&Labels::new()).await {
+            Ok(containers) => containers
+                .iter()
+                .filter(|c| c.networks.contains(&network))
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>(),
+            Err(err) => {
+                warn!(%network, error = %err, "project network kept: could not list containers");
+                return;
+            }
+        };
+        if !in_use.is_empty() {
+            info!(%network, containers = ?in_use, "project network kept: containers still use it");
+            return;
+        }
+        match self.runtime.remove_network(&network).await {
+            Ok(()) => info!(%network, "project network removed"),
+            Err(err) => warn!(%network, error = %err, "could not remove the project network"),
+        }
     }
 
     /// Observed state of the live container, if any.

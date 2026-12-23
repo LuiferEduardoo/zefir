@@ -167,7 +167,22 @@ impl ContainerRuntime for FakeRuntime {
         Ok(())
     }
 
-    async fn remove_network(&self, _name: &str) -> Result<(), RuntimeError> {
+    async fn remove_network(&self, name: &str) -> Result<(), RuntimeError> {
+        let mut st = self.state.lock().unwrap();
+        if st
+            .containers
+            .values()
+            .any(|c| c.spec.networks.iter().any(|n| n.network == name))
+        {
+            return Err(RuntimeError::Conflict(format!(
+                "network `{name}` has active endpoints"
+            )));
+        }
+        let before = st.networks.len();
+        st.networks.retain(|n| n.name != name);
+        if st.networks.len() != before {
+            log(&self.ops, format!("remove-network {name}"));
+        }
         Ok(())
     }
 

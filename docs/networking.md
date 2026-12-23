@@ -76,6 +76,27 @@ or join a network that lacks `dev.zefir.managed=true` (`RuntimeError::NotManaged
 lists and streams events only for labeled containers, and prunes images only through
 a mandatory label filter. Zefir never touches resources it did not create.
 
+### Network cleanup
+
+A project network is created on a node by the first deployment of one of the
+project's services there (`ensure_network`), and removed by the agent when a
+service removal leaves it unused: after removing a service's containers
+(deleting the service or the whole project, or the service leaving the node
+through a placement change), the agent removes `zefir-p-<project>` if
+
+- no managed container (running or stopped, of any service) is attached to it, and
+- no deployment into the project is running on that node.
+
+Otherwise the network is kept and the reason is logged at `info` level. Docker
+refuses to remove a network another (unmanaged) container is still attached to;
+that refusal, like any other failure, is logged as a warning and never fails the
+removal. Removing a missing network succeeds, so deleting a project removes its
+network on every node that ran one of its services, and repeating it is
+harmless. The shared `zefir-edge` network is never removed.
+
+Networks left behind by Zefir versions before this cleanup (projects deleted
+earlier) can be removed by hand: `docker network rm zefir-p-<project>`.
+
 ## Caddy integration
 
 Zefir drives Caddy exclusively through its [Admin API](https://caddyserver.com/docs/api)

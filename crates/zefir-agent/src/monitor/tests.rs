@@ -289,7 +289,7 @@ async fn skips_stopped_shed_deploying_and_exited_services() {
     // Mid-deploy: skipped while the guard lives.
     let probes = *h.prober.probes.lock().unwrap();
     {
-        let _guard = h.manager.begin_deploy(def.service.id);
+        let _guard = h.manager.begin_deploy(&def);
         h.probe_rounds(5).await;
     }
     assert_eq!(*h.prober.probes.lock().unwrap(), probes);

@@ -615,6 +615,53 @@ async fn deploys_and_rollbacks_fan_out_to_every_placed_node() {
     h.app.shutdown().await;
 }
 
+/// The networks `node`'s runtime holds.
+fn networks(node: &RemoteNode) -> Vec<String> {
+    node.fakes
+        .runtime
+        .state
+        .lock()
+        .unwrap()
+        .networks
+        .iter()
+        .map(|n| n.name.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn deleting_a_project_removes_its_network_on_every_node() {
+    let h = harness(false).await;
+    let edge1 = h.connect(&h.edge1).await;
+    let edge2 = h.connect(&h.edge2).await;
+    h.service("api", json!("tags:prod")).await;
+    h.service("web", json!("tags:arm64")).await;
+    for service in ["api", "web"] {
+        let rollout = h
+            .app
+            .deploy("shop", service, "acme/api:2", DeployTrigger::Manual)
+            .await
+            .unwrap();
+        assert_eq!(
+            finished(&h, &rollout).await.status(),
+            RolloutStatus::Succeeded
+        );
+    }
+    assert!(networks(&edge1).contains(&"zefir-p-shop".to_owned()));
+    assert!(networks(&edge2).contains(&"zefir-p-shop".to_owned()));
+
+    h.app.delete_project("shop").await.unwrap();
+
+    for node in [&edge1, &edge2] {
+        assert_eq!(node.fakes.running(), Vec::<String>::new());
+        assert_eq!(
+            networks(node),
+            ["zefir-edge"],
+            "the project network is gone, the shared edge network stays"
+        );
+    }
+    h.app.shutdown().await;
+}
+
 #[tokio::test]
 async fn an_offline_node_fails_at_once_and_the_rollout_is_partial() {
     let h = harness(false).await;

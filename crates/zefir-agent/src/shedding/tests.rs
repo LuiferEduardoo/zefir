@@ -531,7 +531,7 @@ async fn deploying_and_stopped_services_are_not_shed() {
     let stopped = h.deployed("stopped", Tier::Expendable, 1e9).await;
     h.workloads.0.lock().unwrap()[1].service.desired_state = DesiredState::Stopped;
     h.deployed("batch", Tier::Expendable, 1e6).await;
-    let _guard = h.manager.begin_deploy(deploying.service.id);
+    let _guard = h.manager.begin_deploy(&deploying);
     h.hold(90.0, 11).await;
     assert_eq!(h.lifecycle(), ["stop batch"]);
     assert!(!h.shedder.is_shed(stopped.service.id));
