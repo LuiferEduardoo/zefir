@@ -118,8 +118,12 @@ pub enum Command {
     /// Inspect and edit the configuration file.
     #[command(subcommand)]
     Config(ConfigCommand),
-    /// List projects.
-    Projects,
+    /// List projects (same as `projects list`) or set their display name.
+    Projects {
+        /// What to do; lists the projects when omitted.
+        #[command(subcommand)]
+        command: Option<ProjectsCommand>,
+    },
     /// List services with their state and health (same as `services list`).
     Ps(PsArgs),
     /// List or inspect services.
@@ -173,6 +177,27 @@ pub enum Command {
     /// migrated server).
     #[command(subcommand)]
     Migrate(MigrateCommand),
+}
+
+/// `zefir projects …`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum ProjectsCommand {
+    /// List projects with their display name.
+    #[command(visible_alias = "ls")]
+    List,
+    /// Set the display name shown for a project (the project name, used in
+    /// container names, webhook URLs and `project/service` targets, never
+    /// changes).
+    Rename {
+        /// Project name.
+        project: String,
+        /// The new display name (1-64 characters).
+        #[arg(value_name = "DISPLAY_NAME", required_unless_present = "clear")]
+        display_name: Option<String>,
+        /// Remove the display name instead (the project name is shown).
+        #[arg(long, conflicts_with = "display_name")]
+        clear: bool,
+    },
 }
 
 /// `zefir migrate …`.

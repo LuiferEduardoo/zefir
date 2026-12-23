@@ -41,8 +41,9 @@ Services are always addressed as `<project>/<service>`. Every command has `--hel
 |---|---|---|
 | `login`, `logout`, `whoami` | Save / forget a profile's token; show who the token is | `read` (`login`, `whoami`) |
 | `config path\|show\|use <p>\|remove <p>` | Inspect profiles (tokens masked), set the default, delete one | — (local) |
-| `projects` | List projects | `read` |
-| `ps [PROJECT]` (= `services list`) | Services with state (`running`, `stopped`, `shed`), health, tier, image, port, domains | `read` |
+| `projects` (= `projects list`) | List projects with their display name | `read` |
+| `projects rename P "Display Name" \| --clear` | Set (or remove) the label shown for a project; the project name never changes | `admin` |
+| `ps [PROJECT]` (= `services list`) | Services with their project's display name, state (`running`, `stopped`, `shed`), health, tier, image, port, domains | `read` |
 | `services show P/S` | A service's configuration (env and secret **names** only, volumes in `source:target[:ro]` form), placement, health and each node's instance | `read` |
 | `start\|stop\|restart P/S [--node N]` | Lifecycle actions, on every node of the service or on one | `deploy` |
 | `deploy P/S [-i IMAGE] [--target T]… [-f]` | Deploy an image; without `--image`, redeploy the configured one | `deploy` |

@@ -206,6 +206,16 @@ impl Client {
             .await
     }
 
+    /// `PATCH` a JSON body.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Client::get`].
+    pub async fn patch(&self, segments: &[&str], body: &Value) -> Result<Option<Value>, ApiError> {
+        self.send(self.request(Method::PATCH, segments).json(body))
+            .await
+    }
+
     /// `DELETE` a resource.
     ///
     /// # Errors

@@ -88,6 +88,11 @@ fn event(status: &str, message: &str) -> Value {
     json!({ "status": status, "message": message, "at": 1_767_225_601_000_i64 })
 }
 
+/// The `shop` project, without a display name.
+fn shop() -> Value {
+    json!({ "id": "p1", "name": "shop", "display_name": null, "internal_network": false, "created_at": 0 })
+}
+
 fn health(id: &str, project: &str, name: &str, state: &str) -> Value {
     json!({
         "service": { "id": id, "project": project, "name": name },
@@ -160,6 +165,7 @@ async fn ps_works_without_an_agent_and_json_adds_the_project() {
         "/projects/shop/services",
         vec![Reply::json(200, &json!([service("s1", "api", "nginx:1")]))],
     )
+    .on("GET", "/projects/shop", vec![Reply::json(200, &shop())])
     .on(
         "GET",
         "/health",
@@ -1078,6 +1084,7 @@ async fn ps_and_services_show_on_a_fleet() {
         "/projects/shop/services",
         vec![Reply::json(200, &json!([service("s1", "api", "nginx:1")]))],
     )
+    .on("GET", "/projects/shop", vec![Reply::json(200, &shop())])
     .on(
         "GET",
         "/health",
@@ -1388,6 +1395,98 @@ async fn merged_logs_name_the_node_on_a_fleet() {
     assert_eq!(out.ok(), "hello\n");
     let requests = mock.requests_to("GET", "/projects/shop/services/api/logs");
     assert_eq!(requests[1].query, "follow=false&node=edge-1");
+}
+
+#[tokio::test]
+async fn projects_list_and_ps_show_the_display_name() {
+    let mut shop = shop();
+    shop["display_name"] = json!("Online Shop");
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/projects",
+        vec![Reply::json(
+            200,
+            &json!([
+                { "id": "p0", "name": "blog", "internal_network": true, "created_at": 0 },
+                shop
+            ]),
+        )],
+    )
+    .on(
+        "GET",
+        "/projects/blog/services",
+        vec![Reply::json(200, &json!([]))],
+    )
+    .on(
+        "GET",
+        "/projects/shop/services",
+        vec![Reply::json(200, &json!([service("s1", "api", "nginx:1")]))],
+    )
+    .on(
+        "GET",
+        "/health",
+        vec![Reply::error(503, "no agent attached")],
+    );
+    let url = mock.start().await;
+
+    let out = run(&url, &["projects", "list"]).await;
+    let lines: Vec<&str> = out.ok().lines().collect();
+    assert!(
+        lines[0].starts_with("NAME") && lines[0].contains("DISPLAY NAME"),
+        "{}",
+        out.out
+    );
+    assert!(
+        lines[1].starts_with("blog") && lines[1].contains(" - "),
+        "{}",
+        out.out
+    );
+    assert!(
+        lines[2].starts_with("shop") && lines[2].contains("Online Shop"),
+        "{}",
+        out.out
+    );
+    // `projects` alone still lists.
+    assert_eq!(run(&url, &["projects"]).await.ok(), out.out);
+
+    let out = run(&url, &["ps"]).await;
+    let row = out
+        .ok()
+        .lines()
+        .find(|l| l.starts_with("shop/api"))
+        .unwrap();
+    assert!(row.contains("Online Shop"), "{}", out.out);
+}
+
+#[tokio::test]
+async fn projects_rename_patches_the_display_name() {
+    let mut renamed = shop();
+    renamed["display_name"] = json!("Online Shop");
+    let mock = Mock::new();
+    mock.on(
+        "PATCH",
+        "/projects/shop",
+        vec![Reply::json(200, &renamed), Reply::json(200, &shop())],
+    );
+    let url = mock.start().await;
+
+    let out = run(&url, &["projects", "rename", "shop", "Online Shop"]).await;
+    assert_eq!(out.ok(), "Project shop is now shown as \"Online Shop\".\n");
+    let out = run(&url, &["projects", "rename", "shop", "--clear"]).await;
+    assert!(
+        out.ok().contains("Removed the display name of shop"),
+        "{}",
+        out.out
+    );
+
+    let patches = mock.requests_to("PATCH", "/projects/shop");
+    assert_eq!(patches[0].json(), json!({ "display_name": "Online Shop" }));
+    assert_eq!(patches[1].json(), json!({ "display_name": null }));
+
+    // A name or --clear is required, not both.
+    assert!(Cli::try_parse_from(["zefir", "projects", "rename", "shop"]).is_err());
+    assert!(Cli::try_parse_from(["zefir", "projects", "rename", "shop", "X", "--clear"]).is_err());
 }
 
 #[tokio::test]

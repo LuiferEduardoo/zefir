@@ -94,7 +94,9 @@ pub async fn dispatch(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> Res
         Command::Logout => auth::logout(&global, out),
         Command::Config(command) => auth::config(&global, command, out),
         Command::Whoami => auth::whoami(&mut Ctx::connect(&global, out, err)?).await,
-        Command::Projects => services::projects(&mut Ctx::connect(&global, out, err)?).await,
+        Command::Projects { command } => {
+            services::projects(&mut Ctx::connect(&global, out, err)?, command).await
+        }
         Command::Ps(args) => services::list(&mut Ctx::connect(&global, out, err)?, &args).await,
         Command::Services(command) => {
             services::run(&mut Ctx::connect(&global, out, err)?, command).await

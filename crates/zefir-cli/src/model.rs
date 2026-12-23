@@ -33,6 +33,9 @@ impl ServiceRef {
 pub struct Project {
     /// Project name.
     pub name: String,
+    /// Display name, if set (older servers never send one).
+    #[serde(default)]
+    pub display_name: Option<String>,
     /// Whether it has a private network.
     #[serde(default)]
     pub internal_network: bool,

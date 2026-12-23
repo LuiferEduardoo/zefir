@@ -1,12 +1,12 @@
-//! `projects`, `ps` / `services list`, `services show`, `start`, `stop` and
+//! `projects [list|rename]`, `ps` / `services list`, `services show`, `start`, `stop` and
 //! `restart`.
 
 use std::collections::HashMap;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::Ctx;
-use crate::cli::{PsArgs, ServicesCommand};
+use crate::cli::{ProjectsCommand, PsArgs, ServicesCommand};
 use crate::client::{ApiError, decode};
 use crate::error::CliError;
 use crate::model::{Health, Project, Service};
@@ -51,8 +51,53 @@ fn state_label(service: &Service) -> String {
     }
 }
 
-/// `zefir projects`.
-pub async fn projects(ctx: &mut Ctx<'_>) -> Result<(), CliError> {
+/// `zefir projects [list|rename]`.
+pub async fn projects(ctx: &mut Ctx<'_>, command: Option<ProjectsCommand>) -> Result<(), CliError> {
+    match command {
+        None | Some(ProjectsCommand::List) => list_projects(ctx).await,
+        Some(ProjectsCommand::Rename {
+            project,
+            display_name,
+            clear,
+        }) => {
+            let display_name = if clear { None } else { display_name };
+            rename_project(ctx, &project, display_name).await
+        }
+    }
+}
+
+/// `zefir projects rename <project> <display name>|--clear`.
+async fn rename_project(
+    ctx: &mut Ctx<'_>,
+    project: &str,
+    display_name: Option<String>,
+) -> Result<(), CliError> {
+    let response = ctx
+        .client
+        .patch(
+            &["projects", project],
+            &json!({ "display_name": display_name }),
+        )
+        .await?;
+    if ctx.json {
+        if let Some(raw) = response {
+            ctx.print_json(&raw)?;
+        }
+        return Ok(());
+    }
+    let saved: Option<Project> = response.as_ref().map(decode).transpose()?;
+    match saved.and_then(|p| p.display_name).or(display_name) {
+        Some(label) => writeln!(ctx.out, "Project {project} is now shown as \"{label}\".")?,
+        None => writeln!(
+            ctx.out,
+            "Removed the display name of {project}: it is shown by its name again."
+        )?,
+    }
+    Ok(())
+}
+
+/// `zefir projects list`.
+async fn list_projects(ctx: &mut Ctx<'_>) -> Result<(), CliError> {
     let raw = ctx.client.get(&["projects"], &[]).await?;
     if ctx.json {
         return ctx.print_json(&raw);
@@ -63,10 +108,11 @@ pub async fn projects(ctx: &mut Ctx<'_>) -> Result<(), CliError> {
         return Ok(());
     }
     let now = now_ms();
-    let mut table = Table::new(&["NAME", "INTERNAL NETWORK", "CREATED"]);
+    let mut table = Table::new(&["NAME", "DISPLAY NAME", "INTERNAL NETWORK", "CREATED"]);
     for p in &projects {
         table.row(vec![
             p.name.clone(),
+            or_dash(p.display_name.as_deref().unwrap_or_default()),
             if p.internal_network { "yes" } else { "no" }.to_owned(),
             fmt_ago(p.created_at, now),
         ]);
@@ -86,14 +132,17 @@ pub async fn run(ctx: &mut Ctx<'_>, command: ServicesCommand) -> Result<(), CliE
 /// `zefir ps [project]`: every service of every project (or of one), with its
 /// health. `--json` prints the services with an added `project` field.
 pub async fn list(ctx: &mut Ctx<'_>, args: &PsArgs) -> Result<(), CliError> {
-    let projects = if let Some(project) = &args.project {
-        vec![project.clone()]
+    let projects: Vec<Project> = if let Some(project) = &args.project {
+        vec![decode(&ctx.client.get(&["projects", project], &[]).await?)?]
     } else {
-        let projects: Vec<Project> = decode(&ctx.client.get(&["projects"], &[]).await?)?;
-        projects.into_iter().map(|p| p.name).collect()
+        decode(&ctx.client.get(&["projects"], &[]).await?)?
     };
+    let labels: HashMap<String, String> = projects
+        .iter()
+        .filter_map(|p| Some((p.name.clone(), p.display_name.clone()?)))
+        .collect();
     let mut raw = Vec::new();
-    for project in &projects {
+    for project in projects.iter().map(|p| &p.name) {
         let services = ctx
             .client
             .get(&["projects", project, "services"], &[])
@@ -124,13 +173,16 @@ pub async fn list(ctx: &mut Ctx<'_>, args: &PsArgs) -> Result<(), CliError> {
     }
     let now = now_ms();
     let mut table = Table::new(&[
-        "SERVICE", "STATE", "HEALTH", "TIER", "IMAGE", "PORT", "DOMAINS", "UPDATED",
+        "SERVICE", "PROJECT", "STATE", "HEALTH", "TIER", "IMAGE", "PORT", "DOMAINS", "UPDATED",
     ]);
     for value in &raw {
         let service: Service = decode(value)?;
         let project = value.get("project").and_then(Value::as_str).unwrap_or("");
         table.row(vec![
             format!("{project}/{}", service.name),
+            labels
+                .get(project)
+                .map_or_else(|| "-".to_owned(), Clone::clone),
             state_label(&service),
             health
                 .get(&service.id)
