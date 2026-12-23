@@ -17,6 +17,7 @@ mod registries;
 mod secrets;
 mod services;
 mod shedding;
+mod update;
 
 use std::io::Write;
 
@@ -170,6 +171,9 @@ pub async fn dispatch(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> Res
         Command::Migrate(command) => migrate::run(&global, command, out).await,
         Command::Update(crate::cli::UpdateCommand::ApplyStaged(args)) => {
             crate::updater::apply_staged(&args, err).await
+        }
+        Command::Update(command) => {
+            update::run(&mut Ctx::connect(&global, out, err)?, command).await
         }
     }
 }

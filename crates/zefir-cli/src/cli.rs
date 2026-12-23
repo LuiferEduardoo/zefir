@@ -189,6 +189,28 @@ pub enum Command {
 /// `zefir update …`.
 #[derive(Debug, Clone, Subcommand)]
 pub enum UpdateCommand {
+    /// Show the running and latest versions, the settings, the last update
+    /// and the agents of the fleet.
+    Status,
+    /// Ask GitHub for the latest release now.
+    Check,
+    /// Apply the latest release now (or update the agents that lag when the
+    /// Control Plane is up to date).
+    Apply {
+        /// Do not ask for confirmation.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Show or change the update mode and the maintenance window.
+    Settings {
+        /// `automatic` (inside the window), `notify` (the default) or `off`.
+        #[arg(long)]
+        mode: Option<String>,
+        /// The daily maintenance window in UTC, `HH:MM-HH:MM` (may wrap
+        /// midnight).
+        #[arg(long, value_name = "HH:MM-HH:MM")]
+        window: Option<String>,
+    },
     /// Apply the update requested by the Control Plane or the agent (run as
     /// root by `zefir-updater.service`; see docs/updates.md).
     ApplyStaged(ApplyStagedArgs),

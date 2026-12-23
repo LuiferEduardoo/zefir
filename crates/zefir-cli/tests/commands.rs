@@ -1692,3 +1692,140 @@ async fn catalog_deploy_sends_the_inputs_prints_secrets_once_and_follows() {
     .await;
     assert!(bad.failure().contains("key=value"));
 }
+
+fn update_status(status: &str, request: Option<&str>) -> Value {
+    json!({
+        "current_version": "0.2.0", "status": status, "available": status == "available",
+        "latest": { "version": "0.3.0", "name": "Zefir 0.3.0", "notes": "## Notes",
+                    "url": "https://github.com/LuiferEduardoo/zefir/releases/tag/v0.3.0",
+                    "published_at": "2027-01-05T10:00:00Z", "installable": true },
+        "checked_at": 1_767_225_600_000_i64, "check_error": null, "check_enabled": true,
+        "settings": { "mode": "notify", "window": { "start": "03:00", "end": "05:00" } },
+        "next_window_at": null, "updater_installed": true,
+        "request": request.map(|v| json!({ "version": v, "requested_at": 1_767_225_600_000_i64 })),
+        "last_run": { "id": "1-1", "from": "0.1.0", "to": "0.2.0", "phase": "succeeded",
+                      "error": null, "started_at": 0, "updated_at": 0 },
+        "skipped_version": null,
+        "agents": [
+            { "node": "edge-1", "version": "0.2.0", "state": "up_to_date", "error": null },
+            { "node": "edge-2", "version": null, "state": "offline", "error": null }
+        ],
+        "agents_updating": false
+    })
+}
+
+#[tokio::test]
+async fn update_status_and_check_show_versions_settings_and_agents() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/update",
+        vec![Reply::json(200, &update_status("available", None))],
+    )
+    .on(
+        "POST",
+        "/update/check",
+        vec![Reply::json(200, &update_status("up_to_date", None))],
+    );
+    let url = mock.start().await;
+
+    let out = run(&url, &["update", "status"]).await;
+    let text = out.ok();
+    for expected in [
+        "Current version:  0.2.0",
+        "Status:           update available: 0.3.0",
+        "Latest release:   0.3.0 (Zefir 0.3.0, published 2027-01-05T10:00:00Z)",
+        "Mode:             notify (window 03:00-05:00 UTC)",
+        "Updater:          installed",
+        "Last update:      0.1.0 -> 0.2.0: succeeded",
+        "edge-2",
+        "offline",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+    }
+    let checked = run(&url, &["update", "check"]).await;
+    assert!(checked.ok().contains("Status:           up to date"));
+    assert_eq!(mock.requests_to("POST", "/update/check").len(), 1);
+}
+
+#[tokio::test]
+async fn update_apply_needs_a_confirmation_and_posts() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/update",
+        vec![Reply::json(200, &update_status("available", None))],
+    )
+    .on(
+        "POST",
+        "/update/apply",
+        vec![Reply::json(202, &update_status("available", Some("0.3.0")))],
+    );
+    let url = mock.start().await;
+
+    // No terminal in tests: refused without --yes, nothing posted.
+    let refused = run(&url, &["update", "apply"]).await;
+    assert!(refused.failure().contains("--yes"));
+    assert!(mock.requests_to("POST", "/update/apply").is_empty());
+
+    let applied = run(&url, &["update", "apply", "--yes"]).await;
+    assert!(
+        applied.ok().contains("Update to 0.3.0 requested"),
+        "{}",
+        applied.out
+    );
+    assert_eq!(mock.requests_to("POST", "/update/apply").len(), 1);
+}
+
+#[tokio::test]
+async fn update_apply_when_up_to_date_changes_nothing() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/update",
+        vec![Reply::json(200, &update_status("up_to_date", None))],
+    );
+    let url = mock.start().await;
+    let out = run(&url, &["update", "apply", "--yes"]).await;
+    assert!(out.ok().contains("Zefir 0.2.0 is up to date"));
+    assert!(mock.requests_to("POST", "/update/apply").is_empty());
+}
+
+#[tokio::test]
+async fn update_settings_merge_and_validate() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/update",
+        vec![Reply::json(200, &update_status("up_to_date", None))],
+    )
+    .on(
+        "PUT",
+        "/update/settings",
+        vec![Reply::json(
+            200,
+            &json!({ "mode": "automatic", "window": { "start": "03:00", "end": "05:00" } }),
+        )],
+    );
+    let url = mock.start().await;
+
+    let out = run(&url, &["update", "settings", "--mode", "automatic"]).await;
+    assert_eq!(out.ok(), "Updates: automatic (window 03:00-05:00 UTC).\n");
+    let sent = mock.requests_to("PUT", "/update/settings");
+    assert_eq!(
+        sent[0].json(),
+        json!({ "mode": "automatic", "window": { "start": "03:00", "end": "05:00" } }),
+        "the window is kept"
+    );
+
+    for bad in [["--mode", "always"], ["--window", "3-5"]] {
+        let mut args = vec!["update", "settings"];
+        args.extend_from_slice(&bad);
+        let failed = run(&url, &args).await;
+        assert!(failed.result.is_err(), "{bad:?}");
+    }
+    assert_eq!(mock.requests_to("PUT", "/update/settings").len(), 1);
+
+    let shown = run(&url, &["update", "settings"]).await;
+    assert_eq!(shown.ok(), "Mode: notify (window 03:00-05:00 UTC)\n");
+}

@@ -76,6 +76,11 @@ Services are always addressed as `<project>/<service>`. Every command has `--hel
 | `install [--mode M] [flags] [--yes] [--dry-run]` | Install Zefir on this server (all-in-one or agent), interactively on a terminal; see [installation](installation.md) | — (local, root) |
 | `migrate rollback [--backup DIR] [--data-dir DIR] [--yes]` | Undo a migration from Docker + nginx; see [migration](migration.md) | — (local, root) |
 | `migrate finalize [--backup DIR] [--data-dir DIR] [--yes]` | Remove the old containers of the migrated services (never their volumes) | — (local, root) |
+| `update status` | Running and latest versions, release notes link, settings, the last update and every node's agent | `read` |
+| `update check` | Ask GitHub for the latest release now | `admin` |
+| `update apply [--yes]` | Apply the latest release (or update the agents that lag); asks for confirmation | `admin` |
+| `update settings [--mode automatic\|notify\|off] [--window HH:MM-HH:MM]` | Show or change the update mode and the daily maintenance window (UTC) | `read` / `admin` |
+| `update apply-staged` | The privileged updater, run by `zefir-updater.service`; see [updates](updates.md) | — (local, root) |
 
 ## Installing a server
 
@@ -221,6 +226,21 @@ the full URL (for example `DB_URL`). With `--follow` it waits until every
 service is deployed, printing each status change, and fails when a deployment
 fails (the services depending on it are not deployed). `--json` prints the raw
 instantiation response, secrets included.
+
+## Updates
+
+Zefir [updates itself](updates.md) from GitHub releases:
+
+```bash
+zefir update status                      # versions, settings, last update, agents
+zefir update check                       # ask GitHub now
+zefir update apply                       # apply the latest release (asks first; --yes in scripts)
+zefir update settings --mode automatic --window 02:00-04:00   # inside the window, UTC
+```
+
+`apply` updates the Control Plane's host, then the nodes follow one at a
+time; your containers keep running. With an up-to-date Control Plane it
+updates the agents that lag (nodes that were offline).
 
 ## Configuration and profiles
 
