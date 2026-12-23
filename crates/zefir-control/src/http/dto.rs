@@ -8,8 +8,8 @@ use serde::Serialize;
 use zefir_domain::monitor::{HealthState, ServiceRef};
 use zefir_domain::{
     ApiToken, AuditEntry, Deployment, DeploymentEvent, EnrollToken, Exposure, NodeId, NodeName,
-    NodeRecord, NodeTag, ProbeKind, Project, Release, Secret, SecretScope, Service, ServiceDomain,
-    Timestamp, User, Volume,
+    NodeRecord, NodeTag, ProbeKind, Project, RegistryCredential, Release, Secret, SecretScope,
+    Service, ServiceDomain, Timestamp, User, Volume,
 };
 
 use crate::app::{NodeDetail, NodeInfo, Rollout, ServiceInstance};
@@ -191,6 +191,27 @@ impl From<&Secret> for SecretDto {
             value: MASK,
             created_at: s.created_at.as_millis(),
             updated_at: s.updated_at.as_millis(),
+        }
+    }
+}
+
+/// A registry credential. The password is write-only: never returned.
+#[derive(Debug, Serialize)]
+pub struct RegistryDto {
+    /// The normalized registry host.
+    pub host: String,
+    pub username: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl From<&RegistryCredential> for RegistryDto {
+    fn from(c: &RegistryCredential) -> Self {
+        Self {
+            host: c.host.to_string(),
+            username: c.username.clone(),
+            created_at: c.created_at.as_millis(),
+            updated_at: c.updated_at.as_millis(),
         }
     }
 }

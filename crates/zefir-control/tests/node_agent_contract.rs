@@ -19,7 +19,7 @@ use zefir_domain::ports::{
     ReleaseRepository as _, RouteTarget,
 };
 use zefir_domain::shedding::ShedPolicy;
-use zefir_domain::{DeploymentStatus, Timestamp};
+use zefir_domain::{DeploymentStatus, RegistryAuth, RegistryHost, SecretValue, Timestamp};
 
 use support::{SECRET, Subject};
 
@@ -54,6 +54,7 @@ contract! {
     commands_on_a_never_deployed_service_fail_alike,
     logs_stream_the_live_container,
     queries_and_shedding_without_monitor_or_shedder_fail_alike,
+    private_images_are_pulled_with_the_request_credential,
 }
 
 /// Deploys `image` of a fresh `api` service and returns its definition.
@@ -127,6 +128,45 @@ async fn deploy_runs_to_success_and_is_recorded(subject: Subject) {
             .is_some_and(|r| r.deployed_at.is_some())
     })
     .await;
+}
+
+async fn private_images_are_pulled_with_the_request_credential(subject: Subject) {
+    let auth = RegistryAuth {
+        host: RegistryHost::new("ghcr.io").unwrap(),
+        username: "acme-bot".to_owned(),
+        password: SecretValue::new("ghp_contract-canary"),
+    };
+    let image = "ghcr.io/acme/api:1";
+    subject
+        .fakes
+        .runtime
+        .state
+        .lock()
+        .unwrap()
+        .private_images
+        .insert(image.to_owned(), auth.clone());
+    let definition = subject.db.service("api").await;
+
+    // Without the credential the pull is refused.
+    let request = subject.db.queue(&definition, image).await;
+    let done = subject.agent.deploy(request).await.unwrap();
+    assert_eq!(done.status, DeploymentStatus::Failed);
+    assert!(done.error.unwrap().contains("unauthorized"));
+
+    // With it (embedded: in memory; remote: inside the `Deploy` command).
+    let mut request = subject.db.queue(&definition, image).await;
+    request.registry_auth = Some(auth.clone());
+    let id = request.deployment.id;
+    let done = subject.agent.deploy(request).await.unwrap();
+    assert_eq!(done.status, DeploymentStatus::Succeeded, "{:?}", done.error);
+    subject
+        .db
+        .wait_status(id, DeploymentStatus::Succeeded)
+        .await;
+    assert_eq!(
+        subject.fakes.runtime.state.lock().unwrap().pull_auths,
+        [None, Some(auth)]
+    );
 }
 
 async fn failed_deploy_rolls_back_and_is_recorded(subject: Subject) {

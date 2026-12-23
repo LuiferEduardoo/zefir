@@ -101,8 +101,9 @@ Notes:
   accepted only once, so a captured request cannot be replayed.
 - `repository` names must be lowercase for GHCR; use a fixed image name if your
   repository has uppercase letters.
-- The registry must be pullable from the server (public image, or
-  `docker login ghcr.io` on the server).
+- A private image needs a [registry credential](#private-registries) in Zefir
+  (`docker login` on the server is not enough: the agent pulls through the
+  Docker Engine API, which does not read `~/.docker/config.json`).
 
 ## The state machine
 
@@ -170,6 +171,41 @@ builds the environment of a candidate or migration container. A service lists th
 keys it needs in `secrets`; a deployment is refused (`400`) while a referenced key
 has no value. Changing a secret takes effect at the next deployment. See
 [security](security.md).
+
+## Private registries
+
+Images in private registries (a private `ghcr.io` package, a self-hosted
+registry) need a credential, stored in the Control Plane:
+
+```bash
+# Prompts for the password or token without echo:
+zefir registries add ghcr.io --username <github-user>
+# Or from standard input (CI, scripts):
+printf '%s' "$GHCR_TOKEN" | zefir registries add ghcr.io --username <github-user> --password-stdin
+zefir registries list
+zefir registries remove ghcr.io
+```
+
+The same is available in the dashboard (Settings → Registries) and the API
+(`/api/v1/registries`, `admin` scope).
+
+- **One credential per registry host**, used by every project. The host is
+  matched against the image reference: `ghcr.io/acme/api:1` uses `ghcr.io`,
+  `registry.example.com:5000/app` uses `registry.example.com:5000`, and images
+  without a registry host (`nginx`, `acme/api`) use `docker.io`
+  (`index.docker.io` and `registry-1.docker.io` are the same).
+- For `ghcr.io`, use a GitHub personal access token (classic) with the
+  **`read:packages`** scope only; the username is the GitHub account that owns
+  the token.
+- The credential is sealed with the master key, never returned by the API, and
+  handed to the node with each deployment of an image of that registry
+  (deploys, webhooks, rollbacks, migrations): it is used for the pull and never
+  stored on the node. See [security](security.md#registry-credentials).
+- A change applies at the next deployment. A missing or wrong credential fails
+  the deployment at `pulling` with Docker's `unauthorized` message; nothing else
+  changes (the previous release keeps serving).
+- Pull policy `if-missing` or `never` skips the pull, and the credential, when
+  the image is already on the node.
 
 ## Volumes
 

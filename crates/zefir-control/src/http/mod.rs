@@ -52,8 +52,8 @@ use zefir_domain::{
 
 use self::auth::Client;
 use self::dto::{
-    DeploymentDto, EventDto, ProjectDto, ReleaseDto, RolloutDto, SecretDto, ServiceDto,
-    ServiceRefDto,
+    DeploymentDto, EventDto, ProjectDto, RegistryDto, ReleaseDto, RolloutDto, SecretDto,
+    ServiceDto, ServiceRefDto,
 };
 pub use self::error::ApiError;
 use crate::app::{
@@ -90,7 +90,7 @@ type ApiResult<T> = Result<T, ApiError>;
 /// Every authenticated route requires a minimum [`Scope`]: `read` for reads and
 /// the caller's own session (`/auth/*`, `/users/me/password`), `deploy` for
 /// deployments, rollbacks and start/stop/restart, and `admin` for everything
-/// else (catalog, secrets, webhook secrets, alert channels, shedding, users,
+/// else (catalog, secrets, registry credentials, webhook secrets, alert channels, shedding, users,
 /// tokens, node enrollment, tags and revocation, a node's shedding, and the
 /// audit log). Mutating requests are recorded in the audit log.
 ///
@@ -230,6 +230,11 @@ fn admin_routes(svc: &str) -> Router<AppState> {
         )
         .route("/nodes/{node}", delete(nodes::revoke_node))
         .route("/nodes/{node}/tags", put(nodes::set_node_tags))
+        .route("/registries", get(list_registries))
+        .route(
+            "/registries/{host}",
+            put(set_registry).delete(delete_registry),
+        )
         .route("/audit", get(admin::audit_log))
         .route_layer(middleware::from_fn_with_state(Scope::Admin, require_scope))
 }
@@ -564,6 +569,44 @@ async fn delete_service_secret(
 ) -> ApiResult<StatusCode> {
     app.delete_secret(SecretTarget::Service(&project, &service), &key)
         .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// --- Registry credentials ------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegistryBody {
+    username: String,
+    password: String,
+}
+
+async fn list_registries(State(app): State<AppState>) -> ApiResult<Json<Vec<RegistryDto>>> {
+    Ok(Json(
+        app.registry_credentials()
+            .await?
+            .iter()
+            .map(Into::into)
+            .collect(),
+    ))
+}
+
+async fn set_registry(
+    State(app): State<AppState>,
+    Path(host): Path<String>,
+    Json(body): Json<RegistryBody>,
+) -> ApiResult<Json<RegistryDto>> {
+    let credential = app
+        .set_registry_credential(&host, &body.username, SecretValue::new(body.password))
+        .await?;
+    Ok(Json((&credential).into()))
+}
+
+async fn delete_registry(
+    State(app): State<AppState>,
+    Path(host): Path<String>,
+) -> ApiResult<StatusCode> {
+    app.delete_registry_credential(&host).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -60,6 +60,9 @@ fn repositories(db: &CpDb) -> Repositories {
         services: Arc::new(SqliteServiceRepository::new(pool.clone())),
         domains: Arc::new(SqliteDomainRepository::new(pool.clone())),
         secrets: Arc::new(SqliteSecretRepository::new(pool.clone())),
+        registries: Arc::new(
+            zefir_adapters::sqlite::SqliteRegistryCredentialRepository::new(pool.clone()),
+        ),
         releases: db.releases.clone(),
         deployments: db.deployments.clone(),
         tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),

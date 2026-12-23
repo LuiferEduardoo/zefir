@@ -53,7 +53,7 @@ Tokens carry one or more scopes. Each scope includes the ones before it:
 |---|---|
 | `read` | Every `GET` except the admin listings below, including `/events`, logs and `/nodes` |
 | `deploy` | `read` + `POST …/deployments`, `…/rollback`, `…/start`, `…/stop`, `…/restart` |
-| `admin` | Everything: catalog, secrets, webhook secrets, alert channels, shedding (of every node), nodes (tags, revocation, enrollment tokens), tokens, users, `GET /tokens`, `GET /users`, `GET /audit` |
+| `admin` | Everything: catalog, secrets, registry credentials, webhook secrets, alert channels, shedding (of every node), nodes (tags, revocation, enrollment tokens), tokens, users, `GET /tokens`, `GET /users`, `GET /audit` |
 
 A request whose token lacks the scope gets `403 {"error": "insufficient scope: <scope> required"}`.
 Tokens created before scopes existed were migrated to `admin`.
@@ -347,6 +347,27 @@ returns a value.
 A masked secret: `{"key", "scope": "project"|"service", "value": "********",
 "created_at", "updated_at"}`. Service secrets override project secrets with the same
 key. New values take effect at the next deployment.
+
+## Registry credentials
+
+Credentials of private container registries (`admin` scope for every route,
+reads included: the list names accounts). One credential per registry host,
+used by every project; the password (or token) is sealed like a secret and
+never returned. See [deployments](deployments.md#private-registries).
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| `GET` | `/registries` | | `200` list, sorted by host |
+| `PUT` | `/registries/{host}` | `{"username": "…", "password": "…"}` | `200` credential; creates or replaces |
+| `DELETE` | `/registries/{host}` | | `204`; `404` when unknown |
+
+A credential: `{"host": "ghcr.io", "username": "acme-bot", "created_at",
+"updated_at"}` (no password field). `{host}` is normalized: lowercase, an
+`https://` scheme or a path is dropped, and `index.docker.io`,
+`registry-1.docker.io` and `registry.hub.docker.com` become `docker.io`.
+`400` for an invalid host, an empty username or one containing `:`, or an empty
+password. Changes apply at the next deployment (or rollback) of an image of
+that registry. Audited as `registry.set` and `registry.delete`.
 
 ## Deployments and releases
 

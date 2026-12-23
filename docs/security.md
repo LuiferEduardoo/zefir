@@ -25,6 +25,24 @@ the database. Anyone with the key **and** `cp.db` can decrypt the secrets.
 Container environment variables are visible to anyone who can run `docker inspect`
 on the host; protect access to the Docker socket accordingly.
 
+## Registry credentials
+
+Credentials of private container registries (`zefir registries add`, see
+[deployments](deployments.md#private-registries)) follow the secret design with
+these differences:
+
+| Aspect | Design |
+|---|---|
+| At rest | `registry_credentials` rows hold the host, the username and the sealed password only (`key_id`, `nonce`, `ciphertext`). Associated data: `zefir:registry:v1:<host>:<username>`, so a ciphertext moved to another host or user fails to open. |
+| API | `admin` scope for every route, reads included. Write-only: no response carries the password; changes are audited (`registry.set`, `registry.delete`) without the body. |
+| Decryption | By the **Control Plane**, once per rollout, for the registry of the image being deployed only (a registry is matched by the image reference's host; images without one are Docker Hub). |
+| In transit | To the embedded agent: in memory. To a remote agent: inside the `Deploy` command (`registry_auth`), only over the mTLS stream. |
+| On the agent | Never stored: not in `agent.db`, not in the desired state, not in the applied-command record. It is used for that deployment's pull (the agent checks again that its host is the image's registry) and dropped. `RegistryAuth` and the protocol message print `<redacted>`/the length only. |
+| Docker | Passed to the Engine API as the pull's `X-Registry-Auth`; Docker does not store it. `~/.docker/config.json` is never read by the agent. |
+
+A credential should be a read-only token (for `ghcr.io`, a token with
+`read:packages` only), so a leak cannot push images.
+
 ## Deploy webhook
 
 `POST /api/v1/hooks/deploy/{project}/{service}` deploys code, so it is authenticated

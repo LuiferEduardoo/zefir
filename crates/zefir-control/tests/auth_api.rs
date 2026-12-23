@@ -86,6 +86,9 @@ async fn harness() -> Harness {
         services: Arc::new(SqliteServiceRepository::new(pool.clone())),
         domains: Arc::new(SqliteDomainRepository::new(pool.clone())),
         secrets: Arc::new(SqliteSecretRepository::new(pool.clone())),
+        registries: Arc::new(
+            zefir_adapters::sqlite::SqliteRegistryCredentialRepository::new(pool.clone()),
+        ),
         releases: Arc::new(SqliteReleaseRepository::new(pool.clone())),
         deployments: Arc::new(SqliteDeploymentRepository::new(pool.clone())),
         tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),

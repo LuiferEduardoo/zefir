@@ -12,8 +12,8 @@ use zefir_domain::monitor::ServiceRef;
 use zefir_domain::ports::{Clock, DeploymentRepository, RepositoryError};
 use zefir_domain::{
     DeployTrigger, Deployment, DeploymentEvent, DeploymentId, DeploymentStatus, DesiredState,
-    ImageRef, NodeId, NodeName, NodeTag, PlacementTargets, Project, Release, ReleaseId, RolloutId,
-    RolloutStatus, Service, ServiceId, ValidationError, resolve,
+    ImageRef, NodeId, NodeName, NodeTag, PlacementTargets, Project, RegistryAuth, Release,
+    ReleaseId, RolloutId, RolloutStatus, Service, ServiceId, ValidationError, resolve,
 };
 
 use super::{AppError, ControlPlane};
@@ -294,6 +294,9 @@ impl ControlPlane {
         service.updated_at = now;
         let definition = self.definition(project, service.clone()).await?;
         definition.validate()?;
+        // Opened once per rollout, before anything is recorded: a credential
+        // that does not open fails the request and changes nothing.
+        let registry_auth = self.registry_auth(release.pinned_image()).await?;
 
         if new_release {
             self.repos.releases.insert(&release).await?;
@@ -327,8 +330,14 @@ impl ControlPlane {
         self.repos.services.update(&service).await?;
         self.record_queued(&deployments, &targets, &release).await?;
         info!(rollout = %rollout, service = %service.name, trigger = %trigger, nodes = targets.len(), "rollout queued");
-        self.dispatch(&deployments, &targets, &release, &definition)
-            .await?;
+        self.dispatch(
+            &deployments,
+            &targets,
+            &release,
+            &definition,
+            registry_auth.as_ref(),
+        )
+        .await?;
         Ok(Rollout {
             id: rollout,
             deployments: deployments
@@ -388,6 +397,7 @@ impl ControlPlane {
         targets: &[Target],
         release: &Release,
         definition: &ServiceDefinition,
+        registry_auth: Option<&RegistryAuth>,
     ) -> Result<(), AppError> {
         let service_id = definition.service.id;
         // A failure rolls back to the live release, if there is one.
@@ -420,7 +430,7 @@ impl ControlPlane {
                 deployment: deployment.clone(),
                 release: release.clone(),
                 definition: definition.clone(),
-                registry_auth: None,
+                registry_auth: registry_auth.cloned(),
             };
             // A remote node reports its outcome as snapshots, and the progress
             // sink raises its alert; only the local node's is raised here (and

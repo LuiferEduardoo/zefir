@@ -31,8 +31,8 @@ use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
     SqliteAuditRepository, SqliteDeploymentRepository, SqliteDomainRepository,
     SqliteEnrollTokenRepository, SqliteNodeRepository, SqlitePkiStore, SqlitePool,
-    SqliteProjectRepository, SqliteReleaseRepository, SqliteSecretRepository,
-    SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
+    SqliteProjectRepository, SqliteRegistryCredentialRepository, SqliteReleaseRepository,
+    SqliteSecretRepository, SqliteServiceRepository, SqliteSessionRepository, SqliteUserRepository,
     SqliteWebhookRepository,
 };
 use zefir_adapters::tls::rustls::pki_types::CertificateDer;
@@ -460,7 +460,8 @@ fn repositories(pool: &SqlitePool) -> Repositories {
         users: Arc::new(SqliteUserRepository::new(pool.clone())),
         sessions: Arc::new(SqliteSessionRepository::new(pool.clone())),
         audit: Arc::new(SqliteAuditRepository::new(pool.clone())),
-        nodes: Arc::new(SqliteNodeRepository::new(pool)),
+        nodes: Arc::new(SqliteNodeRepository::new(pool.clone())),
+        registries: Arc::new(SqliteRegistryCredentialRepository::new(pool)),
     }
 }
 

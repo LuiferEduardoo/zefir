@@ -216,6 +216,9 @@ async fn harness_with_options(with_agent: bool, options: ControlOptions) -> Harn
         services: Arc::new(SqliteServiceRepository::new(pool.clone())),
         domains: Arc::new(SqliteDomainRepository::new(pool.clone())),
         secrets: Arc::new(SqliteSecretRepository::new(pool.clone())),
+        registries: Arc::new(
+            zefir_adapters::sqlite::SqliteRegistryCredentialRepository::new(pool.clone()),
+        ),
         releases: releases.clone(),
         deployments: deployments.clone(),
         tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),
@@ -1840,4 +1843,228 @@ async fn webhook_targets_are_signed_and_only_narrow() {
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     h.app.shutdown().await;
+}
+
+// --- Registry credentials ------------------------------------------------------
+
+const GHCR_TOKEN: &str = "ghp_api-registry-canary";
+
+#[tokio::test]
+async fn registry_credentials_are_write_only_and_audited() {
+    let h = harness().await;
+    let (status, body, text) = h
+        .call(
+            "PUT",
+            "/api/v1/registries/GHCR.IO",
+            Some(json!({ "username": "acme-bot", "password": GHCR_TOKEN })),
+            Some(&h.token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(body["host"], "ghcr.io");
+    assert_eq!(body["username"], "acme-bot");
+    assert!(body.get("password").is_none());
+    assert!(!text.contains(GHCR_TOKEN));
+    let created_at = body["created_at"].clone();
+
+    // Replacing keeps one credential per host.
+    h.clock.advance(Duration::from_secs(5));
+    let (status, body) = h
+        .api(
+            "PUT",
+            "/registries/ghcr.io",
+            Some(json!({ "username": "other-bot", "password": "ghp_rotated" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["created_at"], created_at);
+    assert_ne!(body["updated_at"], created_at);
+    let (status, _) = h
+        .api(
+            "PUT",
+            "/registries/index.docker.io",
+            Some(json!({ "username": "hub", "password": "dckr_pat" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body, text) = h
+        .call("GET", "/api/v1/registries", None, Some(&h.token))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let hosts: Vec<&str> = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["host"].as_str().unwrap())
+        .collect();
+    assert_eq!(hosts, ["docker.io", "ghcr.io"]);
+    assert_eq!(body[1]["username"], "other-bot");
+    for secret in [GHCR_TOKEN, "ghp_rotated", "dckr_pat", "password"] {
+        assert!(!text.contains(secret), "{text}");
+    }
+
+    for (uri, payload) in [
+        (
+            "/registries/not%20a%20host",
+            json!({ "username": "u", "password": "p" }),
+        ),
+        (
+            "/registries/ghcr.io",
+            json!({ "username": "", "password": "p" }),
+        ),
+        (
+            "/registries/ghcr.io",
+            json!({ "username": "a:b", "password": "p" }),
+        ),
+        (
+            "/registries/ghcr.io",
+            json!({ "username": "u", "password": "" }),
+        ),
+    ] {
+        let (status, body) = h.api("PUT", uri, Some(payload)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+    }
+
+    let (status, _) = h.api("DELETE", "/registries/ghcr.io", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = h.api("DELETE", "/registries/ghcr.io", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, audit, text) = h.call("GET", "/api/v1/audit", None, Some(&h.token)).await;
+    assert_eq!(status, StatusCode::OK);
+    let actions: Vec<(&str, &str)> = audit
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["action"].as_str().unwrap(), e["target"].as_str().unwrap()))
+        .collect();
+    assert!(actions.contains(&("registry.set", "/api/v1/registries/GHCR.IO")));
+    assert!(actions.contains(&("registry.delete", "/api/v1/registries/ghcr.io")));
+    for secret in [GHCR_TOKEN, "ghp_rotated", "dckr_pat"] {
+        assert!(!text.contains(secret), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn registry_credentials_need_the_admin_scope() {
+    let h = harness().await;
+    for scope in [Scope::Read, Scope::Deploy] {
+        let token = h.token_with(scope).await;
+        let (status, _, _) = h
+            .call("GET", "/api/v1/registries", None, Some(&token))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{scope}");
+        let (status, _, _) = h
+            .call(
+                "PUT",
+                "/api/v1/registries/ghcr.io",
+                Some(json!({ "username": "u", "password": GHCR_TOKEN })),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{scope}");
+        let (status, _, _) = h
+            .call("DELETE", "/api/v1/registries/ghcr.io", None, Some(&token))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{scope}");
+    }
+    let (status, _, _) = h.call("GET", "/api/v1/registries", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(h.app.registry_credentials().await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn deploys_hand_the_matching_registry_credential_to_the_agent() {
+    let h = harness().await;
+    h.shop().await;
+    let (status, _) = h
+        .api(
+            "PUT",
+            "/registries/ghcr.io",
+            Some(json!({ "username": "acme-bot", "password": GHCR_TOKEN })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    for image in ["ghcr.io/acme/api:2", "nginx:1"] {
+        h.clock.advance(Duration::from_secs(1));
+        let (status, body) = h
+            .api(
+                "POST",
+                "/projects/shop/services/api/deployments",
+                Some(json!({ "image": image })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        h.app.shutdown().await;
+    }
+    // A rollback to the ghcr.io release gets the credential again.
+    let (status, body) = h
+        .api("POST", "/projects/shop/services/api/rollback", None)
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    h.app.shutdown().await;
+
+    let requests = h.agent.requests.lock().unwrap().clone();
+    let auths: Vec<Option<(String, String, Vec<u8>)>> = requests
+        .iter()
+        .map(|r| {
+            r.registry_auth.as_ref().map(|a| {
+                (
+                    a.host.to_string(),
+                    a.username.clone(),
+                    a.password.expose().to_vec(),
+                )
+            })
+        })
+        .collect();
+    let ghcr = Some((
+        "ghcr.io".to_owned(),
+        "acme-bot".to_owned(),
+        GHCR_TOKEN.as_bytes().to_vec(),
+    ));
+    assert_eq!(auths, [ghcr.clone(), None, ghcr]);
+    assert_eq!(requests[2].deployment.trigger.as_str(), "rollback");
+    // Debug output (logs) never shows the token.
+    assert!(!format!("{requests:?}").contains(GHCR_TOKEN));
+}
+
+#[tokio::test]
+async fn a_credential_that_does_not_open_fails_the_deploy_before_anything_is_recorded() {
+    let h = harness().await;
+    h.shop().await;
+    let (status, _) = h
+        .api(
+            "PUT",
+            "/registries/ghcr.io",
+            Some(json!({ "username": "acme-bot", "password": GHCR_TOKEN })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    // Tamper with the row: the username no longer matches the sealed value.
+    let host = zefir_domain::RegistryHost::new("ghcr.io").unwrap();
+    let mut stored = h.repos.registries.get(&host).await.unwrap().unwrap();
+    stored.username = "intruder".to_owned();
+    h.repos.registries.upsert(&stored).await.unwrap();
+
+    let (status, body) = h
+        .api(
+            "POST",
+            "/projects/shop/services/api/deployments",
+            Some(json!({ "image": "ghcr.io/acme/api:2" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(!body.to_string().contains(GHCR_TOKEN));
+    h.app.shutdown().await;
+    assert!(h.agent.requests.lock().unwrap().is_empty());
+    let (_, deployments) = h
+        .api("GET", "/projects/shop/services/api/deployments", None)
+        .await;
+    assert_eq!(deployments.as_array().unwrap().len(), 0);
+    let (_, releases) = h
+        .api("GET", "/projects/shop/services/api/releases", None)
+        .await;
+    assert_eq!(releases.as_array().unwrap().len(), 0);
 }

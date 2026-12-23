@@ -98,6 +98,9 @@ async fn harness(local: bool) -> Harness {
         services: Arc::new(SqliteServiceRepository::new(pool.clone())),
         domains: Arc::new(SqliteDomainRepository::new(pool.clone())),
         secrets: Arc::new(SqliteSecretRepository::new(pool.clone())),
+        registries: Arc::new(
+            zefir_adapters::sqlite::SqliteRegistryCredentialRepository::new(pool.clone()),
+        ),
         releases: db.releases.clone(),
         deployments: db.deployments.clone(),
         tokens: Arc::new(SqliteApiTokenRepository::new(pool.clone())),
@@ -429,6 +432,9 @@ async fn the_embedded_agent_only_runs_services_placed_on_the_local_node() {
         services: Arc::new(SqliteServiceRepository::new(h.db.pool.clone())),
         domains: Arc::new(SqliteDomainRepository::new(h.db.pool.clone())),
         secrets: Arc::new(SqliteSecretRepository::new(h.db.pool.clone())),
+        registries: Arc::new(
+            zefir_adapters::sqlite::SqliteRegistryCredentialRepository::new(h.db.pool.clone()),
+        ),
         releases: h.db.releases.clone(),
         deployments: h.db.deployments.clone(),
         tokens: Arc::new(SqliteApiTokenRepository::new(h.db.pool.clone())),

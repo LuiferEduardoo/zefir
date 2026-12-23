@@ -11,6 +11,7 @@ mod logs;
 mod monitoring;
 mod nodes;
 mod placement;
+mod registries;
 mod secrets;
 mod shedding;
 
@@ -26,9 +27,9 @@ use zefir_agent::monitor::WorkloadSource;
 use zefir_agent::{AgentError, ServiceDefinition};
 use zefir_domain::ports::{
     ApiTokenRepository, AuditRepository, CipherError, Clock, DeploymentRepository,
-    DomainRepository, NodeRepository, PasswordHasher, ProjectRepository, ReleaseRepository,
-    RepositoryError, SecretCipher, SecretRepository, ServiceRepository, SessionRepository,
-    UserRepository, WebhookRepository,
+    DomainRepository, NodeRepository, PasswordHasher, ProjectRepository,
+    RegistryCredentialRepository, ReleaseRepository, RepositoryError, SecretCipher,
+    SecretRepository, ServiceRepository, SessionRepository, UserRepository, WebhookRepository,
 };
 use zefir_domain::{
     Hostname, LoginThrottle, NodeView, Project, ProjectName, Release, SecretScope, Service,
@@ -158,6 +159,8 @@ pub struct Repositories {
     pub audit: Arc<dyn AuditRepository>,
     /// The fleet's nodes.
     pub nodes: Arc<dyn NodeRepository>,
+    /// Private registry credentials (sealed).
+    pub registries: Arc<dyn RegistryCredentialRepository>,
 }
 
 /// Tunables of the Control Plane.

@@ -176,6 +176,7 @@ async fn pressure_sheds_tier_3_behind_a_503_and_relief_restores_it() {
                 services: Arc::new(SqliteServiceRepository::new(cp.clone())),
                 domains: Arc::new(SqliteDomainRepository::new(cp.clone())),
                 secrets: Arc::new(SqliteSecretRepository::new(cp.clone())),
+                registries: Arc::new(zefir_adapters::sqlite::SqliteRegistryCredentialRepository::new(cp.clone())),
                 releases: Arc::new(SqliteReleaseRepository::new(cp.clone())),
                 deployments: Arc::new(SqliteDeploymentRepository::new(cp.clone())),
                 tokens: Arc::new(SqliteApiTokenRepository::new(cp.clone())),

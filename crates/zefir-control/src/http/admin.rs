@@ -42,6 +42,8 @@ pub fn action_for(method: &Method, route: &str) -> String {
         }
         ("DELETE", "/projects/{project}/secrets/{key}", _)
         | ("DELETE", _, Some("/secrets/{key}")) => "secret.delete",
+        ("PUT", "/registries/{host}", _) => "registry.set",
+        ("DELETE", "/registries/{host}", _) => "registry.delete",
         ("POST", "/projects/{project}/services", _) => "service.create",
         ("PUT", _, Some("")) => "service.update",
         ("DELETE", _, Some("")) => "service.delete",
@@ -286,6 +288,12 @@ mod tests {
                 "secret.set",
             ),
             (Method::POST, "/api/v1/tokens", "token.create"),
+            (Method::PUT, "/api/v1/registries/{host}", "registry.set"),
+            (
+                Method::DELETE,
+                "/api/v1/registries/{host}",
+                "registry.delete",
+            ),
             (
                 Method::POST,
                 "/api/v1/nodes/enroll-tokens",
