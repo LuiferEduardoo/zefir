@@ -58,7 +58,7 @@ use self::dto::{
 pub use self::error::ApiError;
 use crate::app::{
     AppError, AuditEvent, ControlPlane, Credentials, DeployTargets, Principal, ProjectInput,
-    Rollout, SecretTarget, ServiceInput,
+    ProjectUpdate, Rollout, SecretTarget, ServiceInput,
 };
 use crate::webhook::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
@@ -178,7 +178,10 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
 fn admin_routes(svc: &str) -> Router<AppState> {
     Router::new()
         .route("/projects", post(create_project))
-        .route("/projects/{project}", delete(delete_project))
+        .route(
+            "/projects/{project}",
+            patch(update_project).delete(delete_project),
+        )
         .route(
             "/projects/{project}/secrets/{key}",
             put(set_project_secret).delete(delete_project_secret),
@@ -387,6 +390,14 @@ async fn get_project(
     Path(project): Path<String>,
 ) -> ApiResult<Json<ProjectDto>> {
     Ok(Json((&app.project(&project).await?).into()))
+}
+
+async fn update_project(
+    State(app): State<AppState>,
+    Path(project): Path<String>,
+    Json(input): Json<ProjectUpdate>,
+) -> ApiResult<Json<ProjectDto>> {
+    Ok(Json((&app.update_project(&project, input).await?).into()))
 }
 
 async fn delete_project(

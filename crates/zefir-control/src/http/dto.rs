@@ -22,6 +22,8 @@ pub const MASK: &str = "********";
 pub struct ProjectDto {
     pub id: String,
     pub name: String,
+    /// `null` when the project has none (show `name`).
+    pub display_name: Option<String>,
     pub internal_network: bool,
     pub created_at: i64,
 }
@@ -31,6 +33,7 @@ impl From<&Project> for ProjectDto {
         Self {
             id: p.id.to_string(),
             name: p.name.to_string(),
+            display_name: p.display_name.as_ref().map(ToString::to_string),
             internal_network: p.internal_network,
             created_at: p.created_at.as_millis(),
         }

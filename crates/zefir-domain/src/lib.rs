@@ -72,7 +72,7 @@ pub use outbox::{
 };
 pub use placement::{NodeView, Placement, PlacementError, PlacementTargets, resolve};
 pub use probe::{ProbeKind, ProbeSpec};
-pub use project::Project;
+pub use project::{DisplayName, MAX_DISPLAY_NAME_LEN, Project};
 pub use registry::{
     DOCKER_HUB, MAX_REGISTRY_PASSWORD_LEN, MAX_REGISTRY_USERNAME_LEN, RegistryAuth,
     RegistryCredential, RegistryHost, validate_registry_password, validate_registry_username,

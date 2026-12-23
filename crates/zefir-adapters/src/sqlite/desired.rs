@@ -192,6 +192,8 @@ fn spec_from(json: &str, revision: i64) -> Result<DesiredSpec, RepositoryError> 
     let project = Project {
         id: field(&p.id)?,
         name: field(&p.name)?,
+        // The display name is Control Plane metadata; agents never see it.
+        display_name: None,
         internal_network: p.internal_network,
         created_at: Timestamp::from_millis(p.created_at),
     };

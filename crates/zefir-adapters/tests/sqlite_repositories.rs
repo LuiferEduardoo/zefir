@@ -12,9 +12,9 @@ use zefir_domain::ports::{
     DomainRepository, ProjectRepository, RepositoryError, ServiceRepository,
 };
 use zefir_domain::{
-    DeployStrategy, DesiredState, DomainId, EnvKey, Exposure, Hostname, ImageRef, ProbeKind,
-    ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service, ServiceDomain, ServiceId,
-    ServiceName, Tier, Timestamp,
+    DeployStrategy, DesiredState, DisplayName, DomainId, EnvKey, Exposure, Hostname, ImageRef,
+    ProbeKind, ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service, ServiceDomain,
+    ServiceId, ServiceName, Tier, Timestamp,
 };
 
 struct Repos {
@@ -134,6 +134,27 @@ async fn projects_round_trip() {
 
     r.projects.delete(shop.id).await.unwrap();
     assert_eq!(r.projects.get(shop.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn project_display_names_round_trip_and_clear() {
+    let r = repos().await;
+    let mut shop = project("shop");
+    shop.display_name = Some(DisplayName::new("Tienda en línea").unwrap());
+    r.projects.insert(&shop).await.unwrap();
+    assert_eq!(r.projects.get(shop.id).await.unwrap(), Some(shop.clone()));
+
+    shop.display_name = Some(DisplayName::new("Online Shop").unwrap());
+    r.projects.update(&shop).await.unwrap();
+    let stored = r.projects.find_by_name(&shop.name).await.unwrap().unwrap();
+    assert_eq!(stored.display_name.unwrap().as_str(), "Online Shop");
+
+    shop.display_name = None;
+    r.projects.update(&shop).await.unwrap();
+    assert_eq!(
+        r.projects.get(shop.id).await.unwrap().unwrap().display_name,
+        None
+    );
 }
 
 #[tokio::test]

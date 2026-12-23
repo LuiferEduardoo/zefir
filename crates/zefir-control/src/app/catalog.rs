@@ -8,8 +8,8 @@ use serde::{Deserialize, Deserializer};
 use tracing::{info, warn};
 use zefir_agent::ServiceDefinition;
 use zefir_domain::{
-    DeployStrategy, DesiredState, DomainId, EnvKey, Exposure, Hostname, ImageRef, NodeId,
-    Placement, ProbeKind, ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service,
+    DeployStrategy, DesiredState, DisplayName, DomainId, EnvKey, Exposure, Hostname, ImageRef,
+    NodeId, Placement, ProbeKind, ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service,
     ServiceDomain, ServiceId, ServiceName, Tier, ValidationError, Volume,
 };
 
@@ -23,9 +23,39 @@ use crate::fleet::DirectoryEntry;
 pub struct ProjectInput {
     /// Project name (slug).
     pub name: String,
+    /// Optional label shown instead of the name.
+    #[serde(default)]
+    pub display_name: Option<String>,
     /// Create the project network without egress.
     #[serde(default)]
     pub internal_network: bool,
+}
+
+/// Body of `PATCH /projects/{project}`: only the fields present change.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectUpdate {
+    /// The new display name; `null` removes it (the name is shown again).
+    #[serde(default)]
+    pub display_name: DisplayNameInput,
+}
+
+/// The `display_name` field of a project update.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum DisplayNameInput {
+    /// Absent: the current display name stays.
+    #[default]
+    Keep,
+    /// `null`: no display name.
+    Unset,
+    /// A new display name (validated by [`DisplayName::new`]).
+    Set(String),
+}
+
+impl<'de> Deserialize<'de> for DisplayNameInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Option::<String>::deserialize(deserializer)?.map_or(Self::Unset, Self::Set))
+    }
 }
 
 /// A readiness/health probe in a service body.
@@ -286,6 +316,7 @@ impl ControlPlane {
             ProjectName::new(input.name)?,
             self.clock.now(),
         );
+        project.display_name = input.display_name.map(DisplayName::new).transpose()?;
         project.internal_network = input.internal_network;
         self.repos.projects.insert(&project).await?;
         info!(project = %project.name, "project created");
@@ -308,6 +339,28 @@ impl ControlPlane {
     /// `NotFound` if it does not exist.
     pub async fn project(&self, name: &str) -> Result<Project, AppError> {
         self.find_project(name).await
+    }
+
+    /// Changes a project's display name. The name (slug) never changes: it is
+    /// part of container, network and webhook names.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`, or `Invalid` for a bad display name.
+    pub async fn update_project(
+        &self,
+        name: &str,
+        input: ProjectUpdate,
+    ) -> Result<Project, AppError> {
+        let mut project = self.find_project(name).await?;
+        match input.display_name {
+            DisplayNameInput::Keep => return Ok(project),
+            DisplayNameInput::Unset => project.display_name = None,
+            DisplayNameInput::Set(value) => project.display_name = Some(DisplayName::new(value)?),
+        }
+        self.repos.projects.update(&project).await?;
+        info!(project = %project.name, display_name = project.label(), "project updated");
+        Ok(project)
     }
 
     /// Deletes a project after removing every one of its services from the node.

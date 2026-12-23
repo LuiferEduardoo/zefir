@@ -702,6 +702,101 @@ async fn projects_and_services_crud() {
 }
 
 #[tokio::test]
+async fn projects_have_an_editable_display_name() {
+    let h = harness().await;
+    let (status, body) = h
+        .api(
+            "POST",
+            "/projects",
+            Some(json!({ "name": "blog", "display_name": "  Company Blog  " })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["name"], "blog");
+    assert_eq!(body["display_name"], "Company Blog", "stored trimmed");
+
+    let (status, body) = h
+        .api("POST", "/projects", Some(json!({ "name": "shop" })))
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["display_name"], Value::Null);
+
+    // Renaming changes the label only: the slug (and every URL) stays.
+    let (status, body) = h
+        .api(
+            "PATCH",
+            "/projects/shop",
+            Some(json!({ "display_name": "Tienda en línea" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "shop");
+    assert_eq!(body["display_name"], "Tienda en línea");
+    let (_, body) = h.api("GET", "/projects/shop", None).await;
+    assert_eq!(body["display_name"], "Tienda en línea");
+
+    // An empty body keeps it; invalid names are refused.
+    let (status, body) = h.api("PATCH", "/projects/shop", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["display_name"], "Tienda en línea");
+    for bad in [json!("   "), json!("a\nb"), json!("x".repeat(65))] {
+        let (status, body) = h
+            .api(
+                "PATCH",
+                "/projects/shop",
+                Some(json!({ "display_name": bad })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+    let (status, _) = h
+        .api("PATCH", "/projects/shop", Some(json!({ "name": "other" })))
+        .await;
+    assert!(status.is_client_error(), "the slug cannot be renamed");
+
+    // `null` clears it.
+    let (status, body) = h
+        .api(
+            "PATCH",
+            "/projects/shop",
+            Some(json!({ "display_name": null })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["display_name"], Value::Null);
+
+    let (status, _) = h
+        .api(
+            "PATCH",
+            "/projects/nope",
+            Some(json!({ "display_name": "X" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Audited; read-only tokens cannot rename.
+    let (_, audit) = h.api("GET", "/audit", None).await;
+    assert!(
+        audit
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"] == "project.update" && e["target"] == "/api/v1/projects/shop"),
+        "{audit}"
+    );
+    let read = h.token_with(Scope::Read).await;
+    let (status, _, _) = h
+        .call(
+            "PATCH",
+            "/api/v1/projects/shop",
+            Some(json!({ "display_name": "X" })),
+            Some(&read),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn the_dashboard_domain_is_never_a_service_domain() {
     let dashboard = Hostname::new("zefir.shop.test").unwrap();
     let h = harness_with_options(

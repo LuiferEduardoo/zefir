@@ -203,6 +203,7 @@ impl Harness {
         self.app
             .create_project(ProjectInput {
                 name: "shop".to_owned(),
+                display_name: None,
                 internal_network: false,
             })
             .await

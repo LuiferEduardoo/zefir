@@ -63,6 +63,7 @@ fn project() -> impl Strategy<Value = Project> {
         |(id, name, internal_network, created_at)| Project {
             id: ProjectId::from_uuid(id),
             name,
+            display_name: None,
             internal_network,
             created_at,
         },

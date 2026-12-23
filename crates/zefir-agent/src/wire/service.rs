@@ -128,6 +128,8 @@ impl FromProto<pb::Project> for Project {
         Ok(Self {
             id: parse("project.id", &proto.id)?,
             name: parse("project.name", &proto.name)?,
+            // The display name is Control Plane metadata: it is not on the wire.
+            display_name: None,
             internal_network: proto.internal_network,
             created_at: at(proto.created_at),
         })

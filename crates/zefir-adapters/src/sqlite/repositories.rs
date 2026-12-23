@@ -10,9 +10,9 @@ use zefir_domain::ports::{
     DomainRepository, ProjectRepository, RepositoryError, ServiceRepository,
 };
 use zefir_domain::{
-    DeployStrategy, DesiredState, DomainId, EnvKey, EnvVars, Exposure, Hostname, ImageRef,
-    ProbeKind, ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service, ServiceDomain,
-    ServiceId, ServiceName, Tier,
+    DeployStrategy, DesiredState, DisplayName, DomainId, EnvKey, EnvVars, Exposure, Hostname,
+    ImageRef, ProbeKind, ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service,
+    ServiceDomain, ServiceId, ServiceName, Tier,
 };
 
 use super::rows::{
@@ -41,7 +41,7 @@ impl SqliteProjectRepository {
 macro_rules! select_projects {
     ($tail:literal) => {
         concat!(
-            "SELECT id, name, internal_network, created_at FROM projects ",
+            "SELECT id, name, display_name, internal_network, created_at FROM projects ",
             $tail
         )
     };
@@ -51,6 +51,10 @@ fn project_from_row(row: &SqliteRow) -> Result<Project, RepositoryError> {
     Ok(Project {
         id: parse(row, "id")?,
         name: parse(row, "name")?,
+        display_name: get::<Option<String>>(row, "display_name")?
+            .map(DisplayName::new)
+            .transpose()
+            .map_err(|e| corrupt("projects.display_name", e))?,
         internal_network: get(row, "internal_network")?,
         created_at: timestamp(row, "created_at")?,
     })
@@ -60,10 +64,12 @@ fn project_from_row(row: &SqliteRow) -> Result<Project, RepositoryError> {
 impl ProjectRepository for SqliteProjectRepository {
     async fn insert(&self, project: &Project) -> Result<(), RepositoryError> {
         sqlx::query(
-            "INSERT INTO projects (id, name, internal_network, created_at) VALUES (?, ?, ?, ?)",
+            "INSERT INTO projects (id, name, display_name, internal_network, created_at) \
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(project.id.to_string())
         .bind(project.name.as_str())
+        .bind(project.display_name.as_ref().map(DisplayName::as_str))
         .bind(project.internal_network)
         .bind(project.created_at.as_millis())
         .execute(&self.pool)
@@ -73,13 +79,16 @@ impl ProjectRepository for SqliteProjectRepository {
     }
 
     async fn update(&self, project: &Project) -> Result<(), RepositoryError> {
-        let result = sqlx::query("UPDATE projects SET name = ?, internal_network = ? WHERE id = ?")
-            .bind(project.name.as_str())
-            .bind(project.internal_network)
-            .bind(project.id.to_string())
-            .execute(&self.pool)
-            .await
-            .map_err(map_err)?;
+        let result = sqlx::query(
+            "UPDATE projects SET name = ?, display_name = ?, internal_network = ? WHERE id = ?",
+        )
+        .bind(project.name.as_str())
+        .bind(project.display_name.as_ref().map(DisplayName::as_str))
+        .bind(project.internal_network)
+        .bind(project.id.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(map_err)?;
         if result.rows_affected() == 0 {
             return Err(not_found("project", &project.id));
         }

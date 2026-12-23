@@ -40,6 +40,7 @@ fn project() -> Project {
     Project {
         id: ProjectId::generate(),
         name: ProjectName::new("shop").unwrap(),
+        display_name: None,
         internal_network: true,
         created_at: ts(1_700_000_000_000),
     }

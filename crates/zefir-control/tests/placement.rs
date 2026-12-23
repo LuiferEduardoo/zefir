@@ -140,6 +140,7 @@ async fn harness(local: bool) -> Harness {
     app.attach_remote_nodes(&cp.fleet).await.unwrap();
     app.create_project(ProjectInput {
         name: "shop".to_owned(),
+        display_name: None,
         internal_network: false,
     })
     .await

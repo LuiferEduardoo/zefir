@@ -221,11 +221,22 @@ step.
 | Method | Path | Body | Response |
 |---|---|---|---|
 | `GET` | `/projects` | | `200` list |
-| `POST` | `/projects` | `{"name": "shop", "internal_network": false}` | `201` project |
+| `POST` | `/projects` | `{"name": "shop", "display_name"?: "Online Shop", "internal_network": false}` | `201` project |
 | `GET` | `/projects/{project}` | | `200` project |
+| `PATCH` | `/projects/{project}` | `{"display_name": "Online Shop"}` or `{"display_name": null}` | `200` project (audited as `project.update`) |
 | `DELETE` | `/projects/{project}` | | `204`; removes every service's containers and routes first |
 
-A project: `{"id", "name", "internal_network", "created_at"}`.
+A project: `{"id", "name", "display_name", "internal_network", "created_at"}`.
+
+`name` is the project's immutable slug: it is part of container names
+(`zefir-<project>--…`), the project network (`zefir-p-<project>`), webhook
+URLs, `project/service` targets and dashboard links, so it never changes.
+`display_name` is an optional label for people (`null` when unset; show `name`
+then). It is trimmed and must be 1-64 characters without control characters
+(`400` otherwise). In a `PATCH`, an absent `display_name` keeps the current one
+and `null` removes it; `name` cannot be patched. Display names live in the
+Control Plane only: agents, container names and listings that name a service
+as `{"id", "project", "name"}` keep using the slug.
 
 ## Services
 

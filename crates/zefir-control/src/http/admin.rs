@@ -36,6 +36,7 @@ pub fn action_for(method: &Method, route: &str) -> String {
     let service = route.strip_prefix("/projects/{project}/services/{service}");
     let action = match (method.as_str(), route, service) {
         ("POST", "/projects", _) => "project.create",
+        ("PATCH", "/projects/{project}", _) => "project.update",
         ("DELETE", "/projects/{project}", _) => "project.delete",
         ("PUT", "/projects/{project}/secrets/{key}", _) | ("PUT", _, Some("/secrets/{key}")) => {
             "secret.set"
@@ -274,6 +275,11 @@ mod tests {
         let svc = "/api/v1/projects/{project}/services/{service}";
         for (method, route, action) in [
             (Method::POST, "/api/v1/projects", "project.create"),
+            (
+                Method::PATCH,
+                "/api/v1/projects/{project}",
+                "project.update",
+            ),
             (Method::PUT, svc, "service.update"),
             (Method::DELETE, svc, "service.delete"),
             (
