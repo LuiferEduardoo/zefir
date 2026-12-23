@@ -1,4 +1,16 @@
-// Formatting helpers. All timestamps are Unix milliseconds.
+// Formatting helpers. All timestamps are Unix milliseconds. Numbers, dates
+// and relative times follow the dashboard's language (`i18n.locale`) via `Intl`.
+
+import { i18n, t } from './i18n/i18n.svelte.ts';
+
+/** A number with exactly `digits` decimals, in the current locale. */
+function fixed(value: number, digits: number): string {
+	return new Intl.NumberFormat(i18n.locale, {
+		minimumFractionDigits: digits,
+		maximumFractionDigits: digits,
+		useGrouping: false
+	}).format(value);
+}
 
 const UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
 
@@ -12,7 +24,7 @@ export function formatBytes(bytes: number | null | undefined, digits = 1): strin
 		value /= 1024;
 		unit++;
 	}
-	const text = unit === 0 ? String(Math.round(value)) : value.toFixed(value >= 100 ? 0 : digits);
+	const text = unit === 0 ? String(Math.round(value)) : fixed(value, value >= 100 ? 0 : digits);
 	return `${sign}${text} ${UNITS[unit]}`;
 }
 
@@ -24,12 +36,12 @@ export function formatRate(bytesPerSec: number | null | undefined): string {
 /** 12.345 → "12.3%". */
 export function formatPercent(value: number | null | undefined, digits = 1): string {
 	if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-	return `${value.toFixed(digits)}%`;
+	return `${fixed(value, digits)}%`;
 }
 
 export function formatNumber(value: number | null | undefined, digits = 2): string {
 	if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-	return Number.isInteger(value) ? String(value) : value.toFixed(digits);
+	return Number.isInteger(value) ? String(value) : fixed(value, digits);
 }
 
 /** Duration in seconds → "1h 5m", "42s", "3d 4h". */
@@ -57,37 +69,32 @@ export function formatDurationMs(ms: number | null | undefined): string {
 	return formatDuration(ms / 1000);
 }
 
-/** "5 minutes ago", "in 2 hours", "just now". */
+/** "5 minutes ago", "in 2 hours", "just now" (in the current language). */
 export function formatRelative(at: number | null | undefined, now: number = Date.now()): string {
 	if (at === null || at === undefined || !Number.isFinite(at)) return '—';
 	const diff = Math.round((at - now) / 1000);
 	const abs = Math.abs(diff);
-	if (abs < 5) return 'just now';
-	const steps: [number, string][] = [
-		[60, 'second'],
-		[3600, 'minute'],
-		[86400, 'hour'],
-		[86400 * 30, 'day'],
-		[86400 * 365, 'month'],
-		[Infinity, 'year']
+	if (abs < 5) return t('common.justNow');
+	const steps: [number, number, Intl.RelativeTimeFormatUnit][] = [
+		[60, 1, 'second'],
+		[3600, 60, 'minute'],
+		[86400, 3600, 'hour'],
+		[86400 * 30, 86400, 'day'],
+		[86400 * 365, 86400 * 30, 'month'],
+		[Infinity, 86400 * 365, 'year']
 	];
-	const sizes = [1, 60, 3600, 86400, 86400 * 30, 86400 * 365];
 	let i = 0;
 	while (abs >= steps[i][0]) i++;
-	const n = Math.floor(abs / sizes[i]);
-	const unit = `${steps[i][1]}${n === 1 ? '' : 's'}`;
-	return diff < 0 ? `${n} ${unit} ago` : `in ${n} ${unit}`;
+	const n = Math.floor(abs / steps[i][1]);
+	return new Intl.RelativeTimeFormat(i18n.locale, { numeric: 'always' }).format(diff < 0 ? -n : n, steps[i][2]);
 }
 
 const pad = (n: number, w = 2) => String(n).padStart(w, '0');
 
-/** Local "2026-01-01 12:00:05". */
+/** A local date and time in the current language ("Jan 1, 2026, 12:00:05 PM"). */
 export function formatTimestamp(at: number | null | undefined): string {
 	if (at === null || at === undefined || !Number.isFinite(at)) return '—';
-	const d = new Date(at);
-	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(
-		d.getMinutes()
-	)}:${pad(d.getSeconds())}`;
+	return new Intl.DateTimeFormat(i18n.locale, { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(at));
 }
 
 /** Local "12:00:05.123" (log lines). */

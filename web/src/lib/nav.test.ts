@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { isActive, SETTINGS_NAV } from './nav.ts';
+import { afterEach, describe, expect, it } from 'vitest';
+import { i18n } from './i18n/i18n.svelte.ts';
+import { isActive, NAV, SETTINGS_NAV, translateNav } from './nav.ts';
 
 describe('isActive', () => {
 	it('matches sections by prefix and the root exactly', () => {
@@ -16,5 +17,18 @@ describe('SETTINGS_NAV', () => {
 		const hrefs = SETTINGS_NAV.map((item) => item.href);
 		expect(hrefs).toContain('/settings/registries');
 		expect(new Set(hrefs).size).toBe(hrefs.length);
+	});
+});
+
+describe('translateNav', () => {
+	afterEach(() => {
+		i18n.locale = 'en';
+	});
+
+	it('labels the menu in the current language', () => {
+		expect(translateNav(NAV).map((i) => i.label)).toContain('Deployments');
+		i18n.locale = 'es';
+		expect(translateNav(NAV).map((i) => i.label)).toContain('Despliegues');
+		expect(translateNav(SETTINGS_NAV)[0]).toEqual({ href: '/settings', label: 'Cuenta' });
 	});
 });

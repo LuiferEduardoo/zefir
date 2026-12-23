@@ -1,4 +1,7 @@
 <script lang="ts">
+	import LanguagePicker from '#lib/components/molecules/LanguagePicker.svelte';
+	import { i18n } from '#lib/i18n/i18n.svelte.ts';
+
 	let { children } = $props();
 </script>
 
@@ -19,6 +22,7 @@
 			<span>Zefir</span>
 		</div>
 		{@render children()}
+		<LanguagePicker value={i18n.locale} onChange={(locale) => i18n.set(locale)} hint={false} />
 	</div>
 </div>
 

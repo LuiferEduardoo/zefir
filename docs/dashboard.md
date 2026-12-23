@@ -35,6 +35,27 @@ just the slug when there is none. Saving an empty display name removes it. Links
 keep using the slug, so bookmarks never break. See
 [`PATCH /projects/{project}`](api.md#projects) and `zefir projects rename`.
 
+### Languages
+
+The dashboard is available in **English** and **Spanish** (neutral Spanish). Pick
+the language under **Settings → Account → Language**, or with the selector under
+the sign-in and setup forms. The choice is saved in the browser (`localStorage`
+key `zefir.locale`), so it applies to every account used in that browser; without
+a saved choice the dashboard follows the browser's preferred languages and falls
+back to English. Dates, relative times and numbers are formatted for the chosen
+language with the browser's `Intl` APIs, and `<html lang>` follows it.
+
+Messages written by the server (API error messages, deployment errors, audit
+details, alert texts) stay in English.
+
+For contributors: messages live in `web/src/lib/i18n/messages/<area>.ts`, one
+English object and its Spanish translation with exactly the same keys (a type
+error otherwise, and `catalog.test.ts` checks keys and `{placeholders}` again).
+Components call `t('area.key', { name })`, `tn('area.key', count)` for plurals
+(`.one`/`.other` keys) and `tv('status', value)` for values returned by the API.
+Spanish copy uses a neutral register: infinitives for actions ("Guardar",
+"Crear servicio") and impersonal sentences, never *tú* or *usted*.
+
 A light and a dark theme follow the system preference; the button at the bottom of
 the sidebar switches between system, light and dark (remembered in the browser).
 
@@ -167,6 +188,7 @@ web/src/
 ├── lib/
 │   ├── api/          # typed client (CSRF, 401 hook, Retry-After), endpoints, types, SSE parsing
 │   ├── charts/       # scales, ticks and SVG paths for the hand-written charts
+│   ├── i18n/         # locale store, t()/tn()/tv(), English and Spanish message catalogs
 │   ├── components/   # atoms → molecules → organisms (presentational, props in / events out)
 │   ├── stores/       # session, live events, project display names, theme, toasts (Svelte 5 runes)
 │   └── *.ts          # pure logic: forms → API bodies, metrics, logs, formatting

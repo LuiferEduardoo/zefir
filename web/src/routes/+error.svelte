@@ -1,13 +1,14 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import { t } from '#lib/i18n/i18n.svelte.ts';
 </script>
 
-<svelte:head><title>Error · Zefir</title></svelte:head>
+<svelte:head><title>{t('error.title')} · Zefir</title></svelte:head>
 
 <main class="stack">
-	<h1>{page.status === 404 ? 'Page not found' : 'Something went wrong'}</h1>
-	<p class="muted break">{page.error?.message ?? 'Unexpected error.'}</p>
-	<p><a href="/">Back to the overview</a></p>
+	<h1>{page.status === 404 ? t('error.notFound') : t('error.generic')}</h1>
+	<p class="muted break">{page.error?.message ?? t('common.unexpectedError')}</p>
+	<p><a href="/">{t('error.back')}</a></p>
 </main>
 
 <style>

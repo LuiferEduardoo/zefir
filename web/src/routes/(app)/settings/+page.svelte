@@ -2,6 +2,8 @@
 	import { ApiError } from '#lib/api/client.ts';
 	import type { SessionInfo } from '#lib/api/types.ts';
 	import AsyncState from '#lib/components/molecules/AsyncState.svelte';
+	import LanguagePicker from '#lib/components/molecules/LanguagePicker.svelte';
+	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import Notice from '#lib/components/molecules/Notice.svelte';
 	import PageHeader from '#lib/components/molecules/PageHeader.svelte';
 	import Section from '#lib/components/molecules/Section.svelte';
@@ -61,6 +63,10 @@
 </script>
 
 <PageHeader title="Account" subtitle="Signed in as {session.username}." />
+
+<Section title="Language">
+	<LanguagePicker value={i18n.locale} onChange={(locale) => i18n.set(locale)} />
+</Section>
 
 <Section title="Password">
 	<PasswordForm busy={passwordBusy} error={passwordError} onSubmit={changePassword} />

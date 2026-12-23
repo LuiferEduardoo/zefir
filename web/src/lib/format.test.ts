@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { i18n } from './i18n/i18n.svelte.ts';
 import {
 	formatBytes,
 	formatDuration,
@@ -7,6 +8,7 @@ import {
 	formatPercent,
 	formatRate,
 	formatRelative,
+	formatTimestamp,
 	humanize,
 	isoTime,
 	shortId
@@ -56,5 +58,27 @@ describe('format', () => {
 		expect(humanize('starting_candidate')).toBe('Starting candidate');
 		expect(isoTime(0)).toBe('1970-01-01T00:00:00.000Z');
 		expect(isoTime(null)).toBeUndefined();
+	});
+});
+
+describe('format in Spanish', () => {
+	afterEach(() => {
+		i18n.locale = 'en';
+	});
+
+	it('uses the locale for decimals, relative times and dates', () => {
+		i18n.locale = 'es';
+		const now = 1_000_000_000;
+		expect(formatBytes(1536)).toBe('1,5 KiB');
+		expect(formatPercent(12.345)).toBe('12,3%');
+		expect(formatNumber(3.14159)).toBe('3,14');
+		expect(formatRelative(now - 2000, now)).toBe('justo ahora');
+		expect(formatRelative(now - 5 * 3_600_000, now)).toBe('hace 5 horas');
+		expect(formatRelative(now + 2 * 86_400_000, now)).toBe('dentro de 2 días');
+		const at = new Date(2026, 0, 15, 9, 5, 7).getTime();
+		expect(formatTimestamp(at)).toContain('2026');
+		expect(formatTimestamp(at)).toMatch(/ene/);
+		i18n.locale = 'en';
+		expect(formatTimestamp(at)).toMatch(/Jan/);
 	});
 });

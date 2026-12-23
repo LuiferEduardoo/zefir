@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	import { ApiError } from '#lib/api/client.ts';
 	import AppShell from '#lib/components/organisms/AppShell.svelte';
-	import { NAV } from '#lib/nav.ts';
+	import { NAV, translateNav } from '#lib/nav.ts';
 	import { activity } from '#lib/stores/activity.svelte.ts';
 	import { clock } from '#lib/stores/clock.svelte.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
@@ -56,7 +56,7 @@
 
 {#if session.principal}
 	<AppShell
-		nav={NAV}
+		nav={translateNav(NAV)}
 		pathname={page.url.pathname}
 		username={session.username}
 		live={live.status}
