@@ -66,12 +66,38 @@ describe('service form', () => {
 			},
 			stop_grace_secs: 20,
 			migrate_cmd: ['./api', 'migrate'],
+			command: [],
 			placement: 'tags:arm64,prod',
 			volumes: [
 				{ source: 'pgdata', target: '/var/lib/data', read_only: false },
 				{ source: '/etc/localtime', target: '/etc/localtime', read_only: true }
 			]
 		});
+	});
+
+	it('splits a one-line migration command into arguments (the npm run trap)', () => {
+		const draft = { ...emptyDraft(), name: 'api', image: 'node:22', migrateCmd: 'npm run migrations:run:prod' };
+		expect(draftToBody(draft, 'create').body?.migrate_cmd).toEqual(['npm', 'run', 'migrations:run:prod']);
+		const lines = { ...draft, migrateCmd: './api\nmigrate --to latest\n' };
+		expect(draftToBody(lines, 'create').body?.migrate_cmd).toEqual(['./api', 'migrate --to latest']);
+	});
+
+	it('refuses a program with spaces and an unclosed quote', () => {
+		const draft = { ...emptyDraft(), name: 'api', image: 'node:22', migrateCmd: 'npm run x\n--verbose' };
+		const result = draftToBody(draft, 'create');
+		expect(result.body).toBeNull();
+		expect(result.errors.migrateCmd).toContain('"npm run x"');
+		expect(draftToBody({ ...draft, migrateCmd: "sh -c 'echo" }, 'create').errors.migrateCmd).toBe('A quote is not closed.');
+	});
+
+	it('sends the container command, and [] on update to remove it', () => {
+		const draft = { ...emptyDraft(), name: 'api', image: 'node:22', command: `sh -c 'exec server --port "$PORT"'` };
+		expect(draftToBody(draft, 'create').body?.command).toEqual(['sh', '-c', 'exec server --port "$PORT"']);
+		expect(draftToBody({ ...draft, command: '' }, 'create').body).not.toHaveProperty('command');
+		const withCommand = { ...service, command: ['sh', '-c', "echo 'hi there'"] };
+		const edited = draftFromService(withCommand);
+		expect(draftToBody(edited, 'update').body?.command).toEqual(withCommand.command);
+		expect(draftToBody({ ...edited, command: ' ' }, 'update').body?.command).toEqual([]);
 	});
 
 	it('parses and formats volumes in the short syntax', () => {

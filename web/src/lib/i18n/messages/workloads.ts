@@ -148,7 +148,18 @@ export const en = {
 	'workloads.placementUpdateNote':
 		'Nodes that no longer match stop running the service; new ones run it after the next deploy.',
 	'workloads.migrationCommand': 'Migration command',
-	'workloads.migrationHint': 'One argument per line; runs in the new image before each deployment.',
+	'workloads.migrationHint':
+		'Typed like a shell line (npm run migrate; quotes keep spaces) or one argument per line. Runs in the new image before each deployment.',
+	'workloads.containerCommand': 'Container command',
+	'workloads.containerCommandPlaceholder': "Empty runs the image's CMD",
+	'workloads.containerCommandHint':
+		"Replaces the image's CMD; same format as the migration command. Never put a secret here: reference it through a variable.",
+	'workloads.argvCount.one': '{count} argument:',
+	'workloads.argvCount.other': '{count} arguments:',
+	'workloads.argvPreview': 'Arguments passed to the program',
+	'workloads.argvUnclosedQuote': 'A quote is not closed.',
+	'workloads.argvProgramSpaces':
+		'The program "{program}" contains spaces. Write the command on one line to split it into arguments, or put one argument per line.',
 	'workloads.volumesHint':
 		'One per line: volume-name:/path or /host/path:/path, :ro for read-only. Takes effect at the next deployment; volumes are never deleted.',
 	'workloads.fixFields': 'Fix the highlighted fields.',
@@ -401,7 +412,18 @@ export const es: Translation<typeof en> = {
 	'workloads.placementUpdateNote':
 		'Los nodos que dejen de coincidir dejan de ejecutar el servicio; los nuevos lo ejecutan tras el próximo despliegue.',
 	'workloads.migrationCommand': 'Comando de migración',
-	'workloads.migrationHint': 'Un argumento por línea; se ejecuta en la nueva imagen antes de cada despliegue.',
+	'workloads.migrationHint':
+		'Se escribe como una línea de shell (npm run migrate; las comillas conservan los espacios) o con un argumento por línea. Se ejecuta en la nueva imagen antes de cada despliegue.',
+	'workloads.containerCommand': 'Comando del contenedor',
+	'workloads.containerCommandPlaceholder': 'Vacío ejecuta el CMD de la imagen',
+	'workloads.containerCommandHint':
+		'Reemplaza el CMD de la imagen; mismo formato que el comando de migración. Nunca incluir un secreto aquí: referenciarlo mediante una variable.',
+	'workloads.argvCount.one': '{count} argumento:',
+	'workloads.argvCount.other': '{count} argumentos:',
+	'workloads.argvPreview': 'Argumentos que recibe el programa',
+	'workloads.argvUnclosedQuote': 'Hay una comilla sin cerrar.',
+	'workloads.argvProgramSpaces':
+		'El programa "{program}" contiene espacios. Escribir el comando en una línea para separarlo en argumentos, o poner un argumento por línea.',
 	'workloads.volumesHint':
 		'Uno por línea: nombre-de-volumen:/ruta o /ruta/del/host:/ruta, :ro para solo lectura. Se aplica en el próximo despliegue; los volúmenes nunca se eliminan.',
 	'workloads.fixFields': 'Corregir los campos resaltados.',

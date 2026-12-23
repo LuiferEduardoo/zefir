@@ -695,6 +695,19 @@ async fn projects_and_services_crud() {
         .await;
     assert_eq!(body["command"], Value::Null);
 
+    // A whole command line typed as the program is refused, with a hint.
+    for field in ["migrate_cmd", "command"] {
+        let mut input = replace(None);
+        input[field] = json!(["npm run migrations:run:prod"]);
+        let (status, body) = h
+            .api("PUT", "/projects/shop/services/api", Some(input))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {body}");
+        let message = body.to_string();
+        assert!(message.contains("contains whitespace"), "{message}");
+        assert!(message.contains(r#"\"npm\", \"run\""#), "{message}");
+    }
+
     let (status, body) = h
         .api(
             "POST",

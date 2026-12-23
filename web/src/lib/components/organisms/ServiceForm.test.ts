@@ -49,4 +49,15 @@ describe('ServiceForm', () => {
 		expect(body).toContain('(unchanged)');
 		expect(body).toContain('RUST_LOG');
 	});
+
+	it('previews the arguments of a one-line migration command', () => {
+		const draft = { ...emptyDraft(), migrateCmd: 'npm run migrations:run:prod' };
+		const { body } = render(ServiceForm, {
+			props: { draft, mode: 'create', errors: {}, busy: false, error: null, onSubmit: noop }
+		});
+		expect(body).toContain('3 arguments:');
+		expect(body).toMatch(/<li class="chip mono[^"]*program[^"]*"[^>]*>npm<\/li>/);
+		expect(body).toContain('>migrations:run:prod</li>');
+		expect(body).toContain('Container command');
+	});
 });

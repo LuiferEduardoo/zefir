@@ -15,7 +15,7 @@ does can be scripted with an [API token](api.md#api-tokens).
 | Node | One node: session, heartbeats, certificate, tags (edit), the services placed on it, its service health and host metric charts; revoke a remote node. |
 | Projects | Create and delete projects, list their services, manage project secrets. **Rename** on a project's page sets its display name (see below). **New service** offers **From image**, **Database** and **Catalog** (see [service catalog](#service-catalog)); **New from catalog** on the projects list opens the catalog. |
 | Catalog | One-click [templates](catalog.md) for databases and self-hosted apps: search, category filter, a template's services and the form that creates a new project from it, then its generated secrets (shown once) and the progress of its deployments. See [service catalog](#service-catalog). |
-| Service | A **Connection** card for databases created from the catalog (see [service catalog](#service-catalog)). Start, stop, restart, deploy an image, roll back (to the previous or any release), optionally narrowed to some of its nodes or tags, edit the configuration (tier, port, domains, environment, secret references, probe, migration command, volumes as `source:/target[:ro]` lines, [placement](multi-server.md#placement)), service secrets, rotate the webhook secret, delete. Shows its placement, each node's instance and its container command when set (read-only). Links to its logs and metrics. |
+| Service | A **Connection** card for databases created from the catalog (see [service catalog](#service-catalog)). Start, stop, restart, deploy an image, roll back (to the previous or any release), optionally narrowed to some of its nodes or tags, edit the configuration (tier, port, domains, environment, secret references, probe, migration command and container command (see [argument fields](#argument-fields)), volumes as `source:/target[:ro]` lines, [placement](multi-server.md#placement)), service secrets, rotate the webhook secret, delete. Shows its placement, each node's instance and its container command when set. Links to its logs and metrics. |
 | Deployments | Recent deployments of every service with their node; a deployment's page follows its progress until it finishes and, for a rollout on several nodes, shows every node's deployment and the rollout's status. |
 | Logs | Live output of a service's containers: every node merged (each line names its node) or one node, follow, last *n* lines, since, stream and text filters, truncated-line markers. |
 | Metrics | Host and service charts (CPU, memory, load, network, disk, block I/O, PIDs) for 15 minutes to 7 days; raw ranges keep updating live. The host charts are the [default node's](api.md#choosing-a-node); another node's are on its Fleet page. |
@@ -114,6 +114,24 @@ Spanish copy uses a neutral register: infinitives for actions ("Guardar",
 
 A light and a dark theme follow the system preference; the button at the bottom of
 the sidebar switches between system, light and dark (remembered in the browser).
+
+## Argument fields
+
+The **migration command** and the **container command** are argument vectors:
+Docker runs the first argument as the program, without a shell. The dashboard
+reads them in two ways:
+
+- **One line** is split like a shell line: `npm run migrations:run:prod` becomes
+  `npm`, `run`, `migrations:run:prod`. Single quotes keep everything literally,
+  double quotes keep spaces (`\"` and `\\` escape inside them) and a backslash
+  escapes the next character. Nothing is expanded: `$VAR`, `*` and `~` reach
+  the program as typed (use `sh -c '…'` to get a shell).
+- **Several lines** keep the older form: each line is one argument, as typed.
+
+Below the box, each argument the server will receive is shown as a chip. A
+program containing whitespace (for example the whole command on one line of a
+multi-line value) is refused, by the form and by the API, because no such program
+exists. Saved commands are shown back as one quoted line.
 
 ## Access on a domain
 

@@ -3,6 +3,7 @@
 	import { t, tv } from '../../i18n/i18n.svelte.ts';
 	import type { DraftErrors, ServiceDraft } from '../../service-form.ts';
 	import Button from '../atoms/Button.svelte';
+	import ArgvField from '../molecules/ArgvField.svelte';
 	import EnvEditor from '../molecules/EnvEditor.svelte';
 	import Field from '../molecules/Field.svelte';
 	import ListEditor from '../molecules/ListEditor.svelte';
@@ -191,9 +192,23 @@
 		{/if}
 	</fieldset>
 
-	<Field label={t('workloads.migrationCommand')} for="migrate-{uid}" hint={t('workloads.migrationHint')}>
-		<textarea id="migrate-{uid}" class="mono" rows="3" spellcheck="false" bind:value={draft.migrateCmd}></textarea>
-	</Field>
+	<ArgvField
+		label={t('workloads.migrationCommand')}
+		id="migrate-{uid}"
+		placeholder="npm run migrate"
+		hint={t('workloads.migrationHint')}
+		error={errors.migrateCmd}
+		bind:value={draft.migrateCmd}
+	/>
+
+	<ArgvField
+		label={t('workloads.containerCommand')}
+		id="command-{uid}"
+		placeholder={t('workloads.containerCommandPlaceholder')}
+		hint={t('workloads.containerCommandHint')}
+		error={errors.command}
+		bind:value={draft.command}
+	/>
 
 	<Field
 		label={t('workloads.volumes')}

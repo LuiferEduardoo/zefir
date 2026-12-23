@@ -5,6 +5,7 @@
 // current value") unless the user typed a new value.
 
 import type { Service, ServiceBody, Tier, Volume } from './api/types.ts';
+import { formatArgv, parseArgv, programHasWhitespace } from './argv.ts';
 import { t } from './i18n/i18n.svelte.ts';
 import { parseSlugList } from './nodes.ts';
 import { validateEnvKey, validateSlug } from './validation.ts';
@@ -78,8 +79,13 @@ export interface ServiceDraft {
 		unhealthyThreshold: string;
 	};
 	stopGraceSecs: string;
-	/** One argument per line; empty for none. */
+	/**
+	 * Migration argv: one shell-style line (`npm run migrate`) or one argument
+	 * per line (see `argv.ts`); empty for none.
+	 */
 	migrateCmd: string;
+	/** Container command (argv replacing the image's `CMD`), same format; empty keeps the image's. */
+	command: string;
 	/** One `source:target` per line, `:ro` appended when read-only. */
 	volumes: string;
 	placement: PlacementDraft;
@@ -108,6 +114,7 @@ export function emptyDraft(): ServiceDraft {
 		},
 		stopGraceSecs: '20',
 		migrateCmd: '',
+		command: '',
 		volumes: '',
 		placement: { kind: 'default', node: '', tags: '' }
 	};
@@ -140,7 +147,8 @@ export function draftFromService(service: Service): ServiceDraft {
 				}
 			: draft.probe,
 		stopGraceSecs: str(service.stop_grace_secs),
-		migrateCmd: (service.migrate_cmd ?? []).join('\n'),
+		migrateCmd: formatArgv(service.migrate_cmd),
+		command: formatArgv(service.command),
 		volumes: (service.volumes ?? []).map(formatVolume).join('\n'),
 		placement: parsePlacement(service.placement)
 	};
@@ -166,6 +174,14 @@ export function parseVolume(line: string): Volume | null {
 	const [source, target] = parts;
 	if (!source || !target.startsWith('/')) return null;
 	return { source, target, read_only: readOnly };
+}
+
+/** Reads an argv text box and checks what the server refuses. */
+export function argvField(text: string): { argv: string[]; error: string | null } {
+	const { argv, error } = parseArgv(text);
+	if (error) return { argv, error: t('workloads.argvUnclosedQuote') };
+	if (programHasWhitespace(argv)) return { argv, error: t('workloads.argvProgramSpaces', { program: argv[0] }) };
+	return { argv, error: null };
 }
 
 function int(value: string, min: number, max: number): number | null {
@@ -256,11 +272,14 @@ export function draftToBody(
 	if (grace === null) errors.stopGraceSecs = t('workloads.graceRange');
 	else body.stop_grace_secs = grace;
 
-	const cmd = draft.migrateCmd
-		.split('\n')
-		.map((line) => line.trim())
-		.filter(Boolean);
-	if (cmd.length) body.migrate_cmd = cmd;
+	const migrate = argvField(draft.migrateCmd);
+	if (migrate.error) errors.migrateCmd = migrate.error;
+	else if (migrate.argv.length) body.migrate_cmd = migrate.argv;
+
+	// `[]` removes the command on an update; absent would keep the old one.
+	const command = argvField(draft.command);
+	if (command.error) errors.command = command.error;
+	else if (command.argv.length || mode === 'update') body.command = command.argv;
 
 	// Always sent, so clearing the field removes the volumes.
 	const volumes: Volume[] = [];

@@ -101,6 +101,8 @@ export interface ServiceBody {
 	probe?: Probe;
 	stop_grace_secs?: number;
 	migrate_cmd?: string[];
+	/** Argv replacing the image's `CMD`. Absent in a `PUT` keeps the current one; `[]` removes it. */
+	command?: string[];
 	domains?: string[];
 	/**
 	 * `node:<name>` or `tags:<tag>,<tag>`; `null` removes it (the default node).

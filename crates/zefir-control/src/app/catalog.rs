@@ -169,6 +169,28 @@ impl<'de> Deserialize<'de> for PlacementInput {
     }
 }
 
+/// Refuses an argv whose program (first element) contains whitespace, such as
+/// `["npm run migrate"]`: Docker would look for a program literally named
+/// `npm run migrate`, so the deployment could only fail. A whole command line
+/// typed as one element is the only realistic way to get there; a program path
+/// with a space can still be run through `["sh", "-c", "…"]`. Checked on input
+/// only, so services stored before the check keep loading.
+fn check_program(field: &'static str, argv: Option<&[String]>) -> Result<(), ValidationError> {
+    match argv.and_then(<[String]>::first) {
+        Some(program) if program.chars().any(char::is_whitespace) => {
+            let split: Vec<&str> = program.split_whitespace().collect();
+            Err(ValidationError::new(
+                field,
+                program.as_str(),
+                format!(
+                    "the program contains whitespace; {field} is an argument vector, one argument per element (for example {split:?})"
+                ),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn non_zero_port(port: u16, what: &'static str) -> Result<NonZeroU16, ValidationError> {
     NonZeroU16::new(port).ok_or_else(|| ValidationError::new(what, "0", "must be 1-65535"))
 }
@@ -275,6 +297,8 @@ impl ServiceInput {
         service.stop_grace = self
             .stop_grace_secs
             .map_or(Service::DEFAULT_STOP_GRACE, Duration::from_secs);
+        check_program("migrate_cmd", self.migrate_cmd.as_deref())?;
+        check_program("command", self.command.as_deref())?;
         service.migrate_cmd.clone_from(&self.migrate_cmd);
         match self.command.as_deref() {
             None => {}
