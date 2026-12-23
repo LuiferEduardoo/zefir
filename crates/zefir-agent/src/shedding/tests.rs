@@ -485,6 +485,7 @@ impl MetricsSource for StaticHost {
             network_tx_bytes: 0,
             network_rx_bytes_per_sec: 0.0,
             network_tx_bytes_per_sec: 0.0,
+            details: zefir_domain::ports::HostDetails::default(),
         })
     }
 }

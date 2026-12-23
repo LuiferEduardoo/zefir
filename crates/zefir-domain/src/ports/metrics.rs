@@ -64,6 +64,53 @@ pub struct HostMetrics {
     pub network_rx_bytes_per_sec: f64,
     /// Send rate since the previous snapshot, bytes per second.
     pub network_tx_bytes_per_sec: f64,
+    /// Finer-grained figures (CPU modes, swap, per-interface traffic, disk
+    /// I/O, processes); zero or absent when the host does not report them.
+    pub details: HostDetails,
+}
+
+/// The finer-grained part of a host snapshot. Rates are computed between
+/// snapshots (zero on the first one); `None` when the source file is
+/// unreadable, so a missing figure is never shown as zero.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HostDetails {
+    /// CPU time in user space (`user + nice`), percent of all CPU time.
+    pub cpu_user_percent: f64,
+    /// CPU time in the kernel (`system + irq + softirq`), percent.
+    pub cpu_system_percent: f64,
+    /// CPU time idle while waiting for I/O, percent.
+    pub cpu_iowait_percent: f64,
+    /// CPU time stolen by the hypervisor, percent.
+    pub cpu_steal_percent: f64,
+    /// Page cache and buffers, bytes (reclaimable: not part of used memory).
+    pub memory_cached_bytes: u64,
+    /// Swap space, bytes.
+    pub swap_total_bytes: u64,
+    /// Swap in use, bytes.
+    pub swap_used_bytes: u64,
+    /// Traffic of each physical interface, by name.
+    pub interfaces: Vec<InterfaceRate>,
+    /// Bytes read per second, whole physical disks.
+    pub disk_read_bytes_per_sec: Option<f64>,
+    /// Bytes written per second, whole physical disks.
+    pub disk_write_bytes_per_sec: Option<f64>,
+    /// Open file handles, system-wide.
+    pub open_fds: Option<u64>,
+    /// Processes and threads.
+    pub processes: Option<u64>,
+    /// Processes and threads currently runnable.
+    pub processes_running: Option<u64>,
+}
+
+/// Traffic of one network interface since the previous snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InterfaceRate {
+    /// Interface name (`eth0`, `ens3`, …).
+    pub name: String,
+    /// Bytes received per second.
+    pub rx_bytes_per_sec: f64,
+    /// Bytes sent per second.
+    pub tx_bytes_per_sec: f64,
 }
 
 impl HostMetrics {

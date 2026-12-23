@@ -7,7 +7,7 @@ use tracing::{debug, warn};
 use zefir_domain::Timestamp;
 use zefir_domain::monitor::{
     LevelAlarm, LevelTransition, MetricSeries, MetricSubject, MetricsQuery, MonitorEvent,
-    Resolution, Rollup, Sample, SampleRing, ServiceRef,
+    Resolution, Rollup, Sample, SampleRing, ServiceRef, names,
 };
 use zefir_domain::ports::HostMetrics;
 
@@ -40,8 +40,19 @@ impl Monitor {
             let Ok(Some(instance)) = self.manager.instance(def).await else {
                 continue;
             };
-            match self.manager.runtime().stats(&instance.container).await {
-                Ok(stats) => services.push((service_ref(def), Sample::from_container(now, &stats))),
+            let runtime = self.manager.runtime();
+            match runtime.stats(&instance.container).await {
+                Ok(stats) => {
+                    let mut sample = Sample::from_container(now, &stats);
+                    // Docker's own restart count (restart policy); stats do not carry it.
+                    if let Ok(Some(info)) = runtime.inspect_container(&instance.container).await {
+                        #[allow(clippy::cast_precision_loss)] // A restart count is small.
+                        sample
+                            .values
+                            .insert(names::RESTARTS.to_owned(), info.restart_count as f64);
+                    }
+                    services.push((service_ref(def), sample));
+                }
                 Err(err) => {
                     debug!(service = %def.service.name, error = %err, "no container stats");
                 }

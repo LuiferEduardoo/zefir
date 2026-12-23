@@ -52,6 +52,14 @@ export function metricNames(series: MetricSeries | null | undefined): string[] {
 	return [...names].sort();
 }
 
+/** Network interfaces reported in a series (`net_rx_bytes_per_sec:<name>`), sorted. */
+export function interfaceNames(names: Iterable<string>): string[] {
+	const prefix = 'net_rx_bytes_per_sec:';
+	const found: string[] = [];
+	for (const name of names) if (name.startsWith(prefix)) found.push(name.slice(prefix.length));
+	return found.sort();
+}
+
 /** Disk mounts reported in a series (`disk_used_percent:<mount>`). */
 export function diskMounts(names: Iterable<string>): string[] {
 	const mounts: string[] = [];

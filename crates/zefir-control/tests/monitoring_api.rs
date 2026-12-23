@@ -134,7 +134,14 @@ impl NodeAgent for FakeAgent {
             resolution: query.resolution.unwrap_or(Resolution::Raw),
             points: vec![SeriesPoint {
                 at: query.from,
-                values: BTreeMap::from([("cpu_percent".to_owned(), Aggregate::single(42.0))]),
+                values: BTreeMap::from([
+                    ("cpu_percent".to_owned(), Aggregate::single(42.0)),
+                    ("cpu_iowait_percent".to_owned(), Aggregate::single(3.5)),
+                    (
+                        "net_rx_bytes_per_sec:eth0".to_owned(),
+                        Aggregate::single(2_048.0),
+                    ),
+                ]),
             }],
         })
     }
@@ -633,6 +640,15 @@ async fn metrics_and_health_come_from_the_agent() {
     assert_eq!(body["resolution"], "1m");
     assert_eq!(body["points"][0]["at"], 1000);
     assert_eq!(body["points"][0]["values"]["cpu_percent"]["avg"], 42.0);
+    // Series are name-keyed: finer-grained ones pass through unchanged.
+    assert_eq!(
+        body["points"][0]["values"]["cpu_iowait_percent"]["avg"],
+        3.5
+    );
+    assert_eq!(
+        body["points"][0]["values"]["net_rx_bytes_per_sec:eth0"]["max"],
+        2_048.0
+    );
 
     let (status, body) = h.api("GET", "/metrics/host", None).await;
     assert_eq!(status, StatusCode::OK);

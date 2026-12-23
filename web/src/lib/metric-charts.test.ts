@@ -15,6 +15,62 @@ describe('metric charts', () => {
 		expect(hostCharts(null)).toHaveLength(4);
 	});
 
+	it('adds the finer host charts the agent reports', () => {
+		const series: MetricSeries = {
+			subject: 'host',
+			resolution: 'raw',
+			points: [
+				{
+					at: 1,
+					values: {
+						cpu_user_percent: v(10),
+						memory_cached_bytes: v(1),
+						'net_rx_bytes_per_sec:eth0': v(1),
+						'net_rx_bytes_per_sec:eth1': v(1),
+						disk_read_bytes_per_sec: v(1),
+						processes: v(100),
+						open_fds: v(9),
+						'disk_used_percent:/': v(1)
+					}
+				}
+			]
+		};
+		expect(hostCharts(series).map((c) => c.id)).toEqual([
+			'cpu',
+			'cpu-modes',
+			'memory',
+			'memory-bytes',
+			'load',
+			'network',
+			'network:eth0',
+			'network:eth1',
+			'disk-io',
+			'processes',
+			'fds',
+			'disk:/'
+		]);
+		const one: MetricSeries = { ...series, points: [{ at: 1, values: { 'net_rx_bytes_per_sec:eth0': v(1) } }] };
+		expect(hostCharts(one).map((c) => c.id)).toEqual(['cpu', 'memory', 'load', 'network']);
+	});
+
+	it('adds the share of the memory limit and restarts when reported', () => {
+		expect(serviceCharts().map((c) => c.id)).toEqual(['cpu', 'memory', 'network', 'block', 'pids']);
+		const series: MetricSeries = {
+			subject: 'service:s',
+			resolution: 'raw',
+			points: [{ at: 1, values: { memory_limit_percent: v(25), restarts: v(2) } }]
+		};
+		expect(serviceCharts(series).map((c) => c.id)).toEqual([
+			'cpu',
+			'memory',
+			'memory-limit',
+			'network',
+			'block',
+			'pids',
+			'restarts'
+		]);
+	});
+
 	it('turns service counters into rates', () => {
 		const series: MetricSeries = {
 			subject: 'service:s',

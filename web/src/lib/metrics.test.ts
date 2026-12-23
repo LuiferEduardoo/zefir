@@ -6,6 +6,7 @@ import {
 	RANGES,
 	counterToRate,
 	diskMounts,
+	interfaceNames,
 	gapThreshold,
 	isLiveRange,
 	mergeLive,
@@ -83,5 +84,9 @@ describe('metrics', () => {
 
 	it('uses a wider gap threshold for rollups', () => {
 		expect(gapThreshold('1m')).toBeGreaterThan(gapThreshold('raw'));
+	});
+
+	it('lists the network interfaces of a series', () => {
+		expect(interfaceNames(['net_rx_bytes_per_sec', 'net_rx_bytes_per_sec:ens3', 'net_tx_bytes_per_sec:ens3', 'net_rx_bytes_per_sec:eth0'])).toEqual(['ens3', 'eth0']);
 	});
 });

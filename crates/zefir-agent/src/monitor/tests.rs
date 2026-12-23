@@ -58,6 +58,7 @@ impl MetricsSource for Host {
             network_tx_bytes: 0,
             network_rx_bytes_per_sec: 0.0,
             network_tx_bytes_per_sec: 0.0,
+            details: zefir_domain::ports::HostDetails::default(),
         })
     }
 }
@@ -447,6 +448,11 @@ async fn metrics_feed_the_ring_rollups_disk_alarm_and_snapshots() {
     assert_eq!(snapshots.len(), 16);
     assert_eq!(snapshots[0].services.len(), 1);
     assert_eq!(snapshots[0].services[0].0.id, def.service.id);
+    assert_eq!(
+        snapshots[0].services[0].1.values.get(names::RESTARTS),
+        Some(&0.0),
+        "the restart count comes from inspecting the container"
+    );
     assert!(
         (snapshots[0].host.as_ref().unwrap().values[names::CPU_PERCENT] - 20.0).abs()
             < f64::EPSILON

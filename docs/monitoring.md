@@ -34,11 +34,27 @@ with the host's `/proc` mounted):
 | `load_1`, `load_5`, `load_15` | `/proc/loadavg` |
 | `net_rx_bytes_per_sec`, `net_tx_bytes_per_sec` | `/proc/net/dev` delta, physical interfaces only (`lo`, `veth*`, `docker*`, `br-*` and other bridges are skipped so container traffic is not counted twice) |
 | `disk_used_percent:<mount>`, `disk_used_bytes:<mount>` | `statvfs` of each `monitoring.disk_mounts` entry (default `/`); percent of the space usable by non-root users, like `df` |
+| `cpu_user_percent`, `cpu_system_percent`, `cpu_iowait_percent`, `cpu_steal_percent` | `/proc/stat` delta, percent of all CPU time: user = `user + nice`, system = `system + irq + softirq` |
+| `memory_cached_bytes`, `swap_used_bytes`, `swap_total_bytes` | `/proc/meminfo`: `Cached + Buffers`; `SwapTotal − SwapFree` |
+| `net_rx_bytes_per_sec:<interface>`, `net_tx_bytes_per_sec:<interface>` | `/proc/net/dev` delta of each physical interface (the first 8 by name) |
+| `disk_read_bytes_per_sec`, `disk_write_bytes_per_sec` | `/proc/diskstats` delta, summed over whole physical disks (partitions, `dm-*`, `md*`, loop and RAM devices are skipped so nothing is counted twice); absent when the file cannot be read |
+| `processes`, `processes_running` | the `running/total` field of `/proc/loadavg` (processes and threads) |
+| `open_fds` | `/proc/sys/fs/file-nr` (allocated minus free handles); absent when unreadable |
+
+All of these are small reads of files the kernel keeps current: no process scan,
+no extra syscall per process. Rates are `0` on the first sample after a start.
 
 **Services**: the live container of every running service, through Docker stats
 (only Zefir-managed containers): `cpu_percent` (of one core), `memory_usage_bytes`
-(without page cache), `memory_limit_bytes`, `net_rx_bytes`, `net_tx_bytes`,
-`block_read_bytes`, `block_write_bytes`, `pids`.
+(without page cache), `memory_limit_bytes`, `memory_limit_percent` (usage in
+percent of the limit, which is the host's memory when the container has none),
+`net_rx_bytes`, `net_tx_bytes`, `block_read_bytes`, `block_write_bytes`
+(cumulative counters, charted as rates), `pids`, and `restarts` (Docker's restart
+count, from one `inspect` of the container per sample).
+
+Series are keyed by name end to end (agent, wire, storage, API), so the new
+series need no schema change; an older agent simply does not report them and
+the dashboard leaves their charts out.
 
 Each sample is also handed, in memory, to the
 [Priority Shedding](shedding.md) loop: host metrics are read once per interval, and

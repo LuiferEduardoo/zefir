@@ -46,6 +46,35 @@ pub mod names {
     pub const BLOCK_WRITE_BYTES: &str = "block_write_bytes";
     /// Processes in the container.
     pub const PIDS: &str = "pids";
+    /// Host CPU time in user space, percent of all CPU time.
+    pub const CPU_USER_PERCENT: &str = "cpu_user_percent";
+    /// Host CPU time in the kernel, percent.
+    pub const CPU_SYSTEM_PERCENT: &str = "cpu_system_percent";
+    /// Host CPU time waiting for I/O, percent.
+    pub const CPU_IOWAIT_PERCENT: &str = "cpu_iowait_percent";
+    /// Host CPU time stolen by the hypervisor, percent.
+    pub const CPU_STEAL_PERCENT: &str = "cpu_steal_percent";
+    /// Host page cache and buffers, bytes.
+    pub const MEMORY_CACHED_BYTES: &str = "memory_cached_bytes";
+    /// Host swap space, bytes.
+    pub const SWAP_TOTAL_BYTES: &str = "swap_total_bytes";
+    /// Host swap in use, bytes.
+    pub const SWAP_USED_BYTES: &str = "swap_used_bytes";
+    /// Bytes read per second from whole physical disks.
+    pub const DISK_READ_BYTES_PER_SEC: &str = "disk_read_bytes_per_sec";
+    /// Bytes written per second to whole physical disks.
+    pub const DISK_WRITE_BYTES_PER_SEC: &str = "disk_write_bytes_per_sec";
+    /// Open file handles on the host.
+    pub const OPEN_FDS: &str = "open_fds";
+    /// Processes and threads on the host.
+    pub const PROCESSES: &str = "processes";
+    /// Runnable processes and threads on the host.
+    pub const PROCESSES_RUNNING: &str = "processes_running";
+    /// Container memory in use, percent of its limit (the host's memory when it
+    /// has none).
+    pub const MEMORY_LIMIT_PERCENT: &str = "memory_limit_percent";
+    /// How many times Docker restarted the container.
+    pub const RESTARTS: &str = "restarts";
 }
 
 /// What a metric describes.
@@ -126,6 +155,38 @@ impl Sample {
                 m.network_tx_bytes_per_sec,
             ),
         ]);
+        let d = &m.details;
+        for (name, value) in [
+            (names::CPU_USER_PERCENT, Some(d.cpu_user_percent)),
+            (names::CPU_SYSTEM_PERCENT, Some(d.cpu_system_percent)),
+            (names::CPU_IOWAIT_PERCENT, Some(d.cpu_iowait_percent)),
+            (names::CPU_STEAL_PERCENT, Some(d.cpu_steal_percent)),
+            (
+                names::MEMORY_CACHED_BYTES,
+                Some(float(d.memory_cached_bytes)),
+            ),
+            (names::SWAP_TOTAL_BYTES, Some(float(d.swap_total_bytes))),
+            (names::SWAP_USED_BYTES, Some(float(d.swap_used_bytes))),
+            (names::DISK_READ_BYTES_PER_SEC, d.disk_read_bytes_per_sec),
+            (names::DISK_WRITE_BYTES_PER_SEC, d.disk_write_bytes_per_sec),
+            (names::OPEN_FDS, d.open_fds.map(float)),
+            (names::PROCESSES, d.processes.map(float)),
+            (names::PROCESSES_RUNNING, d.processes_running.map(float)),
+        ] {
+            if let Some(value) = value {
+                values.insert(name.to_owned(), value);
+            }
+        }
+        for interface in &d.interfaces {
+            values.insert(
+                format!("{}:{}", names::NET_RX_BYTES_PER_SEC, interface.name),
+                interface.rx_bytes_per_sec,
+            );
+            values.insert(
+                format!("{}:{}", names::NET_TX_BYTES_PER_SEC, interface.name),
+                interface.tx_bytes_per_sec,
+            );
+        }
         for disk in &m.disks {
             values.insert(
                 format!("{}:{}", names::DISK_USED_PERCENT, disk.mount),
@@ -142,7 +203,7 @@ impl Sample {
     /// The metrics of a container stats sample.
     #[must_use]
     pub fn from_container(at: Timestamp, s: &ContainerStats) -> Self {
-        let values = MetricValues::from([
+        let mut values = MetricValues::from([
             (names::CPU_PERCENT.to_owned(), s.cpu_percent),
             (
                 names::MEMORY_USAGE_BYTES.to_owned(),
@@ -164,6 +225,12 @@ impl Sample {
             ),
             (names::PIDS.to_owned(), float(s.pids)),
         ]);
+        if s.memory_limit_bytes > 0 {
+            values.insert(
+                names::MEMORY_LIMIT_PERCENT.to_owned(),
+                float(s.memory_usage_bytes) / float(s.memory_limit_bytes) * 100.0,
+            );
+        }
         Self { at, values }
     }
 }
@@ -488,6 +555,80 @@ mod tests {
             at: Timestamp::from_millis(secs * 1_000),
             values: MetricValues::from([(names::CPU_PERCENT.to_owned(), cpu)]),
         }
+    }
+
+    fn host() -> HostMetrics {
+        HostMetrics {
+            at: Timestamp::from_millis(1_000),
+            cpu_percent: 40.0,
+            memory_total_bytes: 1_000,
+            memory_used_bytes: 250,
+            load_average: [1.0, 0.5, 0.25],
+            disks: vec![],
+            network_rx_bytes: 0,
+            network_tx_bytes: 0,
+            network_rx_bytes_per_sec: 10.0,
+            network_tx_bytes_per_sec: 20.0,
+            details: crate::ports::HostDetails {
+                cpu_user_percent: 30.0,
+                cpu_system_percent: 8.0,
+                cpu_iowait_percent: 1.5,
+                cpu_steal_percent: 0.5,
+                memory_cached_bytes: 400,
+                swap_total_bytes: 2_000,
+                swap_used_bytes: 100,
+                interfaces: vec![crate::ports::InterfaceRate {
+                    name: "eth0".into(),
+                    rx_bytes_per_sec: 10.0,
+                    tx_bytes_per_sec: 20.0,
+                }],
+                disk_read_bytes_per_sec: Some(4_096.0),
+                disk_write_bytes_per_sec: None,
+                open_fds: Some(1_234),
+                processes: Some(300),
+                processes_running: Some(2),
+            },
+        }
+    }
+
+    #[test]
+    fn host_samples_name_every_reported_figure() {
+        let values = Sample::from_host(&host()).values;
+        for (name, value) in [
+            (names::CPU_USER_PERCENT, 30.0),
+            (names::CPU_SYSTEM_PERCENT, 8.0),
+            (names::CPU_IOWAIT_PERCENT, 1.5),
+            (names::CPU_STEAL_PERCENT, 0.5),
+            (names::MEMORY_CACHED_BYTES, 400.0),
+            (names::SWAP_TOTAL_BYTES, 2_000.0),
+            (names::SWAP_USED_BYTES, 100.0),
+            (names::DISK_READ_BYTES_PER_SEC, 4_096.0),
+            (names::OPEN_FDS, 1_234.0),
+            (names::PROCESSES, 300.0),
+            (names::PROCESSES_RUNNING, 2.0),
+            ("net_rx_bytes_per_sec:eth0", 10.0),
+            ("net_tx_bytes_per_sec:eth0", 20.0),
+            (names::MEMORY_PERCENT, 25.0),
+        ] {
+            assert!((values[name] - value).abs() < f64::EPSILON, "{name}");
+        }
+        assert!(
+            !values.contains_key(names::DISK_WRITE_BYTES_PER_SEC),
+            "an unknown figure is absent, never zero"
+        );
+    }
+
+    #[test]
+    fn container_samples_add_the_share_of_the_limit() {
+        let stats = ContainerStats {
+            memory_usage_bytes: 256,
+            memory_limit_bytes: 1_024,
+            ..ContainerStats::default()
+        };
+        let values = Sample::from_container(Timestamp::EPOCH, &stats).values;
+        assert!((values[names::MEMORY_LIMIT_PERCENT] - 25.0).abs() < f64::EPSILON);
+        let unlimited = Sample::from_container(Timestamp::EPOCH, &ContainerStats::default());
+        assert!(!unlimited.values.contains_key(names::MEMORY_LIMIT_PERCENT));
     }
 
     #[test]

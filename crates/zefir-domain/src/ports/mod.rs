@@ -36,7 +36,9 @@ pub use clock::{Clock, ManualClock};
 pub use discovery::{
     ContainerDiscovery, DiscoveryError, HostInspector, HostListener, NginxConfigSource,
 };
-pub use metrics::{DiskUsage, HostMetrics, MetricsError, MetricsSource};
+pub use metrics::{
+    DiskUsage, HostDetails, HostMetrics, InterfaceRate, MetricsError, MetricsSource,
+};
 pub use migration::{
     MigrationError, MigrationEvent, MigrationExecutor, MigrationOutcome, MigrationProgress,
 };

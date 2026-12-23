@@ -13,9 +13,8 @@
 
 	const projectName = $derived(page.params.project ?? '');
 	const serviceName = $derived(page.params.service ?? '');
-	const charts = $derived(serviceCharts());
-
 	const loader = new MetricsLoader((query) => api.services.metrics(projectName, serviceName, query));
+	const charts = $derived(serviceCharts(loader.series));
 
 	$effect(() => {
 		void projectName;
