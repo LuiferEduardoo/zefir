@@ -25,6 +25,7 @@ mod proxy;
 mod repository;
 mod runtime;
 mod secrets;
+mod update;
 
 use std::pin::Pin;
 
@@ -60,6 +61,7 @@ pub use runtime::{
     RestartPolicy, RuntimeError,
 };
 pub use secrets::{CipherError, PasswordHasher, SecretCipher};
+pub use update::{FeedError, ReleaseFeed, UpdateRepository};
 
 #[cfg(feature = "mocks")]
 pub use {

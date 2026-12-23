@@ -44,6 +44,7 @@ pub mod monitor;
 pub mod ports;
 pub mod routing;
 pub mod shedding;
+pub mod update;
 
 pub use alert::{
     Alert, AlertChannel, AlertKind, AlertManager, AlertPolicy, AlertRecord, AlertStatus,
