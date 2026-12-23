@@ -640,12 +640,39 @@ async fn projects_and_services_crud() {
                 "port": 8080,
                 "domains": ["www.shop.test", "api.shop.test"],
                 "migrate_cmd": ["./migrate", "up"],
+                "command": ["serve", "--port", "8080"],
             })),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["domains"], json!(["api.shop.test", "www.shop.test"]));
     assert_eq!(body["migrate_cmd"], json!(["./migrate", "up"]));
+    assert_eq!(body["command"], json!(["serve", "--port", "8080"]));
+
+    // An absent command keeps the current one; `[]` removes it.
+    let replace = |command: Option<Value>| {
+        let mut body = json!({
+            "image": "ghcr.io/acme/api:2",
+            "port": 8080,
+            "domains": ["www.shop.test", "api.shop.test"],
+        });
+        if let Some(command) = command {
+            body["command"] = command;
+        }
+        body
+    };
+    let (_, body) = h
+        .api("PUT", "/projects/shop/services/api", Some(replace(None)))
+        .await;
+    assert_eq!(body["command"], json!(["serve", "--port", "8080"]));
+    let (_, body) = h
+        .api(
+            "PUT",
+            "/projects/shop/services/api",
+            Some(replace(Some(json!([])))),
+        )
+        .await;
+    assert_eq!(body["command"], Value::Null);
 
     let (status, body) = h
         .api(

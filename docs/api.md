@@ -268,6 +268,7 @@ Service body:
              "healthy_threshold": 3, "unhealthy_threshold": 3 },
   "stop_grace_secs": 20,
   "migrate_cmd": ["./api", "migrate"],
+  "command": ["./api", "serve", "--port", "8080"],
   "domains": ["api.example.com"],
   "placement": "tags:prod",
   "volumes": [
@@ -286,6 +287,7 @@ Service body:
 | `secrets` | `[]` | Keys of secrets injected as environment variables. Every key must be set (service or project scope) before deploying. |
 | `probe` | TCP on `port` | Readiness check for deployments: `kind` is `http` (2xx/3xx on `path`) or `tcp`. `healthy_threshold` consecutive successes are required. |
 | `migrate_cmd` | none | Run in an ephemeral container of the new image before each deployment; a non-zero exit aborts it. |
+| `command` | none | Argument vector of the service's containers, replacing the image's `CMD` (the image's entrypoint still runs). It is plain configuration returned by the API: never put a secret in it; read one from an environment variable instead, e.g. `["sh", "-c", "exec redis-server --requirepass \"$REDIS_PASSWORD\""]` with the secret `REDIS_PASSWORD`. **Absent (or `null`) in a `PUT` keeps the current command**; `[]` removes it. Takes effect at the next deployment. |
 | `domains` | `[]` | Hostnames, unique across the Control Plane, served with automatic HTTPS. |
 | `volumes` | `[]` | Storage mounted into the service's containers, in order: `source` is a Docker **volume name** (`[A-Za-z0-9][A-Za-z0-9_.-]+`, 2-128 characters) or, when it starts with `/`, an existing **host path** (bind mount); `target` is an absolute container path other than `/`, unique per service; `read_only` defaults to `false`. Paths must be normalized (no `//`, `.`, `..` or trailing `/`). Bind mounts are refused for the Docker socket, Zefir's own state and the kernel interfaces, and allowed read-only only inside system directories (see [security](security.md#volumes-and-bind-mounts)). Missing named volumes are created at deploy time; existing ones are reused in place; Zefir never deletes a volume. **Absent (or `null`) in a `PUT` keeps the current volumes**; `[]` removes them. A change takes effect at the next deployment. See [deployments](deployments.md#volumes). |
 | `deploy_strategy` | `blue-green` | `blue-green` (start the new container first, no downtime) or `stop-first` (stop the live container before starting the new one: for exclusive state such as a database's data directory; the service is down until the new container is ready). **Absent (or `null`) in a `PUT` keeps the current strategy.** See [deployments](deployments.md#deploy-strategies). |

@@ -271,13 +271,8 @@ pub async fn show(ctx: &mut Ctx<'_>, target: &ServiceRef) -> Result<(), CliError
             ("Volumes", volumes_label(&service)),
             ("Deploys", strategy_label(&service)),
             ("Probe", probe),
-            (
-                "Migrate",
-                service
-                    .migrate_cmd
-                    .as_ref()
-                    .map_or_else(|| "-".to_owned(), |c| c.join(" ")),
-            ),
+            ("Command", argv_label(service.command.as_deref())),
+            ("Migrate", argv_label(service.migrate_cmd.as_deref())),
             ("Stop grace", format!("{}s", service.stop_grace_secs)),
             ("Created", fmt_ago(service.created_at, now)),
             ("Updated", fmt_ago(service.updated_at, now)),
@@ -296,6 +291,11 @@ pub async fn show(ctx: &mut Ctx<'_>, target: &ServiceRef) -> Result<(), CliError
         table.write(ctx.out)?;
     }
     Ok(())
+}
+
+/// An argument vector joined by spaces (`-` without one).
+fn argv_label(argv: Option<&[String]>) -> String {
+    argv.map_or_else(|| "-".to_owned(), |argv| argv.join(" "))
 }
 
 /// A service's placement (`default node` without one).

@@ -80,6 +80,7 @@ fn service(project: &Project) -> Service {
         deploy_strategy: DeployStrategy::StopFirst,
         probe: Some(probe),
         migrate_cmd: Some(vec!["./migrate".to_owned(), "up".to_owned()]),
+        command: Some(vec!["serve".to_owned(), "--port=8080".to_owned()]),
         stop_grace: Duration::from_millis(15_500),
         desired_state: DesiredState::Stopped,
         shed: true,

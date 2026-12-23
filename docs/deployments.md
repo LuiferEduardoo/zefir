@@ -274,6 +274,11 @@ the migration runs, so migrations must be backwards compatible with it
 (expand/contract). A non-zero exit code fails the deployment before any candidate
 starts; the migration container is always removed.
 
+A service `command` (an argument vector replacing the image's `CMD`) is used by
+the service's containers (live and candidates) only; migration containers run
+`migrate_cmd`. Both are plain configuration: secrets reach the process through
+environment variables, which a `sh -c` command can expand at start.
+
 ## Automatic rollback
 
 Any failure before the cutover completes (pull error, failed migration, candidate

@@ -85,6 +85,9 @@ pub struct Service {
     pub stop_grace_secs: u64,
     /// Migration command.
     pub migrate_cmd: Option<Vec<String>>,
+    /// Command of the service containers (`None`: the image's `CMD`).
+    #[serde(default)]
+    pub command: Option<Vec<String>>,
     /// `running` or `stopped`.
     pub desired_state: String,
     /// Whether Priority Shedding stopped it.

@@ -69,6 +69,8 @@ pub struct ServiceDto {
     pub probe: Option<ProbeDto>,
     pub stop_grace_secs: u64,
     pub migrate_cmd: Option<Vec<String>>,
+    /// Command of the service containers; `null` runs the image's `CMD`.
+    pub command: Option<Vec<String>>,
     pub desired_state: &'static str,
     pub shed: bool,
     pub domains: Vec<String>,
@@ -158,6 +160,7 @@ impl ServiceDto {
             }),
             stop_grace_secs: s.stop_grace.as_secs(),
             migrate_cmd: s.migrate_cmd.clone(),
+            command: s.command.clone(),
             desired_state: s.desired_state.as_str(),
             shed: s.shed,
             domains: domains.iter().map(|d| d.hostname.to_string()).collect(),

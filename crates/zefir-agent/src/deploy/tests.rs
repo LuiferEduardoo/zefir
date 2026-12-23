@@ -489,6 +489,43 @@ async fn migration_specs_share_image_environment_and_networks() {
 }
 
 #[tokio::test]
+async fn service_containers_run_the_command_and_migrations_keep_their_own() {
+    let h = harness_with(|def| {
+        def.service.command = Some(vec!["serve".into(), "--port=8080".into()]);
+        def.service.migrate_cmd = Some(vec!["./migrate".into()]);
+    })
+    .await;
+    let done = h.deploy("acme/api:1").await;
+    assert_eq!(done.status, DeploymentStatus::Succeeded, "{:?}", done.error);
+    let specs: Vec<_> = h
+        .runtime
+        .state
+        .lock()
+        .unwrap()
+        .containers
+        .values()
+        .map(|c| c.spec.clone())
+        .collect();
+    let live = specs
+        .iter()
+        .find(|s| s.labels.get(labels::ROLE).map(String::as_str) == Some(labels::ROLE_SERVICE))
+        .expect("a service container");
+    assert_eq!(
+        live.cmd,
+        Some(vec!["serve".to_owned(), "--port=8080".to_owned()])
+    );
+    assert!(
+        specs
+            .iter()
+            .filter(
+                |s| s.labels.get(labels::ROLE).map(String::as_str) == Some(labels::ROLE_MIGRATION)
+            )
+            .all(|s| s.cmd == Some(vec!["./migrate".to_owned()])),
+        "migrations run the migration command"
+    );
+}
+
+#[tokio::test]
 async fn candidates_and_migrations_mount_the_service_volumes() {
     let volumes = vec![
         zefir_domain::Volume {

@@ -231,7 +231,11 @@ impl ContainerRuntime for FakeRuntime {
             .containers
             .get_mut(name)
             .ok_or_else(|| Self::missing(name))?;
-        if c.spec.cmd.is_some() {
+        let migration = match c.spec.labels.get(zefir_domain::naming::labels::ROLE) {
+            Some(role) => role == zefir_domain::naming::labels::ROLE_MIGRATION,
+            None => c.spec.cmd.is_some(),
+        };
+        if migration {
             // Migration containers run to completion immediately.
             c.state = ContainerState::Exited;
             c.exit_code = Some(migration_exit);

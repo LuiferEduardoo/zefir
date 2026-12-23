@@ -105,6 +105,11 @@ pub struct ServiceInput {
     pub stop_grace_secs: Option<u64>,
     /// Migration command run before each deployment.
     pub migrate_cmd: Option<Vec<String>>,
+    /// Command (argv) of the service's containers, replacing the image's
+    /// `CMD`. Absent (or `null`) keeps the current command (none on
+    /// creation), like `volumes`; `[]` removes it (the image's `CMD` runs).
+    #[serde(default)]
+    pub command: Option<Vec<String>>,
     /// Hostnames routed to the service (public services only).
     #[serde(default)]
     pub domains: Vec<String>,
@@ -271,6 +276,11 @@ impl ServiceInput {
             .stop_grace_secs
             .map_or(Service::DEFAULT_STOP_GRACE, Duration::from_secs);
         service.migrate_cmd.clone_from(&self.migrate_cmd);
+        match self.command.as_deref() {
+            None => {}
+            Some([]) => service.command = None,
+            Some(argv) => service.command = Some(argv.to_vec()),
+        }
         if let Some(volumes) = &self.volumes {
             service.volumes = volumes
                 .iter()

@@ -78,6 +78,7 @@ fn desired(project: &Project, name: &str, secret: &str) -> DesiredService {
     });
     service.probe = Some(ProbeSpec::http("/healthz").unwrap());
     service.migrate_cmd = Some(vec!["migrate".into(), "up".into()]);
+    service.command = Some(vec!["serve".into()]);
     service.volumes = vec![
         zefir_domain::Volume {
             source: "pgdata".parse().unwrap(),

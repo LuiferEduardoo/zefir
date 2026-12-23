@@ -161,6 +161,7 @@ fn service() -> impl Strategy<Value = Service> {
             volumes,
             deploy_strategy,
             probe,
+            command: migrate_cmd.clone(),
             migrate_cmd,
             stop_grace,
             desired_state,

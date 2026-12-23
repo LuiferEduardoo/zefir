@@ -257,6 +257,11 @@ pub struct Service {
     /// the new image (same environment and networks) before the candidate starts.
     /// A non-zero exit aborts the deployment.
     pub migrate_cmd: Option<Vec<String>>,
+    /// Optional command (argv) of the service's containers, replacing the
+    /// image's `CMD` (the entrypoint is kept). Plain configuration: never put a
+    /// secret in it; reference one through an environment variable instead
+    /// (for example `["sh", "-c", "exec server --password \"$PASSWORD\""]`).
+    pub command: Option<Vec<String>>,
     /// Time given to the process between `SIGTERM` and `SIGKILL` on stop.
     pub stop_grace: Duration,
     /// Whether the operator wants the service running.
@@ -302,6 +307,7 @@ impl Service {
             deploy_strategy: DeployStrategy::default(),
             probe: None,
             migrate_cmd: None,
+            command: None,
             stop_grace: Self::DEFAULT_STOP_GRACE,
             desired_state: DesiredState::default(),
             shed: false,
@@ -328,6 +334,11 @@ impl Service {
             && cmd.first().is_none_or(String::is_empty)
         {
             return err("the migration command must name a program".into());
+        }
+        if let Some(cmd) = &self.command
+            && cmd.first().is_none_or(String::is_empty)
+        {
+            return err("the command must not be empty or start with an empty argument".into());
         }
         if self.stop_grace > Self::MAX_STOP_GRACE {
             return err(format!(
@@ -469,6 +480,17 @@ mod tests {
         svc.migrate_cmd = Some(vec![String::new(), "up".into()]);
         assert!(svc.validate().is_err());
         svc.migrate_cmd = Some(vec!["./migrate".into(), "up".into()]);
+        assert!(svc.validate().is_ok());
+    }
+
+    #[test]
+    fn commands_must_name_a_program() {
+        let mut svc = service();
+        svc.command = Some(vec![]);
+        assert!(svc.validate().is_err());
+        svc.command = Some(vec![String::new()]);
+        assert!(svc.validate().is_err());
+        svc.command = Some(vec!["serve".into(), "--verbose".into()]);
         assert!(svc.validate().is_ok());
     }
 

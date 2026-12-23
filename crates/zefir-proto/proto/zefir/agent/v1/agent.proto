@@ -245,6 +245,9 @@ message Service {
   // How deployments hand over from the live container. Unspecified from a
   // Control Plane that predates deploy strategies (blue-green).
   DeployStrategy deploy_strategy = 17;
+  // Command (argv) of the service containers, replacing the image's CMD.
+  // Absent from a Control Plane that predates commands (the image's CMD).
+  optional Argv command = 18;
 
   // An argument vector (distinguishes "no command" from an empty one).
   message Argv {

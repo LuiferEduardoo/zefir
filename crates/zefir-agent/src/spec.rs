@@ -98,7 +98,11 @@ pub(crate) fn container_spec(
     }
 
     let (role_label, cmd, restart_policy) = match plan.role {
-        ContainerRole::Service => (labels::ROLE_SERVICE, None, RestartPolicy::UnlessStopped),
+        ContainerRole::Service => (
+            labels::ROLE_SERVICE,
+            def.service.command.clone(),
+            RestartPolicy::UnlessStopped,
+        ),
         ContainerRole::Migration => (
             labels::ROLE_MIGRATION,
             def.service.migrate_cmd.clone(),

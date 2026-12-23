@@ -67,6 +67,7 @@ fn full_service(project: &Project) -> Service {
         ..ProbeSpec::http("/healthz").unwrap()
     });
     svc.migrate_cmd = Some(vec!["./migrate".into(), "up".into()]);
+    svc.command = Some(vec!["serve".into(), "--verbose".into()]);
     svc.volumes = vec![
         zefir_domain::Volume {
             source: "pgdata".parse().unwrap(),
