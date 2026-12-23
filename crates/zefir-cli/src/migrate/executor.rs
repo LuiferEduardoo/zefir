@@ -7,15 +7,21 @@
 //! 2. **Hand-over** of ports 80/443 ([`HandOver`]): nginx is rebound to
 //!    where Caddy forwards (every site keeps serving through Caddy's
 //!    fallback route; HTTPS redirects are disabled), or, for an nginx
-//!    container publishing 80/443, stopped. Then Caddy starts.
+//!    container publishing 80/443, stopped. Then Caddy starts. On a host an
+//!    earlier migration already handed over (nginx serves its kept sites on
+//!    the hand-over address, behind Caddy's fallback route), nothing moves:
+//!    the same address is kept and the fallback route keeps every domain
+//!    nginx serves.
 //! 3. **Each service**: project, service (without domains), secrets; stop the
 //!    old container first for a stop-first candidate; deploy; route the
 //!    domains to it; stop the old container (blue-green); disable its nginx
 //!    sites; verify (the service runs, Caddy proxies each domain). Any
 //!    failure restores that service: the Zefir service is deleted (never its
 //!    volumes), the old container starts again, its nginx sites come back.
-//! 4. **End**: when nginx serves no domain any more, Caddy's fallback route
-//!    is removed and nginx is stopped and disabled.
+//! 4. **End**: when nginx serves no domain any more (counting the sites an
+//!    earlier migration rebound), Caddy's fallback route is removed and nginx
+//!    is stopped and disabled. Otherwise the route keeps the domains nginx
+//!    still serves.
 //!
 //! The old containers are only stopped (restart policy `no`, so a reboot
 //! does not start them next to their Zefir service); `zefir migrate
@@ -325,6 +331,8 @@ impl<'a> Run<'a> {
                 stopped: false,
                 fallback: false,
                 restore: None,
+                handed_over_before: false,
+                previous_fallback: Vec::new(),
             });
             self.nginx = Some(nginx);
             self.plan = Some(plan);
@@ -451,27 +459,64 @@ impl<'a> Run<'a> {
     }
 
     async fn hand_over_by_rebinding(&mut self) -> Result<(), MigrationError> {
-        let port = self.selection.nginx_port().get();
+        // An earlier migration moved nginx behind Caddy: keep its address.
+        let before = self
+            .selection
+            .handed_over_listen()
+            .map(zefir_domain::migration::NginxListen::endpoint);
+        let port = self
+            .selection
+            .handed_over_listen()
+            .and_then(|l| l.port)
+            .unwrap_or_else(|| self.selection.nginx_port().get());
+        let previous = match (&before, &self.plan) {
+            (Some(_), Some(plan)) => plan.kept_hosts(&[]),
+            _ => Vec::new(),
+        };
         let Some(nginx) = &self.nginx else {
             return Ok(());
         };
+        // Idempotent when an earlier migration prepared it already.
         let rebind = nginx.prepare_rebind(port).await.map_err(|e| {
             MigrationError::Failed(format!("cannot prepare nginx: {e}; nothing was changed"))
         })?;
+        if let Some(before) = before.as_deref().filter(|b| *b != rebind.listen) {
+            if rebind.joined {
+                // Best effort: the migration fails anyway, and says why.
+                let _ = nginx.undo_rebind(&rebind).await;
+            }
+            return Err(MigrationError::Failed(format!(
+                "an earlier migration moved nginx's sites to {before}, but Caddy now reaches nginx at {}: move them there by hand (or roll the earlier migration back) and retry; nothing was changed",
+                rebind.listen
+            )));
+        }
         if let Some(record) = self.nginx_record() {
-            record.prepared = true;
+            // An earlier preparation is that migration's to undo.
+            record.prepared = before.is_none();
+            record.handed_over_before = before.is_some();
+            record.previous_fallback = previous.iter().map(ToString::to_string).collect();
             record.listen = Some(rebind.listen.clone());
             record.dial = Some(rebind.dial.clone());
-            record.joined = rebind.joined;
+            record.joined = rebind.joined && before.is_none();
         }
         self.save()?;
-        self.say(
-            None,
-            format!(
-                "moving nginx's sites to {} (Caddy forwards to {})",
-                rebind.listen, rebind.dial
-            ),
-        );
+        if let Some(before) = &before {
+            self.say(
+                None,
+                format!(
+                    "Caddy already holds ports 80/443: an earlier migration moved nginx's sites to {before} (Caddy forwards to {}); nothing to hand over",
+                    rebind.dial
+                ),
+            );
+        } else {
+            self.say(
+                None,
+                format!(
+                    "moving nginx's sites to {} (Caddy forwards to {})",
+                    rebind.listen, rebind.dial
+                ),
+            );
+        }
         if let Err(e) = self.apply_nginx().await {
             return Err(self.abort(format!("cannot rebind nginx: {e}")).await);
         }
@@ -486,10 +531,12 @@ impl<'a> Run<'a> {
                 .abort(format!("cannot route the kept sites to nginx: {e}"))
                 .await);
         }
-        self.say(
-            None,
-            "Caddy serves ports 80/443 and forwards the other domains to nginx",
-        );
+        if before.is_none() {
+            self.say(
+                None,
+                "Caddy serves ports 80/443 and forwards the other domains to nginx",
+            );
+        }
         self.save()
     }
 

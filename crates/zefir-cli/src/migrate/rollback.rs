@@ -4,7 +4,9 @@
 //!
 //! A rollback, best effort and in this order: deletes the Zefir services the
 //! migration created (their containers and routes; **never volumes**),
-//! removes Caddy's fallback route, stops Caddy if the migration started it
+//! removes Caddy's fallback route (or, when an earlier migration had already
+//! handed ports 80/443 over, routes the domains nginx served before this one
+//! to it again), stops Caddy if the migration started it
 //! (nginx needs ports 80/443 back), starts the old containers again with
 //! their restart policy, writes nginx's original files back, undoes the
 //! rebind preparation, and starts or reloads nginx. Every step is reported;
@@ -14,7 +16,7 @@ use std::path::Path;
 
 use zefir_domain::migration::NginxHost;
 use zefir_domain::ports::MigrationProgress;
-use zefir_domain::{ProjectName, ServiceName};
+use zefir_domain::{Hostname, ProjectName, ServiceName};
 
 use super::executor::{Ports, report};
 use super::manifest::{HandOver, Manifest, ServiceState};
@@ -81,8 +83,9 @@ async fn delete_services(
     }
 }
 
-/// Removes Caddy's route to nginx and stops Caddy if the migration started
-/// it, so nginx gets ports 80/443 back.
+/// Removes Caddy's route to nginx (or puts back the one an earlier
+/// migration left) and stops Caddy if the migration started it, so nginx
+/// gets ports 80/443 back.
 async fn release_edge(
     ports: &Ports,
     manifest: &mut Manifest,
@@ -90,6 +93,39 @@ async fn release_edge(
     problems: &mut Vec<String>,
 ) {
     if let Some(nginx) = manifest.nginx.as_mut()
+        && !nginx.previous_fallback.is_empty()
+    {
+        // An earlier migration's route: the domains nginx served before this
+        // one go back to it (idempotent, so a second rollback does it again).
+        let hosts: Result<Vec<Hostname>, _> = nginx
+            .previous_fallback
+            .iter()
+            .map(|h| Hostname::new(h.as_str()))
+            .collect();
+        let restored = match (hosts, nginx.dial.as_deref()) {
+            (Ok(hosts), Some(dial)) => ports.edge.set_fallback(&hosts, dial).await,
+            (Err(e), _) => Err(super::ports::StepError::new(e.to_string())),
+            (_, None) => Err(super::ports::StepError::new("nginx's address is unknown")),
+        };
+        match restored {
+            Ok(()) => {
+                nginx.fallback = false;
+                report(
+                    progress,
+                    None,
+                    format!(
+                        "Caddy forwards {} to nginx again",
+                        nginx.previous_fallback.join(", ")
+                    ),
+                );
+            }
+            Err(e) => problem(
+                problems,
+                progress,
+                format!("route the earlier domains to nginx again: {e}"),
+            ),
+        }
+    } else if let Some(nginx) = manifest.nginx.as_mut()
         && nginx.fallback
     {
         match ports.edge.remove_fallback().await {
@@ -294,6 +330,14 @@ pub fn describe(manifest: &Manifest) -> Vec<String> {
         } else {
             lines.push(format!("start container `{}` again", record.container));
         }
+    }
+    if let Some(nginx) = &manifest.nginx
+        && !nginx.previous_fallback.is_empty()
+    {
+        lines.push(format!(
+            "route {} to nginx again, as before this migration",
+            nginx.previous_fallback.join(", ")
+        ));
     }
     if let Some(nginx) = &manifest.nginx {
         if nginx.rewritten {

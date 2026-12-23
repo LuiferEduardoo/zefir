@@ -9,7 +9,7 @@ use std::num::NonZeroU16;
 
 use super::container::{DiscoveredContainer, DiscoveredRestart, MountSource, NetworkMode};
 use super::nginx::{
-    NginxConfig, NginxDirective, NginxSite, ProxyPass, ProxyTarget, split_host_port,
+    NginxConfig, NginxDirective, NginxListen, NginxSite, ProxyPass, ProxyTarget, split_host_port,
 };
 use super::secrets::looks_like_secret;
 use crate::name::MAX_SLUG_LEN;
@@ -262,6 +262,15 @@ impl MigrationPlan {
         self.candidates
             .iter()
             .find(|c| c.container_name == container_name)
+    }
+
+    /// The `listen` of a site an earlier Zefir migration moved off ports 80
+    /// and 443 (see [`NginxListen::handed_over`]): when there is one, Caddy
+    /// already holds ports 80/443 and nginx serves its sites behind it, so
+    /// the hand-over is not repeated.
+    #[must_use]
+    pub fn handed_over_listen(&self) -> Option<&NginxListen> {
+        self.sites.iter().find_map(|s| s.site.handed_over_listen())
     }
 
     /// The sites that stay in nginx when only `selected` candidates (indices)
@@ -1200,7 +1209,9 @@ fn site_findings(
     }
 
     for listen in &site.listens {
-        if !matches!(listen.port, Some(80 | 443)) {
+        // A listen an earlier migration moved to the hand-over address is
+        // already behind Caddy.
+        if !matches!(listen.port, Some(80 | 443)) && !listen.handed_over {
             let at = listen
                 .port
                 .map_or_else(|| "a Unix socket".to_owned(), |p| format!("port {p}"));

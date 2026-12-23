@@ -174,6 +174,41 @@ Old containers are **stopped, not removed**: their restart policy becomes
 The fallback route is removed and nginx is stopped and disabled
 (`systemctl disable --now nginx`, else `nginx -s quit`; a container is
 stopped with restart policy `no`). The summary says so before you confirm.
+nginx counts as serving a domain while any of its sites has one, including
+the sites an earlier migration moved behind Caddy.
+
+### Migrating in several steps
+
+You can migrate some services now and the rest later: run `zefir install
+--migrate <name>` (or pick them on the Migration screen) again. A later
+migration recognizes what the first one did from nginx's own files: every
+`listen` it rebound carries `# zefir-migrate: was …`, for example
+
+```nginx
+listen 172.25.0.1:8080; # zefir-migrate: was `listen 80;`
+```
+
+and on such a host it:
+
+- **does not hand ports 80/443 over again**: Caddy already holds them. The
+  summary says "Caddy already holds ports 80/443: an earlier migration moved
+  the sites nginx keeps to `<address>`", and the progress "nothing to hand
+  over". The address of the first migration is kept (a different
+  `--nginx-port` is ignored); the rebind preparation (the systemd drop-in or
+  the edge network) is left as the first migration made it.
+- **counts the rebound sites as served by nginx**: the fallback route keeps
+  every domain nginx still serves (the ones migrated earlier are commented
+  out already), minus the ones migrated now. nginx keeps running while any
+  remains; it is stopped only when the last one moves.
+- **comments out** the rebound sites of the services it migrates, like any
+  other site.
+
+Its rollback (`zefir migrate rollback --backup <its directory>`) restores the
+state the first migration left, not the original one: nginx's files as they
+were before it (still rebound), Caddy's fallback route with the domains nginx
+served before it, nginx started again if it stopped it; Caddy keeps running
+and the first migration's drop-in or edge network stays. To undo both, roll
+back the later migration first, then the earlier one.
 
 ## Backups
 
@@ -201,6 +236,8 @@ Before anything changes, the migration writes
     "listen": "172.18.0.1:8080",
     "dial": "172.18.0.1:8080",
     "fallback": true,
+    "handed_over_before": false,
+    "previous_fallback": [],
     "files": [{ "path": "/etc/nginx/sites-enabled/shop", "backup": "files/etc/nginx/sites-enabled/shop" }]
   },
   "edge_started": true,
@@ -213,7 +250,10 @@ Before anything changes, the migration writes
 ```
 
 A service's `state` is `pending`, `migrated`, `restored` (it failed and was
-put back) or `finalized`.
+put back) or `finalized`. On a [later migration](#migrating-in-several-steps)
+`handed_over_before` is `true` (it did not prepare the rebind, so its rollback
+leaves that alone) and `previous_fallback` lists the domains Caddy forwarded
+to nginx before it.
 
 ## Rollback
 
@@ -228,7 +268,9 @@ best effort and in this order:
 
 1. deletes the Zefir services the migration created (containers and routes;
    volumes stay);
-2. removes Caddy's fallback route;
+2. removes Caddy's fallback route (after a [later
+   migration](#migrating-in-several-steps): routes the domains nginx served
+   before it to nginx again instead);
 3. stops Caddy if the migration started it (restart policy `no`, so nginx
    gets 80/443 back);
 4. starts the old containers with their restart policies;
@@ -292,7 +334,47 @@ The migration creates projects and services through the Control Plane's API:
   rewritten (other sites may share it): the preflight refuses and names it.
 - **Wildcard and regular-expression `server_name`s** are not covered by the
   fallback route.
+- **A moved hand-over address.** A later migration refuses to run when
+  Caddy would now reach nginx at another address than the one the first
+  migration rebound its sites to (for example, the edge network was
+  recreated with another gateway): move the `listen`s by hand, or roll the
+  first migration back, and retry.
 - **Not validated on a real host.** Tested with fakes and a Docker
   integration test (nginx in a container, a test Caddy, a fake Control
   Plane); never run on a VM with a host nginx and systemd, nor against a
   real Control Plane in agent mode.
+
+## Troubleshooting
+
+### A later migration stopped nginx
+
+Zefir 0.2.0 did not recognize the sites a first migration had
+moved behind Caddy: a second `zefir install --migrate` printed "nginx serves
+no domain any more: stopped and disabled", removed Caddy's fallback route
+(`zefir-nginx-fallback`), and the domains nginx still served went down. A
+fixed version counts them (see [Migrating in several
+steps](#migrating-in-several-steps)). To recover:
+
+- **Upgrade and roll the later migration back**: `zefir migrate rollback
+  --backup /var/lib/zefir/migration/<its directory>` undoes it (its services
+  go back to their old containers and nginx) and starts nginx again. A backup
+  made by 0.2.0 does not record the earlier fallback route, so re-create it
+  as below.
+- **Or fix it by hand**, keeping the migrated services:
+  1. `sudo systemctl enable --now nginx` (an nginx container: `docker update
+     --restart unless-stopped <name> && docker start <name>`);
+  2. re-create the fallback route for the domains nginx still serves (its
+     `server_name`s whose `listen` carries `# zefir-migrate: was`), dialing
+     the address they listen on, through Caddy's Admin API socket:
+
+     ```bash
+     sudo curl --unix-socket /run/zefir/caddy/caddy-admin.sock \
+       -H 'Content-Type: application/json' \
+       -X POST localhost/config/apps/http/servers/zefir/routes \
+       -d '{"@id":"zefir-nginx-fallback","match":[{"host":["kept.example.com"]}],
+            "handle":[{"handler":"reverse_proxy","upstreams":[{"dial":"172.25.0.1:8080"}]}],
+            "terminal":true}'
+     ```
+
+     (one host per domain nginx still serves; the next migration made with a
+     fixed version sets the route to all of them again).

@@ -115,9 +115,26 @@ pub struct NginxListen {
     pub default_server: bool,
     /// The other parameters (`http2`, `reuseport`, `ipv6only=on`, …).
     pub params: Vec<String>,
+    /// Written by an earlier Zefir migration (the `# zefir-migrate: was …`
+    /// comment follows it): nginx already handed ports 80/443 over to Caddy
+    /// and serves this site on the hand-over address, behind Caddy's
+    /// fallback route. Set by the parser, never by [`Self::parse`].
+    pub handed_over: bool,
 }
 
 impl NginxListen {
+    /// Where it listens, as written in a `listen` directive: `address:port`,
+    /// `port`, or the Unix socket.
+    #[must_use]
+    pub fn endpoint(&self) -> String {
+        match (&self.address, self.port) {
+            (Some(address), Some(port)) => format!("{address}:{port}"),
+            (Some(address), None) => address.clone(),
+            (None, Some(port)) => port.to_string(),
+            (None, None) => String::new(),
+        }
+    }
+
     /// Parses a `listen` directive's arguments.
     #[must_use]
     pub fn parse(args: &[String]) -> Option<Self> {
@@ -139,6 +156,7 @@ impl NginxListen {
             ssl: false,
             default_server: false,
             params: Vec::new(),
+            handed_over: false,
         };
         for param in rest {
             match param.as_str() {
@@ -245,6 +263,13 @@ impl NginxSite {
             }
         }
         all
+    }
+
+    /// The `listen` an earlier Zefir migration moved this site to (see
+    /// [`NginxListen::handed_over`]), if any.
+    #[must_use]
+    pub fn handed_over_listen(&self) -> Option<&NginxListen> {
+        self.listens.iter().find(|l| l.handed_over)
     }
 
     /// Returns `true` if any directive or `proxy_pass` mentions `variable`.
@@ -397,6 +422,9 @@ mod tests {
         assert_eq!(l.port, Some(443));
         assert!(l.default_server);
 
+        assert_eq!(l.endpoint(), "[::]:443");
+        assert!(!l.handed_over);
+
         let l = NginxListen::parse(&args(&["127.0.0.1:8080"])).unwrap();
         assert_eq!(
             (l.address.as_deref(), l.port),
@@ -416,6 +444,11 @@ mod tests {
         let l = NginxListen::parse(&args(&["unix:/run/nginx.sock"])).unwrap();
         assert_eq!(l.address.as_deref(), Some("unix:/run/nginx.sock"));
         assert_eq!(l.port, None);
+        assert_eq!(l.endpoint(), "unix:/run/nginx.sock");
+        assert_eq!(
+            NginxListen::parse(&args(&["8080"])).unwrap().endpoint(),
+            "8080"
+        );
 
         assert!(NginxListen::parse(&[]).is_none());
     }

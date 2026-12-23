@@ -8,7 +8,7 @@ use std::num::NonZeroU16;
 use super::planner::slugify;
 use super::*;
 use crate::ports::PortProtocol;
-use crate::{BindPolicy, Exposure, VolumeSource};
+use crate::{BindPolicy, Exposure, Hostname, VolumeSource};
 
 fn container(name: &str, image: &str) -> DiscoveredContainer {
     DiscoveredContainer {
@@ -514,6 +514,40 @@ fn https_targets_path_rewrites_and_odd_ports_need_review() {
         Classification::NeedsReview,
         "listens on port 8080"
     ));
+}
+
+#[test]
+fn a_site_an_earlier_migration_rebound_is_behind_caddy_already() {
+    // `listen 172.25.0.1:8080; # zefir-migrate: was `listen 80;``
+    let mut site = proxy_site(&["app.example.com"], "http://app:3000");
+    let mut rebound = listen(&["172.25.0.1:8080"]);
+    rebound.handed_over = true;
+    site.listens = vec![rebound.clone()];
+    assert_eq!(site.handed_over_listen(), Some(&rebound));
+    let c = reviewed(site.clone());
+    assert!(
+        !has_finding(&c, Classification::NeedsReview, "listens on port 8080"),
+        "{:?}",
+        messages(&c)
+    );
+    assert_eq!(c.domains, [Hostname::new("app.example.com").unwrap()]);
+
+    let app = on_network(
+        container("app", "acme/app:1"),
+        "web",
+        "172.20.0.2",
+        &["app"],
+    );
+    let p = plan(std::slice::from_ref(&app), &config(vec![site]));
+    assert_eq!(
+        p.handed_over_listen().map(NginxListen::endpoint).as_deref(),
+        Some("172.25.0.1:8080")
+    );
+    let fresh = plan(
+        &[app],
+        &config(vec![proxy_site(&["app.example.com"], "http://app:3000")]),
+    );
+    assert_eq!(fresh.handed_over_listen(), None);
 }
 
 #[test]

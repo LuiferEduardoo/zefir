@@ -171,10 +171,17 @@ pub fn summary_notes(selection: &MigrationSelection) -> Vec<String> {
         }
     }
     if let Some(nginx) = selection.nginx() {
-        notes.push(format!(
-            "Caddy takes ports 80/443 from nginx ({nginx}); the sites nginx keeps move to port {} behind Caddy, HTTPS redirects are disabled, and nginx stops once it serves no domain",
-            selection.nginx_port()
-        ));
+        notes.push(match selection.handed_over_listen() {
+            // An earlier migration did the hand-over: it is not repeated.
+            Some(listen) => format!(
+                "Caddy already holds ports 80/443: an earlier migration moved the sites nginx ({nginx}) keeps to {} behind Caddy; they stay there, Caddy keeps forwarding their domains to nginx, and nginx stops only once it serves no domain",
+                listen.endpoint()
+            ),
+            None => format!(
+                "Caddy takes ports 80/443 from nginx ({nginx}); the sites nginx keeps move to port {} behind Caddy, HTTPS redirects are disabled, and nginx stops once it serves no domain",
+                selection.nginx_port()
+            ),
+        });
     }
     notes.push(
         "the old containers are stopped, not removed; a backup under <data-dir>/migration/ lets `zefir migrate rollback` undo everything".to_owned(),
@@ -308,5 +315,29 @@ mod tests {
             registries.contains("/root/.docker/config.json"),
             "{registries}"
         );
+    }
+
+    #[test]
+    fn the_summary_does_not_repeat_an_earlier_hand_over() {
+        // What a first migration left: the kept site on the hand-over address.
+        let config = zefir_adapters::discovery::nginx::parse(
+            "# configuration file /etc/nginx/sites-enabled/app:\nserver {\n    listen 172.25.0.1:8080; # zefir-migrate: was `listen 80;`\n    server_name app.example.com;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n",
+        )
+        .unwrap();
+        let port = NonZeroU16::new(8080).unwrap();
+        let all = select(
+            plan(&host(), None, Some(&config)),
+            &MigrateChoice::All,
+            Some(NginxHost::Host),
+            port,
+        )
+        .unwrap();
+        let notes = summary_notes(&all);
+        assert!(
+            notes[0].starts_with("Caddy already holds ports 80/443: an earlier migration moved the sites nginx (the host) keeps to 172.25.0.1:8080"),
+            "{notes:?}"
+        );
+        assert!(!notes[0].contains("takes ports"), "{notes:?}");
+        assert!(notes[0].contains("nginx stops only once it serves no domain"));
     }
 }

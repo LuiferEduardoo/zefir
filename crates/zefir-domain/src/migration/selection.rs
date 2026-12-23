@@ -12,6 +12,7 @@ use std::num::NonZeroU16;
 use thiserror::Error;
 
 use super::container::DiscoveredContainer;
+use super::nginx::NginxListen;
 use super::planner::{Candidate, MigrationPlan, SitePlan};
 use crate::ImageRef;
 
@@ -178,6 +179,14 @@ impl MigrationSelection {
     #[must_use]
     pub fn nginx_port(&self) -> NonZeroU16 {
         self.nginx_port
+    }
+
+    /// The `listen` an earlier Zefir migration moved nginx's kept sites to,
+    /// when there was one: Caddy already holds ports 80/443 and the hand-over
+    /// is not repeated (see [`MigrationPlan::handed_over_listen`]).
+    #[must_use]
+    pub fn handed_over_listen(&self) -> Option<&NginxListen> {
+        self.plan.handed_over_listen()
     }
 
     /// The nginx sites that stay in nginx (behind Caddy, on the loopback

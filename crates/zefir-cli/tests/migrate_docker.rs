@@ -11,7 +11,12 @@
 //! faked: the Control Plane, whose "deployment" starts a new `zefir-test-`
 //! container and routes the domain to it through Caddy's Admin API.
 //!
-//! The test is `#[ignore]`d: run it with `cargo test -p zefir-cli --test
+//! A second test migrates in two steps (two apps, one per `zefir install
+//! --migrate`): the second migration must find the first one's hand-over,
+//! keep nginx serving the site it keeps, and its rollback must restore what
+//! the first one left.
+//!
+//! The tests are `#[ignore]`d: run them with `cargo test -p zefir-cli --test
 //! migrate_docker -- --ignored`. It only creates `zefir-test-*` resources
 //! labeled `dev.zefir.test=true` (pulling `nginx:1.27-alpine`, `caddy:2.11` and
 //! `traefik/whoami` if missing), publishes nothing but Caddy's ports on random
@@ -494,6 +499,206 @@ async fn migrates_a_site_out_of_an_nginx_container_and_rolls_back() {
                     "delete".to_owned()
                 ]
             );
+        })
+        .await;
+}
+
+/// nginx's configuration for two apps and a site it keeps.
+fn two_apps_config(app: &str, app2: &str) -> String {
+    format!(
+        "server {{\n    listen 80;\n    server_name app.zefir.test;\n    location / {{\n        proxy_pass http://{app}:80;\n    }}\n}}\n\nserver {{\n    listen 80;\n    server_name app2.zefir.test;\n    location / {{\n        proxy_pass http://{app2}:80;\n    }}\n}}\n\nserver {{\n    listen 80;\n    server_name kept.zefir.test;\n    location / {{\n        return 200 \"kept\\n\";\n    }}\n}}\n"
+    )
+}
+
+#[tokio::test]
+#[ignore = "needs a Docker daemon"]
+async fn a_second_migration_keeps_nginx_serving_what_it_keeps() {
+    TestScope::new()
+        .run(async |scope| {
+            for image in [NGINX, WHOAMI] {
+                scope.ensure_image(image).await;
+            }
+            let app_net = scope.name("appnet");
+            let edge = scope.name("edge");
+            for name in [&app_net, &edge] {
+                scope
+                    .runtime
+                    .ensure_network(&NetworkSpec {
+                        name: name.clone(),
+                        internal: false,
+                        labels: Labels::new(),
+                    })
+                    .await
+                    .unwrap();
+            }
+            let app = scope.name("app");
+            let app2 = scope.name("app2");
+            let nginx = scope.name("nginx");
+            container(scope, &app, WHOAMI, &app_net).await;
+            container(scope, &app2, WHOAMI, &app_net).await;
+            container(scope, &nginx, NGINX, &app_net).await;
+            exec(
+                &nginx,
+                &["sh", "-c", "cat > /etc/nginx/conf.d/default.conf"],
+                Some(&two_apps_config(&app, &app2)),
+            )
+            .await;
+            exec(&nginx, &["nginx", "-s", "reload"], None).await;
+
+            let caddy = scope.start_caddy(&edge).await;
+            let gateway = CaddyGateway::new(caddy.gateway_config(&scope.naming)).unwrap();
+            gateway.bootstrap().await.unwrap();
+            let docker = DockerHost::connect_local().unwrap();
+
+            // One `zefir install --migrate <name>`: discover, plan, migrate.
+            let migrate = async |name: &str, new_container: &str, backups_dir: &std::path::Path| {
+                let found = DockerDiscovery::new(scope.docker.clone())
+                    .with_label_filter(scope.labels())
+                    .unmanaged_containers()
+                    .await
+                    .unwrap();
+                let config = load(&ContainerNginx::new(scope.docker.clone(), &nginx))
+                    .await
+                    .unwrap();
+                let plan = Planner::new()
+                    .with_nginx_container(&nginx)
+                    .plan(&found, Some(&config));
+                let index = plan
+                    .candidates
+                    .iter()
+                    .position(|c| c.container_name == name)
+                    .expect("a candidate");
+                let selection = MigrationSelection::new(
+                    plan,
+                    [index],
+                    Some(NginxHost::Container(nginx.clone())),
+                    NonZeroU16::new(8080).unwrap(),
+                )
+                .unwrap();
+                let api = Arc::new(TestApi {
+                    scope_labels: scope.labels(),
+                    docker: scope.docker.clone(),
+                    gateway: gateway.clone(),
+                    edge: edge.clone(),
+                    new_container: new_container.to_owned(),
+                    route: RouteId::new(format!(
+                        "{}imported--{}",
+                        scope.naming.route_prefix(),
+                        new_container
+                    ))
+                    .unwrap(),
+                    log: Mutex::new(Vec::new()),
+                });
+                let backups = Arc::new(DirBackups::new(backups_dir));
+                let ports = Ports {
+                    containers: Arc::new(SystemContainers::connect().unwrap()),
+                    nginx: Arc::new(SystemNginx::connect(edge.clone()).unwrap()),
+                    edge: Arc::new(TestEdge(gateway.clone())),
+                    api,
+                    backups: backups.clone(),
+                    clock: Arc::new(SystemClock),
+                    logins: Arc::new(zefir_cli::migrate::registries::DockerConfigFile(
+                        backups_dir.join("no-docker-config.json"),
+                    )),
+                };
+                let executor = Executor::new(ports.clone());
+                executor.preflight(&selection).await.unwrap();
+                let lines = Lines::default();
+                let outcome = executor.migrate(&selection, &lines).await;
+                let outcome =
+                    outcome.unwrap_or_else(|e| panic!("{e}: {:#?}", lines.0.lock().unwrap()));
+                assert_eq!(outcome.migrated.len(), 1, "{outcome:?}");
+                let lines = lines.0.lock().unwrap().clone();
+                (ports, backups, lines)
+            };
+            let new = scope.name("new");
+            let new2 = scope.name("new2");
+            let first_dir = tempfile::tempdir().unwrap();
+            let second_dir = tempfile::tempdir().unwrap();
+
+            // First migration: the app; app2 and the kept site stay in nginx.
+            migrate(&app, &new, first_dir.path()).await;
+            let after_first = exec(&nginx, &["cat", "/etc/nginx/conf.d/default.conf"], None).await;
+            for host in ["app2.zefir.test", "kept.zefir.test"] {
+                wait_for_https(caddy.https_port, host, |status, _| status == 200).await;
+            }
+
+            // Second migration: app2, planned from what the first one left.
+            let (ports, backups, lines) = migrate(&app2, &new2, second_dir.path()).await;
+            assert!(
+                lines.iter().any(|l| l.contains("nothing to hand over")),
+                "{lines:#?}"
+            );
+            assert!(
+                !lines.iter().any(|l| l.contains("serves no domain")),
+                "{lines:#?}"
+            );
+            // nginx still runs and serves the kept site behind Caddy.
+            assert!(docker.inspect(&nginx).await.unwrap().unwrap().running);
+            wait_for_https(caddy.https_port, "kept.zefir.test", |status, body| {
+                status == 200 && body == "kept\n"
+            })
+            .await;
+            for (host, container) in [("app.zefir.test", &new), ("app2.zefir.test", &new2)] {
+                let id = scope
+                    .docker
+                    .inspect_container(container, None::<InspectContainerOptions>)
+                    .await
+                    .unwrap()
+                    .id
+                    .unwrap();
+                wait_for_https(caddy.https_port, host, |status, body| {
+                    status == 200 && body.contains(&format!("Hostname: {}", &id[..12]))
+                })
+                .await;
+            }
+            let dump = load(&ContainerNginx::new(scope.docker.clone(), &nginx))
+                .await
+                .unwrap();
+            let names: Vec<&str> = dump
+                .sites
+                .iter()
+                .flat_map(|s| s.server_names.iter().map(String::as_str))
+                .collect();
+            assert_eq!(names, ["kept.zefir.test"]);
+            assert_eq!(
+                dump.sites[0]
+                    .handed_over_listen()
+                    .map(zefir_domain::migration::NginxListen::endpoint)
+                    .as_deref(),
+                Some("8080")
+            );
+
+            // Rolling the second migration back restores what the first left.
+            let dir = backups.latest().unwrap().expect("a backup");
+            let mut manifest = Manifest::load(backups.as_ref(), &dir).unwrap();
+            let problems = rollback::undo(&ports, &dir, &mut manifest, &Lines::default()).await;
+            assert_eq!(problems, Vec::<String>::new());
+            assert_eq!(
+                exec(&nginx, &["cat", "/etc/nginx/conf.d/default.conf"], None).await,
+                after_first
+            );
+            assert!(docker.inspect(&new2).await.unwrap().is_none());
+            assert!(docker.inspect(&app2).await.unwrap().unwrap().running);
+            let old2 = scope
+                .docker
+                .inspect_container(&app2, None::<InspectContainerOptions>)
+                .await
+                .unwrap()
+                .id
+                .unwrap();
+            // app2 is served by its old container, through nginx again.
+            wait_for_https(caddy.https_port, "app2.zefir.test", |status, body| {
+                status == 200 && body.contains(&format!("Hostname: {}", &old2[..12]))
+            })
+            .await;
+            wait_for_https(caddy.https_port, "kept.zefir.test", |status, body| {
+                status == 200 && body == "kept\n"
+            })
+            .await;
+            // The edge network stays joined: the first migration joined it.
+            let nginx_networks = docker.inspect(&nginx).await.unwrap().unwrap().networks;
+            assert!(nginx_networks.contains(&edge), "{nginx_networks:?}");
         })
         .await;
 }

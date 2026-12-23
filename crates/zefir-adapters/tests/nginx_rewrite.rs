@@ -13,6 +13,8 @@ use zefir_domain::migration::{NginxConfig, NginxSite};
 
 const HOST: &str = include_str!("fixtures/nginx/host.txt");
 const CONTAINER: &str = include_str!("fixtures/nginx/container.txt");
+/// After a first migration: the kept sites listen on the hand-over address.
+const REBOUND: &str = include_str!("fixtures/nginx/rebound.txt");
 
 /// `file:line` of a site.
 fn origin(site: &NginxSite) -> (String, usize) {
@@ -198,4 +200,61 @@ fn a_block_sharing_its_lines_is_split_before_it_is_commented() {
     );
     let config = parse(&out).unwrap();
     assert_eq!(config.sites, []);
+}
+
+#[test]
+fn sites_an_earlier_migration_rebound_are_recognized() {
+    let config = parse(REBOUND).unwrap();
+    assert_eq!(
+        names(&config),
+        [
+            "api.elegio.example.com",
+            "crm.example.com",
+            "api.reforestacion.example.com",
+            "localhost"
+        ]
+    );
+    for site in &config.sites[..3] {
+        let listen = site.handed_over_listen().expect("rebound");
+        assert_eq!(listen.endpoint(), "172.25.0.1:8080", "{site:?}");
+        assert_eq!(site.listens.len(), 1, "{site:?}");
+    }
+    // Another comment after a `listen` is not the migration's.
+    assert!(config.sites[3].handed_over_listen().is_none());
+    assert!(!config.sites[3].listens[0].handed_over);
+}
+
+#[test]
+fn rewriting_an_already_rebound_configuration_is_idempotent() {
+    // Rebinding again to the same address changes nothing.
+    let out = rewrite(REBOUND, "172.25.0.1:8080", |_| SiteAction::Rebind);
+    assert_eq!(parse(&out).unwrap(), parse(REBOUND).unwrap());
+    assert_eq!(files(&out), files(REBOUND));
+
+    // A second migration disables one rebound site; the others stay as they
+    // are, still recognized as rebound.
+    let out = rewrite(REBOUND, "172.25.0.1:8080", |site| {
+        if site
+            .server_names
+            .iter()
+            .any(|n| n == "api.reforestacion.example.com")
+        {
+            SiteAction::Disable
+        } else {
+            SiteAction::Rebind
+        }
+    });
+    let config = parse(&out).unwrap();
+    assert_eq!(
+        names(&config),
+        ["api.elegio.example.com", "crm.example.com", "localhost"]
+    );
+    assert!(
+        config.sites[..2]
+            .iter()
+            .all(|s| s.handed_over_listen().is_some())
+    );
+    assert!(out.contains(
+        "# zefir-migrate:     listen 172.25.0.1:8080; # zefir-migrate: was `listen 80;`"
+    ));
 }

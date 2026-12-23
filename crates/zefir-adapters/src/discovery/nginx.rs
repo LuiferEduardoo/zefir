@@ -76,8 +76,16 @@ pub fn parse(dump: &str) -> Result<NginxConfig, NginxParseError> {
     };
     let root = includes.expand(files.get(main).cloned().unwrap_or_default(), 0);
     let names: Vec<&str> = sections.iter().map(|(file, _)| *file).collect();
+    let texts: Vec<&str> = sections.iter().map(|(_, text)| *text).collect();
     let mut config = NginxConfig::default();
-    collect(&root, &names, &mut config);
+    collect(
+        &root,
+        &Sources {
+            names: &names,
+            texts: &texts,
+        },
+        &mut config,
+    );
     Ok(config)
 }
 
@@ -431,16 +439,43 @@ fn class_match(pattern: &[u8], c: u8) -> Option<usize> {
     (found != negated && c != b'/').then_some(end + 1)
 }
 
+/// The files of the dump: their names and their text, by section index.
+struct Sources<'a> {
+    names: &'a [&'a str],
+    texts: &'a [&'a str],
+}
+
+impl Sources<'_> {
+    /// Returns `true` when the migration's `# zefir-migrate: was …` comment
+    /// follows `node` on its line: an earlier migration wrote it (see
+    /// [`rewrite`]).
+    fn handed_over(&self, node: &Node) -> bool {
+        let Some(text) = self.texts.get(node.file) else {
+            return false;
+        };
+        let rest = text
+            .get(node.end..)
+            .and_then(|rest| rest.split('\n').next())
+            .unwrap_or_default();
+        rest.trim_start().strip_prefix('#').is_some_and(|comment| {
+            comment
+                .trim_start()
+                .starts_with(&format!("{}: was ", rewrite::MARKER))
+        })
+    }
+}
+
 /// Collects `server` and `upstream` blocks (inside `http`, or at the top level
 /// of a dump without one); `stream`, `mail` and `events` are skipped.
-fn collect(nodes: &[Node], files: &[&str], config: &mut NginxConfig) {
+fn collect(nodes: &[Node], sources: &Sources<'_>, config: &mut NginxConfig) {
+    let files = sources.names;
     for node in nodes {
         let Some(block) = &node.block else {
             continue;
         };
         match node.name.as_str() {
-            "http" => collect(block, files, config),
-            "server" => config.sites.push(site(node, block, files)),
+            "http" => collect(block, sources, config),
+            "server" => config.sites.push(site(node, block, sources)),
             "upstream" if node.args.len() == 1 => config.upstreams.push(NginxUpstream {
                 name: node.args[0].clone(),
                 servers: block
@@ -475,7 +510,8 @@ fn directive(node: &Node, files: &[&str]) -> NginxDirective {
     }
 }
 
-fn site(node: &Node, block: &[Node], files: &[&str]) -> NginxSite {
+fn site(node: &Node, block: &[Node], sources: &Sources<'_>) -> NginxSite {
+    let files = sources.names;
     let mut site = NginxSite {
         origin: Some(origin(node, files)),
         ..NginxSite::default()
@@ -483,7 +519,12 @@ fn site(node: &Node, block: &[Node], files: &[&str]) -> NginxSite {
     for child in block {
         match child.name.as_str() {
             "server_name" => site.server_names.extend(child.args.iter().cloned()),
-            "listen" => site.listens.extend(NginxListen::parse(&child.args)),
+            "listen" => site
+                .listens
+                .extend(NginxListen::parse(&child.args).map(|listen| NginxListen {
+                    handed_over: sources.handed_over(child),
+                    ..listen
+                })),
             "ssl_certificate" if site.ssl_certificate.is_none() => {
                 site.ssl_certificate = child.args.first().cloned();
             }

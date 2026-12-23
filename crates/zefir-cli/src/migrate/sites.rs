@@ -6,6 +6,12 @@
 //! out; every other site is rebound to where Caddy forwards (decision 6 of
 //! plan 0002). The files are always rendered from their **original** text, so
 //! restoring a service only means rendering again without it.
+//!
+//! A site an earlier migration already rebound (its `listen` carries the
+//! `# zefir-migrate: was …` comment, see
+//! [`zefir_domain::migration::NginxListen::handed_over`]) still serves its
+//! domains through Caddy: it counts like a site on ports 80/443, keeps its
+//! address when rebound again, and is commented out when its service moves.
 
 use std::collections::BTreeMap;
 
@@ -19,7 +25,9 @@ struct Site {
     file: String,
     line: usize,
     listens: usize,
-    /// Listens on port 80 or 443 (or nowhere: nginx's implicit port 80).
+    /// Serves its domains on ports 80/443: listens on them (or nowhere:
+    /// nginx's implicit port 80), or an earlier migration moved it behind
+    /// Caddy.
     web: bool,
     kind: SiteKind,
     candidates: Vec<usize>,
@@ -66,7 +74,7 @@ impl NginxPlan {
                 file,
                 line,
                 listens: site.listens.len(),
-                web: is_web(&site.listens),
+                web: is_web(&site.listens) || site.handed_over_listen().is_some(),
                 kind: plan.kind,
                 candidates: plan.candidates.clone(),
                 hosts: site
@@ -133,8 +141,9 @@ impl NginxPlan {
         Ok(out)
     }
 
-    /// The domains nginx still serves on ports 80/443 once `done` moved:
-    /// the hosts of Caddy's fallback route.
+    /// The domains nginx still serves on ports 80/443 once `done` moved
+    /// (through Caddy, sites an earlier migration rebound included): the
+    /// hosts of Caddy's fallback route.
     #[must_use]
     pub fn kept_hosts(&self, done: &[usize]) -> Vec<Hostname> {
         let mut hosts: Vec<Hostname> = self

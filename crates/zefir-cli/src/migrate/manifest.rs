@@ -99,6 +99,16 @@ pub struct NginxRecord {
     /// What starting nginx again needs (a container's restart policy).
     #[serde(default)]
     pub restore: Option<String>,
+    /// An earlier migration had already handed ports 80/443 over (nginx
+    /// serves its sites on the hand-over address): this one did not prepare
+    /// the rebind, so its rollback leaves that hand-over in place.
+    #[serde(default)]
+    pub handed_over_before: bool,
+    /// The domains Caddy's fallback route forwarded to nginx before this
+    /// migration (an earlier one's route); a rollback routes them to nginx
+    /// again instead of removing the route.
+    #[serde(default)]
+    pub previous_fallback: Vec<String>,
 }
 
 /// Where one service stands.

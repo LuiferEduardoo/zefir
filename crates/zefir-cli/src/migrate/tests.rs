@@ -32,10 +32,13 @@ use crate::install::facts::tests::container;
 const SHOP: &str = "/etc/nginx/sites-enabled/shop";
 const BLOG: &str = "/etc/nginx/sites-enabled/blog";
 const MAIN: &str = "/etc/nginx/nginx.conf";
+/// A site no container serves: it stays in nginx whatever is migrated.
+const WIKI: &str = "/etc/nginx/sites-enabled/wiki";
 
 const MAIN_TEXT: &str = "http {\n    include /etc/nginx/sites-enabled/*;\n}\n";
 const SHOP_TEXT: &str = "server {\n    listen 80;\n    server_name shop.example.com;\n    return 301 https://$host$request_uri;\n}\n\nserver {\n    listen 443 ssl;\n    server_name shop.example.com;\n    location / {\n        proxy_pass http://127.0.0.1:3000;\n    }\n}\n";
 const BLOG_TEXT: &str = "server {\n    listen 443 ssl;\n    server_name blog.example.com;\n    location / {\n        proxy_pass http://127.0.0.1:2368;\n    }\n}\n";
+const WIKI_TEXT: &str = "server {\n    listen 80;\n    server_name wiki.example.com;\n    location / {\n        proxy_pass http://127.0.0.1:4000;\n    }\n}\n";
 
 /// The secret of the shop's environment; must never leak.
 const SECRET: &str = "postgres://shop:s3cr3t-pw@db/shop";
@@ -65,6 +68,8 @@ struct World {
     nginx_tests: Mutex<usize>,
     nginx_reloads: Mutex<usize>,
     publishes_web_ports: Mutex<bool>,
+    /// Caddy runs (its container exists and is started).
+    edge_running: Mutex<bool>,
     backups: Mutex<BTreeMap<PathBuf, Vec<u8>>>,
     services: Mutex<BTreeSet<String>>,
     /// Registry credentials in Zefir, by host.
@@ -244,11 +249,13 @@ impl Edge for FakeEdge {
     async fn start(&self) -> Result<bool, StepError> {
         fail(&self.0.failures, "edge start")?;
         push(&self.0.log, "edge start");
-        Ok(true)
+        let was_running = std::mem::replace(&mut *self.0.edge_running.lock().unwrap(), true);
+        Ok(!was_running)
     }
 
     async fn stop(&self) -> Result<(), StepError> {
         push(&self.0.log, "edge stop");
+        *self.0.edge_running.lock().unwrap() = false;
         Ok(())
     }
 
@@ -432,7 +439,7 @@ impl Lines {
 fn dump(files: &BTreeMap<String, String>) -> String {
     let mut out =
         String::from("nginx: configuration file /etc/nginx/nginx.conf test is successful\n");
-    for path in [MAIN, SHOP, BLOG] {
+    for path in [MAIN, SHOP, BLOG, WIKI] {
         if let Some(text) = files.get(path) {
             out.push_str("# configuration file ");
             out.push_str(path);
@@ -461,13 +468,19 @@ fn world() -> Arc<World> {
 }
 
 fn ports(world: &Arc<World>) -> Ports {
+    ports_at(world, 1_798_000_000_000)
+}
+
+/// The ports of a migration started at `millis` (its backup is named after
+/// it).
+fn ports_at(world: &Arc<World>, millis: i64) -> Ports {
     Ports {
         containers: Arc::new(FakeContainers(Arc::clone(world))),
         nginx: Arc::new(Locator(Arc::clone(world))),
         edge: Arc::new(FakeEdge(Arc::clone(world))),
         api: Arc::new(FakeApi(Arc::clone(world))),
         backups: Arc::new(FakeBackups(Arc::clone(world))),
-        clock: Arc::new(ManualClock::new(Timestamp::from_millis(1_798_000_000_000))),
+        clock: Arc::new(ManualClock::new(Timestamp::from_millis(millis))),
         logins: Arc::new(FakeLogins(Arc::clone(world))),
     }
 }
@@ -516,6 +529,13 @@ fn manifest(world: &World) -> Manifest {
 
 fn backup_dir() -> PathBuf {
     PathBuf::from("/var/lib/zefir/migration/20261223T042640Z")
+}
+
+/// A second migration, one minute after the first.
+const LATER: i64 = 1_798_000_060_000;
+
+fn later_backup_dir() -> PathBuf {
+    PathBuf::from("/var/lib/zefir/migration/20261223T042740Z")
 }
 
 async fn migrate(
@@ -740,6 +760,205 @@ async fn kept_sites_stay_in_nginx_behind_caddy() {
     assert!(world.running("blog"));
     let manifest = manifest(&world);
     assert!(manifest.nginx.as_ref().unwrap().fallback);
+}
+
+fn manifest_in(world: &World, dir: &Path) -> Manifest {
+    let bytes = world.backups.lock().unwrap()[&dir.join(MANIFEST)].clone();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// A second `zefir install --migrate` on a host the first one handed over
+/// (the production bug of 0.2.0): planned from the configuration the first
+/// one left, it must not take ports 80/443 again, must keep the domains nginx
+/// still serves in Caddy's fallback route, must leave nginx running, and its
+/// rollback must restore the state the first migration left.
+#[tokio::test]
+async fn a_later_migration_keeps_the_sites_nginx_still_serves() {
+    let world = world();
+    world
+        .files
+        .lock()
+        .unwrap()
+        .insert(WIKI.into(), WIKI_TEXT.into());
+
+    // First migration: the shop; blog and wiki stay in nginx, rebound.
+    migrate(&world, &[0]).await.0.unwrap();
+    assert_eq!(
+        world.ops().last().unwrap(),
+        "fallback [blog.example.com wiki.example.com] -> 172.18.0.1:8080"
+    );
+    let after_first = world.files.lock().unwrap().clone();
+    world.take();
+
+    // Second migration: the blog, planned from the rebound configuration.
+    let selection = selection(&world, &[1], Some(NginxHost::Host));
+    assert_eq!(
+        selection
+            .handed_over_listen()
+            .map(zefir_domain::migration::NginxListen::endpoint)
+            .as_deref(),
+        Some("172.18.0.1:8080")
+    );
+    let blog = &selection.plan().candidates[1];
+    assert_eq!(blog.domains, [Hostname::new("blog.example.com").unwrap()]);
+    assert!(
+        !blog
+            .findings
+            .iter()
+            .any(|f| f.to_string().contains("listens on port")),
+        "{:?}",
+        blog.findings
+    );
+    let lines = Lines::default();
+    let outcome = Executor::new(ports_at(&world, LATER))
+        .migrate(&selection, &lines)
+        .await
+        .unwrap();
+    assert_eq!(outcome.migrated, ["imported/blog"]);
+    let ops = world.ops();
+
+    // No new hand-over: same address, Caddy keeps running, nothing to undo.
+    assert!(
+        lines
+            .all()
+            .iter()
+            .any(|l| l.contains("nothing to hand over")),
+        "{:?}",
+        lines.all()
+    );
+    for op in [
+        "nginx stop",
+        "fallback removed",
+        "edge stop",
+        "nginx undo prepare",
+    ] {
+        assert!(!ops.iter().any(|o| o == op), "{op}: {ops:#?}");
+    }
+    // The fallback keeps every domain nginx serves until the blog moved,
+    // then the ones it still serves.
+    let before = position(
+        &ops,
+        "fallback [blog.example.com wiki.example.com] -> 172.18.0.1:8080",
+    );
+    let stop = position(&ops, "stop blog");
+    assert!(before < stop, "{ops:#?}");
+    assert_eq!(
+        ops.last().unwrap(),
+        "fallback [wiki.example.com] -> 172.18.0.1:8080"
+    );
+
+    // nginx's files: the blog is commented out, the rest is as the first
+    // migration left it.
+    let config = parse(&dump(&world.files.lock().unwrap())).unwrap();
+    assert_eq!(config.sites.len(), 1);
+    assert_eq!(config.sites[0].server_names, ["wiki.example.com"]);
+    assert!(config.sites[0].handed_over_listen().is_some());
+    assert_eq!(world.file(SHOP), after_first[SHOP]);
+    assert_eq!(world.file(WIKI), after_first[WIKI]);
+    assert!(
+        world
+            .file(BLOG)
+            .lines()
+            .all(|l| l.is_empty() || l.starts_with("# zefir-migrate: ")),
+        "{}",
+        world.file(BLOG)
+    );
+
+    let mut manifest = manifest_in(&world, &later_backup_dir());
+    assert!(!manifest.edge_started);
+    let nginx = manifest.nginx.as_ref().unwrap();
+    assert!(nginx.handed_over_before && !nginx.prepared && !nginx.stopped);
+    assert!(nginx.fallback && nginx.rewritten);
+    assert_eq!(
+        nginx.previous_fallback,
+        ["blog.example.com", "wiki.example.com"]
+    );
+    assert_eq!(
+        rollback::describe(&manifest),
+        [
+            "delete the Zefir service imported/blog (its volumes stay)",
+            "start container `blog` again",
+            "route blog.example.com, wiki.example.com to nginx again, as before this migration",
+            "restore 2 nginx files from the backup",
+            "reload nginx",
+        ]
+    );
+
+    // Its rollback restores the state the first migration left.
+    world.take();
+    let problems = rollback::undo(
+        &ports_at(&world, LATER),
+        &later_backup_dir(),
+        &mut manifest,
+        &lines,
+    )
+    .await;
+    assert_eq!(problems, Vec::<String>::new());
+    let ops = world.ops();
+    assert_eq!(*world.files.lock().unwrap(), after_first);
+    assert!(
+        ops.iter()
+            .any(|o| o == "fallback [blog.example.com wiki.example.com] -> 172.18.0.1:8080"),
+        "{ops:#?}"
+    );
+    for op in [
+        "fallback removed",
+        "edge stop",
+        "nginx undo prepare",
+        "nginx start unless-stopped",
+    ] {
+        assert!(!ops.iter().any(|o| o == op), "{op}: {ops:#?}");
+    }
+    assert!(ops.iter().any(|o| o == "nginx reload"), "{ops:#?}");
+    assert!(world.running("blog"));
+    assert!(!world.running("shop"), "the first migration stays");
+}
+
+/// A later migration taking nginx's last kept site retires nginx, and its
+/// rollback brings nginx and the earlier fallback route back.
+#[tokio::test]
+async fn a_later_migration_of_the_last_kept_site_retires_nginx() {
+    let world = world();
+    migrate(&world, &[0]).await.0.unwrap();
+    let after_first = world.files.lock().unwrap().clone();
+    world.take();
+
+    let selection = selection(&world, &[1], Some(NginxHost::Host));
+    let lines = Lines::default();
+    Executor::new(ports_at(&world, LATER))
+        .migrate(&selection, &lines)
+        .await
+        .unwrap();
+    let ops = world.ops();
+    let removed = position(&ops, "fallback removed");
+    let stopped = position(&ops, "nginx stop");
+    assert!(position(&ops, "stop blog") < removed && removed < stopped);
+
+    world.take();
+    let mut manifest = manifest_in(&world, &later_backup_dir());
+    let problems = rollback::undo(
+        &ports_at(&world, LATER),
+        &later_backup_dir(),
+        &mut manifest,
+        &lines,
+    )
+    .await;
+    assert_eq!(problems, Vec::<String>::new());
+    let ops = world.ops();
+    assert!(
+        ops.iter()
+            .any(|o| o == "fallback [blog.example.com] -> 172.18.0.1:8080"),
+        "{ops:#?}"
+    );
+    assert!(
+        ops.iter().any(|o| o == "nginx start unless-stopped"),
+        "{ops:#?}"
+    );
+    assert!(
+        !ops.iter()
+            .any(|o| o == "edge stop" || o == "nginx undo prepare")
+    );
+    assert_eq!(*world.files.lock().unwrap(), after_first);
 }
 
 /// The steps a failure can hit while migrating the shop, and whether the old
