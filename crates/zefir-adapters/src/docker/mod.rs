@@ -810,11 +810,21 @@ fn is_transient_pull_error(err: &RuntimeError) -> bool {
         "invalid reference",
         "repository does not exist",
     ];
+    const TRANSIENT: [&str; 3] = [
+        "failed commit on ref",
+        "commit failed",
+        "lease does not exist",
+    ];
     match err {
         RuntimeError::Unavailable(_) => true,
         RuntimeError::Other(message) => {
             let message = message.to_lowercase();
-            !PERMANENT.iter().any(|p| message.contains(p))
+            // containerd failing to commit pulled content ("failed commit on
+            // ref …: commit failed: rename …: no such file or directory", or
+            // "… lease does not exist: not found") is a race inside the
+            // daemon, whatever words follow.
+            TRANSIENT.iter().any(|t| message.contains(t))
+                || !PERMANENT.iter().any(|p| message.contains(p))
         }
         RuntimeError::NotFound(_)
         | RuntimeError::NotManaged(_)
@@ -833,6 +843,9 @@ mod tests {
         // The containerd race seen in CI, a reset connection and a 5xx.
         assert!(is_transient_pull_error(&other(
             "image `x`: failed commit on ref \"manifest-sha256:09f8\": commit failed: rename /var/lib/containerd/ingest/data /var/lib/containerd/blobs/sha256/09f8: no such file or directory"
+        )));
+        assert!(is_transient_pull_error(&other(
+            "image `louislam/uptime-kuma:2.5.13`: failed commit on ref \"attestation-sha256:9739\": commit failed: lease does not exist: not found"
         )));
         assert!(is_transient_pull_error(&other("connection reset by peer")));
         assert!(is_transient_pull_error(&other(
