@@ -56,3 +56,5 @@ sqlx.workspace = true
 tower.workspace = true
 tempfile.workspace = true
 rcgen.workspace = true
+# A throwaway RSA key for the GitHub App tests (no private key is committed).
+aws-lc-rs.workspace = true

@@ -4784,6 +4784,7 @@ version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "axum-server",
  "base64 0.22.1",

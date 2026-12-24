@@ -52,7 +52,24 @@ use zefir_domain::{
 
 const NOW: i64 = 1_800_000_000;
 const ORIGIN: &str = "https://zefir.example.com";
-const PEM: &str = include_str!("../../zefir-adapters/src/github/testdata/app-key.pem");
+/// A throwaway RSA key (PKCS#8 PEM), generated once per test run: no private
+/// key is ever committed (the repository ignores `*.pem`).
+static PEM: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use aws_lc_rs::encoding::AsDer as _;
+    use base64::Engine as _;
+    let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).unwrap();
+    let der: aws_lc_rs::encoding::Pkcs8V1Der<'static> = key.as_der().unwrap();
+    let body = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+    let lines: Vec<&str> = body
+        .as_bytes()
+        .chunks(64)
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect();
+    format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        lines.join("\n")
+    )
+});
 const WEBHOOK_SECRET: &str = "whsec-canary-value";
 const TOKEN: &str = "ghs_installation-token-canary";
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -96,7 +113,7 @@ async fn github(
             "id": 77, "slug": "zefir-example", "name": "Zefir zefir.example.com",
             "html_url": "https://github.com/apps/zefir-example",
             "client_id": "Iv1.x", "client_secret": "client-secret-canary",
-            "webhook_secret": WEBHOOK_SECRET, "pem": PEM,
+            "webhook_secret": WEBHOOK_SECRET, "pem": PEM.as_str(),
             "owner": {"login": "acme", "type": "Organization"}
         })),
         ("GET", "/app/installations/5") if app => ok(json!({

@@ -19,7 +19,24 @@ use zefir_adapters::github::GithubClient;
 use zefir_domain::ports::{AppAuth, GithubApi, GithubError, ManualClock};
 use zefir_domain::{CommitSha, RepositoryName, SecretValue, Timestamp};
 
-const KEY: &str = include_str!("../src/github/testdata/app-key.pem");
+/// A throwaway RSA key (PKCS#8 PEM), generated once per test run: no private
+/// key is ever committed (the repository ignores `*.pem`).
+static KEY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use aws_lc_rs::encoding::AsDer as _;
+    use base64::engine::general_purpose::STANDARD;
+    let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).unwrap();
+    let der: aws_lc_rs::encoding::Pkcs8V1Der<'static> = key.as_der().unwrap();
+    let body = STANDARD.encode(der.as_ref());
+    let lines: Vec<&str> = body
+        .as_bytes()
+        .chunks(64)
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect();
+    format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        lines.join("\n")
+    )
+});
 const TOKEN: &str = "ghs_installation-token-canary";
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -81,7 +98,7 @@ async fn github(State(mock): State<Mock>, request: Request) -> Response {
             "id": 77, "slug": "zefir-example", "name": "Zefir example",
             "html_url": "https://github.com/apps/zefir-example",
             "client_id": "Iv1.x", "client_secret": "csec", "webhook_secret": "whsec",
-            "pem": KEY, "owner": {"login": "acme", "type": "Organization"}
+            "pem": KEY.as_str(), "owner": {"login": "acme", "type": "Organization"}
         })),
         ("POST", "/app-manifests/expired/conversions") => (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -174,7 +191,7 @@ fn client(addr: SocketAddr) -> (GithubClient, Arc<ManualClock>) {
 fn app() -> AppAuth {
     AppAuth {
         app_id: 77,
-        private_key: SecretValue::new(KEY),
+        private_key: SecretValue::new(KEY.as_str()),
     }
 }
 

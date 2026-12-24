@@ -86,21 +86,84 @@ mod tests {
 
     use super::*;
 
-    /// A throwaway 2048-bit test key (PKCS#1), generated for these tests only.
-    const KEY: &str = include_str!("testdata/app-key.pem");
-    /// The same key as PKCS#8.
-    const KEY_PKCS8: &str = include_str!("testdata/app-key-pkcs8.pem");
-    /// The signature of the token below made by OpenSSL (PKCS#1 v1.5
-    /// signatures are deterministic): `printf '%s.%s' "$HEADER" "$CLAIMS" |
-    /// openssl dgst -sha256 -sign app-key.pem -binary`, base64url without
-    /// padding.
-    const OPENSSL_SIGNATURE: &str = include_str!("testdata/app-jwt-signature.txt");
+    /// A throwaway 2048-bit RSA key, generated once per test run: no
+    /// private key is ever committed (the repository ignores `*.pem`).
+    static KEY_PKCS8_DER: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+        use aws_lc_rs::encoding::AsDer as _;
+        let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).unwrap();
+        let der: aws_lc_rs::encoding::Pkcs8V1Der<'static> = key.as_der().unwrap();
+        der.as_ref().to_vec()
+    });
+
+    /// PEM-encodes `der` under `label`, 64 base64 characters per line.
+    fn pem(label: &str, der: &[u8]) -> String {
+        let body = base64::engine::general_purpose::STANDARD.encode(der);
+        let lines: Vec<&str> = body
+            .as_bytes()
+            .chunks(64)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect();
+        format!(
+            "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+            lines.join("\n")
+        )
+    }
+
+    /// Reads one DER TLV at `at`: (tag, content start, content end).
+    fn tlv(der: &[u8], at: usize) -> (u8, usize, usize) {
+        let tag = der[at];
+        let first = der[at + 1];
+        if first < 0x80 {
+            return (tag, at + 2, at + 2 + usize::from(first));
+        }
+        let n = usize::from(first & 0x7f);
+        let len = der[at + 2..at + 2 + n]
+            .iter()
+            .fold(0usize, |acc, b| (acc << 8) | usize::from(*b));
+        (tag, at + 2 + n, at + 2 + n + len)
+    }
+
+    /// The PKCS#1 `RSAPrivateKey` inside a PKCS#8 `PrivateKeyInfo`
+    /// (`SEQUENCE { version, algorithm, OCTET STRING { RSAPrivateKey } }`),
+    /// the format GitHub hands out.
+    fn pkcs1(pkcs8: &[u8]) -> Vec<u8> {
+        let (_, body, _) = tlv(pkcs8, 0);
+        let (_, _, version_end) = tlv(pkcs8, body);
+        let (_, _, algorithm_end) = tlv(pkcs8, version_end);
+        let (tag, start, end) = tlv(pkcs8, algorithm_end);
+        assert_eq!(tag, 0x04, "the private key is an OCTET STRING");
+        pkcs8[start..end].to_vec()
+    }
+
+    fn key_pkcs1_pem() -> String {
+        pem("RSA PRIVATE KEY", &pkcs1(&KEY_PKCS8_DER))
+    }
+
+    fn key_pkcs8_pem() -> String {
+        pem("PRIVATE KEY", &KEY_PKCS8_DER)
+    }
+
+    fn verify(key: &AppKey, jwt: &str) {
+        let (message, signature) = jwt.rsplit_once('.').unwrap();
+        UnparsedPublicKey::new(
+            &RSA_PKCS1_2048_8192_SHA256,
+            aws_lc_rs::signature::KeyPair::public_key(&key.key)
+                .as_ref()
+                .to_vec(),
+        )
+        .verify(
+            message.as_bytes(),
+            &URL_SAFE_NO_PAD.decode(signature).unwrap(),
+        )
+        .unwrap();
+    }
 
     const NOW: i64 = 1_800_000_000;
 
     #[test]
     fn signs_the_token_github_expects() {
-        let key = AppKey::from_pem(KEY.as_bytes()).unwrap();
+        // GitHub hands out PKCS#1 keys.
+        let key = AppKey::from_pem(key_pkcs1_pem().as_bytes()).unwrap();
         let jwt = key.jwt(12345, Timestamp::from_millis(NOW * 1_000)).unwrap();
         let parts: Vec<&str> = jwt.split('.').collect();
         assert_eq!(parts.len(), 3);
@@ -112,26 +175,19 @@ mod tests {
             String::from_utf8(URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap(),
             r#"{"iat":1799999940,"exp":1800000540,"iss":"12345"}"#
         );
-        assert_eq!(parts[2], OPENSSL_SIGNATURE.trim());
+        verify(&key, &jwt);
+        // RS256 (PKCS#1 v1.5) signatures are deterministic.
+        assert_eq!(
+            jwt,
+            key.jwt(12345, Timestamp::from_millis(NOW * 1_000)).unwrap()
+        );
     }
 
     #[test]
     fn the_signature_verifies_with_the_public_key() {
-        let key = AppKey::from_pem(KEY_PKCS8.as_bytes()).unwrap();
+        let key = AppKey::from_pem(key_pkcs8_pem().as_bytes()).unwrap();
         let jwt = key.jwt(7, Timestamp::from_millis(NOW * 1_000)).unwrap();
-        let (message, signature) = jwt.rsplit_once('.').unwrap();
-        let public = UnparsedPublicKey::new(
-            &RSA_PKCS1_2048_8192_SHA256,
-            aws_lc_rs::signature::KeyPair::public_key(&key.key)
-                .as_ref()
-                .to_vec(),
-        );
-        public
-            .verify(
-                message.as_bytes(),
-                &URL_SAFE_NO_PAD.decode(signature).unwrap(),
-            )
-            .unwrap();
+        verify(&key, &jwt);
     }
 
     #[test]
