@@ -101,6 +101,12 @@ by name, and check a new or changed template with
 `ZEFIR_CATALOG_TEMPLATE=<id> cargo test -p zefir-control --test catalog_e2e -- --ignored catalog_template_from_env`.
 On a machine short of disk space, remove the images they pulled afterwards.
 
+The backup tests (`crates/zefir-agent/tests/backup_e2e.rs`, run them with
+`cargo test -p zefir-agent --test backup_e2e -- --ignored --test-threads=1`)
+back up, change and restore a real database of each engine at its catalog
+version, break dumps and safety backups on purpose, and store one in a MinIO
+container over plain HTTP. They take about five minutes and pull about 3 GB.
+
 The build test (`crates/zefir-agent/tests/build_e2e.rs`, run it with
 `cargo test -p zefir-agent --test build_e2e -- --ignored`) builds a tiny
 Dockerfile from a local source fixture with BuildKit (no network: its base

@@ -303,6 +303,21 @@ same kind.
 Each unit carries its tests and docs; `docs/backups.md` starts in unit 3 and
 `README.md` is updated in unit 7.
 
+## Deviations
+
+Unit 3:
+
+- MySQL and MariaDB dumps use `--databases`, so the dump creates the database with
+  its character set.
+- A PostgreSQL, MySQL or MariaDB database that does not exist is restored without a
+  safety backup: there is nothing to save.
+- An agent reports its unfinished jobs again every hour, so 7 hours of silence mean
+  that the job is lost.
+- Stopping, restarting or removing a service by hand is still allowed during a job,
+  and breaks it.
+- The Docker test of the MySQL image uses a password without `"`: the image's own
+  entrypoint cannot start with one.
+
 ## Verification
 
 `cargo fmt`, `clippy` and `test` with the stable toolchain CI uses, the Docker

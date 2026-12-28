@@ -9,6 +9,7 @@ use zefir_adapters::sqlite::{
     self, Schema, SqliteDeploymentRepository, SqliteInstanceRepository, SqliteReleaseRepository,
     SqliteShedStateRepository,
 };
+use zefir_domain::backup::{BackupKey, DeleteBackup, StorageTarget};
 use zefir_domain::monitor::{MetricSubject, MetricsQuery};
 use zefir_domain::naming::ResourceNaming;
 use zefir_domain::ports::ManualClock;
@@ -110,7 +111,7 @@ fn assert_unavailable<T: std::fmt::Debug>(result: Result<T, AgentError>, what: &
 }
 
 #[tokio::test]
-async fn monitoring_and_shedding_are_unavailable_until_wired() {
+async fn optional_parts_are_unavailable_until_wired() {
     let h = harness().await;
     let query = MetricsQuery {
         subject: MetricSubject::Host,
@@ -128,6 +129,11 @@ async fn monitoring_and_shedding_are_unavailable_until_wired() {
     assert_unavailable(h.ops.reset_shed_policy().await, "priority shedding");
     assert_unavailable(h.ops.release_all_shed().await, "priority shedding");
     assert_unavailable(h.ops.pause_shedding(true).await, "priority shedding");
+    let delete = DeleteBackup {
+        key: BackupKey::new("a/b.gz").unwrap(),
+        target: StorageTarget::Local,
+    };
+    assert_unavailable(h.ops.delete_backup(delete).await, "backups");
 }
 
 #[tokio::test]

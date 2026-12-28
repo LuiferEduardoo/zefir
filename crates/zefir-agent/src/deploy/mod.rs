@@ -195,8 +195,16 @@ impl Deployer {
                 "the deployment must be queued",
             )));
         }
-        let _deploying = self.manager.begin_deploy(&definition);
-        let invalid = validate_request(&deployment, &release, &definition).err();
+        let deploying = self.manager.try_begin_deploy(&definition);
+        let invalid = if deploying.is_none() {
+            // Replacing the container would break the dump or the restore.
+            Some(AgentError::Unavailable(
+                "a backup or restore of this service is running; deploy it again when it ends"
+                    .to_owned(),
+            ))
+        } else {
+            validate_request(&deployment, &release, &definition).err()
+        };
         let mut run = Run {
             deployer: self,
             machine: DeployMachine::new(definition.service.migrate_cmd.is_some()),

@@ -21,6 +21,7 @@ zefir-domain.workspace = true
 zefir-adapters.workspace = true
 zefir-proto.workspace = true
 prost.workspace = true
+serde_json.workspace = true
 # The gRPC client of the session (`remote::Session`); the transport is plugged in
 # through a connector (`remote::TlsDial`: TCP + rustls).
 tonic = { workspace = true, features = ["channel"] }
@@ -52,10 +53,13 @@ zefir-adapters = { workspace = true, features = ["test-support"] }
 zefir-agent = { path = ".", features = ["test-support"] }
 mockall.workspace = true
 proptest.workspace = true
-serde_json.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["test-util", "io-util"] }
 # The scripted fake Control Plane of the session tests: a tonic server and
 # client over `tokio::io::duplex`.
 tonic = { workspace = true, features = ["server", "channel", "router"] }
 tempfile.workspace = true
+# Damaged dumps for the backup end-to-end tests.
+flate2.workspace = true
+sha2.workspace = true
+hex.workspace = true

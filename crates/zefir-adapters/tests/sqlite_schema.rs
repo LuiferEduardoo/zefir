@@ -74,6 +74,7 @@ async fn agent_schema_has_every_planned_table() {
         "deployments",
         "deployment_events",
         "identity",
+        "backup_jobs",
     ];
     expected.sort_unstable();
     assert_eq!(tables(&pool).await, expected);

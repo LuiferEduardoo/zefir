@@ -10,9 +10,9 @@
 //! starts a new, distinctly named container, so the agent records which one is live
 //! in its [`InstanceRepository`]. These use cases act on that live container.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU16;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tracing::{info, warn};
 use zefir_domain::naming::{ResourceNaming, labels};
@@ -32,8 +32,21 @@ pub struct ServiceManager {
     proxy: Arc<dyn ProxyGateway>,
     instances: Arc<dyn InstanceRepository>,
     naming: ResourceNaming,
-    deploying: Arc<Mutex<HashMap<ServiceId, ProjectName>>>,
+    activity: Arc<Mutex<Activity>>,
     routes: Arc<RouteLedger>,
+}
+
+/// What is happening to the services of this node now.
+#[derive(Debug, Default)]
+struct Activity {
+    /// Services being deployed, with their project.
+    deploying: HashMap<ServiceId, ProjectName>,
+    /// Services whose database is being dumped or restored.
+    jobs: HashSet<ServiceId>,
+}
+
+fn lock(activity: &Mutex<Activity>) -> MutexGuard<'_, Activity> {
+    activity.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Serializes the route writes of a node and counts them per service.
@@ -83,16 +96,27 @@ impl RouteEpochs {
 /// [`ServiceManager::is_deploying`]).
 #[derive(Debug)]
 pub(crate) struct DeployGuard {
-    deploying: Arc<Mutex<HashMap<ServiceId, ProjectName>>>,
+    activity: Arc<Mutex<Activity>>,
     service: ServiceId,
 }
 
 impl Drop for DeployGuard {
     fn drop(&mut self) {
-        self.deploying
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.service);
+        lock(&self.activity).deploying.remove(&self.service);
+    }
+}
+
+/// Marks a service as having a backup or restore running until dropped (see
+/// [`ServiceManager::has_job`]).
+#[derive(Debug)]
+pub(crate) struct JobGuard {
+    activity: Arc<Mutex<Activity>>,
+    service: ServiceId,
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        lock(&self.activity).jobs.remove(&self.service);
     }
 }
 
@@ -118,7 +142,7 @@ impl ServiceManager {
             proxy,
             instances,
             naming,
-            deploying: Arc::default(),
+            activity: Arc::default(),
             routes: Arc::default(),
         }
     }
@@ -127,31 +151,59 @@ impl ServiceManager {
     /// node. The health monitor skips such services: their containers change.
     #[must_use]
     pub fn is_deploying(&self, service: ServiceId) -> bool {
-        self.deploying
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(&service)
+        lock(&self.activity).deploying.contains_key(&service)
+    }
+
+    /// `true` while a backup or a restore of the service runs on this node.
+    /// Priority Shedding and the automatic restarts leave such a service
+    /// alone: stopping it would break the job.
+    #[must_use]
+    pub fn has_job(&self, service: ServiceId) -> bool {
+        lock(&self.activity).jobs.contains(&service)
+    }
+
+    /// Marks a backup or restore of `service` as running; `None` while the
+    /// service is being deployed or has another job.
+    pub(crate) fn try_begin_job(&self, service: ServiceId) -> Option<JobGuard> {
+        let mut activity = lock(&self.activity);
+        if activity.deploying.contains_key(&service) || !activity.jobs.insert(service) {
+            return None;
+        }
+        Some(JobGuard {
+            activity: Arc::clone(&self.activity),
+            service,
+        })
     }
 
     /// `true` while any service of `project` is being deployed on this node.
     fn is_deploying_into(&self, project: &ProjectName) -> bool {
-        self.deploying
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.activity)
+            .deploying
             .values()
             .any(|p| p == project)
     }
 
+    /// Marks a deployment of the service as running; `None` while it has a
+    /// backup or restore running.
+    pub(crate) fn try_begin_deploy(&self, def: &ServiceDefinition) -> Option<DeployGuard> {
+        let mut activity = lock(&self.activity);
+        if activity.jobs.contains(&def.service.id) {
+            return None;
+        }
+        Some(self.mark_deploying(&mut activity, def))
+    }
+
     pub(crate) fn begin_deploy(&self, def: &ServiceDefinition) -> DeployGuard {
+        self.mark_deploying(&mut lock(&self.activity), def)
+    }
+
+    fn mark_deploying(&self, activity: &mut Activity, def: &ServiceDefinition) -> DeployGuard {
         let service = def.service.id;
-        self.deploying
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(service, def.project.name.clone());
+        activity.deploying.insert(service, def.project.name.clone());
         // A route repair computed before the deployment started is stale.
         self.routes.bump(service);
         DeployGuard {
-            deploying: Arc::clone(&self.deploying),
+            activity: Arc::clone(&self.activity),
             service,
         }
     }

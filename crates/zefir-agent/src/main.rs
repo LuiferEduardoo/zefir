@@ -341,6 +341,7 @@ async fn run(config: &AgentConfig) -> Result<()> {
             cipher,
             releases: releases.clone(),
             deployments: deployments.clone(),
+            backups: None,
         },
     )
     .await?;

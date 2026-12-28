@@ -1,7 +1,7 @@
 //! Wiring of a node's agent to the real adapters: Docker, Caddy, `/proc`, the
 //! network prober and the agent database.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,14 +9,15 @@ use thiserror::Error;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
+use zefir_adapters::backup::NodeBackupStores;
 use zefir_adapters::caddy::CaddyGateway;
 use zefir_adapters::clock::SystemClock;
 use zefir_adapters::docker::DockerRuntime;
 use zefir_adapters::host::ProcHostMetrics;
 use zefir_adapters::probe::NetworkProber;
 use zefir_adapters::sqlite::{
-    self, DatabaseError, Schema, SqliteInstanceRepository, SqliteMetricRollupRepository,
-    SqlitePool, SqliteShedStateRepository,
+    self, DatabaseError, Schema, SqliteBackupJobRepository, SqliteInstanceRepository,
+    SqliteMetricRollupRepository, SqlitePool, SqliteShedStateRepository,
 };
 use zefir_domain::ValidationError;
 use zefir_domain::ports::{
@@ -24,6 +25,7 @@ use zefir_domain::ports::{
 };
 
 use super::{NodeConfig, NodeConfigError, NodeOps};
+use crate::backup::{BackupPorts, BackupReporter, BackupRunner};
 use crate::monitor::{ControlLink, Monitor, MonitorPorts, WorkloadSource};
 use crate::routes::{ROUTE_CHECK_INTERVAL, RouteKeeper};
 use crate::shedding::ShedderPorts;
@@ -68,6 +70,18 @@ pub enum NodeError {
     /// The persisted shedding state could not be loaded.
     #[error("cannot load the shedding state")]
     Shedding(#[source] AgentError),
+    /// The backup jobs a restart interrupted could not be read.
+    #[error("cannot recover the backup jobs")]
+    Backups(#[source] AgentError),
+}
+
+/// Where a node keeps and reports its database backups.
+#[derive(Clone)]
+pub struct NodeBackups {
+    /// The directory of the backups kept on the node.
+    pub dir: PathBuf,
+    /// Where the jobs are reported.
+    pub reporter: Arc<dyn BackupReporter>,
 }
 
 /// What a node's agent gets from its Control Plane: where its workloads come
@@ -84,6 +98,8 @@ pub struct NodeLinks {
     pub releases: Arc<dyn ReleaseRepository>,
     /// Deployment state and events.
     pub deployments: Arc<dyn DeploymentRepository>,
+    /// Database backups; `None` refuses them on this node.
+    pub backups: Option<NodeBackups>,
 }
 
 /// A node's agent, wired: its [`NodeOps`] and the background parts that
@@ -94,6 +110,7 @@ pub struct NodeRuntime {
     monitor: Arc<Monitor>,
     shedder: Arc<Shedder>,
     routes: Arc<RouteKeeper>,
+    backups: Option<Arc<BackupRunner>>,
 }
 
 impl NodeRuntime {
@@ -137,7 +154,7 @@ impl NodeRuntime {
         bootstrap_proxy(&gateway).await?;
 
         let manager = ServiceManager::new(
-            Arc::new(runtime),
+            Arc::new(runtime.clone()),
             Arc::new(gateway),
             Arc::new(SqliteInstanceRepository::new(agent_db.clone())),
             naming,
@@ -147,7 +164,7 @@ impl NodeRuntime {
             manager.clone(),
             DeployPorts {
                 prober: prober.clone(),
-                cipher: links.cipher,
+                cipher: Arc::clone(&links.cipher),
                 releases: links.releases,
                 deployments: links.deployments,
                 clock: Arc::new(SystemClock),
@@ -169,6 +186,28 @@ impl NodeRuntime {
             .await
             .map_err(NodeError::Shedding)?,
         );
+        let backups = match links.backups {
+            Some(backups) => {
+                let runner = BackupRunner::new(
+                    manager.clone(),
+                    BackupPorts {
+                        exec: Arc::new(runtime),
+                        stores: Arc::new(NodeBackupStores::new(backups.dir)),
+                        jobs: Arc::new(SqliteBackupJobRepository::new(agent_db.clone())),
+                        reporter: backups.reporter,
+                        cipher: links.cipher,
+                        workloads: links.workloads.clone(),
+                        clock: Arc::new(SystemClock),
+                    },
+                );
+                let interrupted = runner.recover().await.map_err(NodeError::Backups)?;
+                if interrupted > 0 {
+                    info!(count = interrupted, "failed interrupted backup jobs");
+                }
+                Some(Arc::new(runner))
+            }
+            None => None,
+        };
         // Shed services keep their maintenance route.
         let routes = Arc::new(RouteKeeper::new(
             manager.clone(),
@@ -191,14 +230,18 @@ impl NodeRuntime {
             },
             config.monitor_options()?,
         ));
-        let ops = NodeOps::new(deployer, manager)
+        let mut ops = NodeOps::new(deployer, manager)
             .with_monitor(Arc::clone(&monitor))
             .with_shedder(Arc::clone(&shedder));
+        if let Some(backups) = &backups {
+            ops = ops.with_backups(Arc::clone(backups));
+        }
         Ok(Self {
             ops,
             monitor,
             shedder,
             routes,
+            backups,
         })
     }
 
@@ -226,12 +269,15 @@ impl NodeRuntime {
         &self.routes
     }
 
-    /// Starts the monitoring loops, the shedder and the route keeper on `tasks`
-    /// until `shutdown`.
+    /// Starts the monitoring loops, the shedder, the route keeper and the backup
+    /// runner on `tasks` until `shutdown`.
     pub fn spawn(&self, tasks: &mut JoinSet<()>, shutdown: &CancellationToken) {
         self.monitor.spawn(tasks, shutdown);
         tasks.spawn(Arc::clone(&self.routes).run(ROUTE_CHECK_INTERVAL, shutdown.clone()));
         tasks.spawn(Arc::clone(&self.shedder).run(self.monitor.samples(), shutdown.clone()));
+        if let Some(backups) = &self.backups {
+            tasks.spawn(Arc::clone(backups).run(shutdown.clone()));
+        }
         info!(
             enabled = self.shedder.status().policy.enabled,
             "priority shedding started"

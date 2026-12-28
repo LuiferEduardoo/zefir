@@ -19,6 +19,8 @@
 //!   gets them back without a redeploy.
 //! - [`Shedder`]: Priority Shedding, stopping low-tier services under sustained
 //!   memory or CPU pressure and restoring them once the node is calm.
+//! - [`backup::BackupRunner`]: database backups and restores, run with the
+//!   engine's own tools inside the service's container.
 //! - [`node`]: a node's configuration ([`node::NodeConfig`]), its wiring to the
 //!   real adapters ([`node::NodeRuntime`]) and the shed-aware operations it serves
 //!   ([`node::NodeOps`]).
@@ -32,6 +34,7 @@
 //! The `test-support` feature exports [`testing`]: in-memory doubles of the
 //! runtime-facing ports for tests of this crate and its dependents.
 
+pub mod backup;
 mod definition;
 pub mod deploy;
 mod error;

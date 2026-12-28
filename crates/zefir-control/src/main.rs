@@ -646,6 +646,7 @@ async fn embedded_agent(
         cipher: Arc::new(XChaChaCipher::new(key)),
         releases: Arc::new(SqliteReleaseRepository::new(control.clone())),
         deployments: Arc::new(SqliteDeploymentRepository::new(control)),
+        backups: None,
     };
     Ok(NodeRuntime::build(&config.node, &config.agent_db(), links).await?)
 }
