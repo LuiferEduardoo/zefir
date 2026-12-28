@@ -452,7 +452,8 @@ services:
     command: [sh, -c, 'psql \"$$DATABASE_URL\" -tAc \"select 40 + 2\" > /shared/index.html && exec sleep infinity']
     environment:
       DATABASE_URL: postgres://app:${DB_PASSWORD}@db/app
-    volumes: [\"shared:/shared\"]
+    # The image declares a volume there: unnamed, it would outlive the test.
+    volumes: [\"shared:/shared\", \"unused:/var/lib/postgresql\"]
     stop_grace_period: 1s
   db:
     image: postgres:18
@@ -463,6 +464,7 @@ services:
     volumes: [\"data:/var/lib/postgresql\"]
 volumes:
   shared:
+  unused:
   data:
 ";
 
