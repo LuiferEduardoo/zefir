@@ -13,9 +13,12 @@
 		scope: 'project' | 'service';
 		busy: boolean;
 		error: string | null;
-		/** Resolves to true once saved (the form then forgets the value). */
-		onSet: (key: string, value: string) => Promise<boolean>;
-		onDelete: (key: string) => void;
+		/**
+		 * Resolves to true once saved (the form then forgets the value). Without
+		 * it (the user may not change secrets) there is no form.
+		 */
+		onSet?: (key: string, value: string) => Promise<boolean>;
+		onDelete?: (key: string) => void;
 	}
 
 	let { secrets, scope, busy, error, onSet, onDelete }: Props = $props();
@@ -30,7 +33,7 @@
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
 		touched = true;
-		if (validateEnvKey(key.trim()) || !value) return;
+		if (!onSet || validateEnvKey(key.trim()) || !value) return;
 		if (await onSet(key.trim(), value)) {
 			key = '';
 			value = '';
@@ -64,12 +67,14 @@
 							<td class="mono muted">{secret.value}</td>
 							<td class="small"><Time at={secret.updated_at} /></td>
 							<td class="actions">
-								<ConfirmButton size="sm" question={t('workloads.deleteKeyQuestion', { key: secret.key })}
-									confirmLabel={t('common.delete')}
-									onConfirm={() => onDelete(secret.key)}
-								>
-									{t('common.delete')}
-								</ConfirmButton>
+								{#if onDelete}
+									<ConfirmButton size="sm" question={t('workloads.deleteKeyQuestion', { key: secret.key })}
+										confirmLabel={t('common.delete')}
+										onConfirm={() => onDelete(secret.key)}
+									>
+										{t('common.delete')}
+									</ConfirmButton>
+								{/if}
 							</td>
 						</tr>
 					{/each}
@@ -77,20 +82,22 @@
 			</table>
 		</div>
 	{/if}
-	<form class="set" onsubmit={submit} novalidate autocomplete="off">
-		<div class="field">
-			<label for="secret-key-{uid}">{t('workloads.key')}</label>
-			<input id="secret-key-{uid}" class="mono" placeholder="DATABASE_URL" spellcheck="false" bind:value={key} aria-invalid={keyError ? true : undefined} />
-		</div>
-		<div class="field">
-			<label for="secret-value-{uid}">{t('workloads.value')}</label>
-			<input id="secret-value-{uid}" type="password" autocomplete="new-password" placeholder={t('workloads.writeOnly')} bind:value />
-		</div>
-		<Button type="submit" variant="primary" {busy} disabled={!key.trim() || !value}>
-			{exists ? t('workloads.replaceSecret') : t('workloads.setSecret')}
-		</Button>
-	</form>
-	{#if keyError}<Notice tone="danger">{keyError}</Notice>{/if}
+	{#if onSet}
+		<form class="set" onsubmit={submit} novalidate autocomplete="off">
+			<div class="field">
+				<label for="secret-key-{uid}">{t('workloads.key')}</label>
+				<input id="secret-key-{uid}" class="mono" placeholder="DATABASE_URL" spellcheck="false" bind:value={key} aria-invalid={keyError ? true : undefined} />
+			</div>
+			<div class="field">
+				<label for="secret-value-{uid}">{t('workloads.value')}</label>
+				<input id="secret-value-{uid}" type="password" autocomplete="new-password" placeholder={t('workloads.writeOnly')} bind:value />
+			</div>
+			<Button type="submit" variant="primary" {busy} disabled={!key.trim() || !value}>
+				{exists ? t('workloads.replaceSecret') : t('workloads.setSecret')}
+			</Button>
+		</form>
+		{#if keyError}<Notice tone="danger">{keyError}</Notice>{/if}
+	{/if}
 	{#if error}<Notice tone="danger">{error}</Notice>{/if}
 </div>
 

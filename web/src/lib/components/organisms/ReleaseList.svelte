@@ -9,7 +9,8 @@
 	interface Props {
 		releases: readonly Release[];
 		busy: boolean;
-		onRollback: (release: Release) => void;
+		/** Without it (the user may not deploy) no release can be rolled back to. */
+		onRollback?: (release: Release) => void;
 	}
 
 	let { releases, busy, onRollback }: Props = $props();
@@ -37,7 +38,7 @@
 						</td>
 						<td class="small"><Time at={release.deployed_at ?? release.created_at} /></td>
 						<td class="actions">
-							{#if i > 0}
+							{#if onRollback && i > 0}
 								<ConfirmButton
 									size="sm"
 									variant="secondary"

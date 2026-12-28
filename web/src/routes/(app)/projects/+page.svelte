@@ -11,7 +11,7 @@
 	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { projectNames } from '#lib/stores/projects.svelte.ts';
-	import { api } from '#lib/stores/session.svelte.ts';
+	import { api, session } from '#lib/stores/session.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import { DISPLAY_NAME_MAX, validateDisplayName, validateSlug } from '#lib/validation.ts';
 	import { goto } from '$app/navigation';
@@ -29,6 +29,7 @@
 	let touched = $state(false);
 	const nameError = $derived(touched ? validateSlug(name) : null);
 	const create = new Action();
+	const admin = $derived(session.can('admin'));
 
 	async function load() {
 		try {
@@ -64,13 +65,13 @@
 
 <PageHeader title={t('nav.projects')} subtitle={t('workloads.projectsSubtitle')}>
 	{#snippet actions()}
-		<Button onclick={() => goto('/catalog')}>{t('catalog.newFromCatalog')}</Button>
+		{#if admin}<Button onclick={() => goto('/catalog')}>{t('catalog.newFromCatalog')}</Button>{/if}
 	{/snippet}
 </PageHeader>
 
 <AsyncState {loading} error={loadError}>
 	{#if projects.length === 0}
-		<Notice>{t('workloads.noProjects')}</Notice>
+		<Notice>{admin ? t('workloads.noProjects') : t('workloads.noProjectsReadOnly')}</Notice>
 	{:else}
 		<div class="table-wrap">
 			<table>
@@ -100,29 +101,31 @@
 	{/if}
 </AsyncState>
 
-<Section title={t('workloads.newProject')}>
-	<form class="stack" onsubmit={submit} novalidate>
-		<div class="grid">
-			<TextField
-				label={t('workloads.name')}
-				spellcheck={false}
-				hint={t('workloads.slugHint')}
-				error={nameError}
-				bind:value={name}
-			/>
-			<TextField
-				label={t('workloads.displayNameOptional')}
-				maxlength={DISPLAY_NAME_MAX}
-				hint={t('workloads.displayNameOptionalHint')}
-				error={displayNameError}
-				bind:value={displayName}
-			/>
-		</div>
-		<label class="row small">
-			<input type="checkbox" bind:checked={internalNetwork} />
-			{t('workloads.privateNetworkCheckbox')}
-		</label>
-		{#if create.error}<Notice tone="danger">{create.error}</Notice>{/if}
-		<div><Button type="submit" variant="primary" busy={create.busy}>{t('workloads.createProject')}</Button></div>
-	</form>
-</Section>
+{#if admin}
+	<Section title={t('workloads.newProject')}>
+		<form class="stack" onsubmit={submit} novalidate>
+			<div class="grid">
+				<TextField
+					label={t('workloads.name')}
+					spellcheck={false}
+					hint={t('workloads.slugHint')}
+					error={nameError}
+					bind:value={name}
+				/>
+				<TextField
+					label={t('workloads.displayNameOptional')}
+					maxlength={DISPLAY_NAME_MAX}
+					hint={t('workloads.displayNameOptionalHint')}
+					error={displayNameError}
+					bind:value={displayName}
+				/>
+			</div>
+			<label class="row small">
+				<input type="checkbox" bind:checked={internalNetwork} />
+				{t('workloads.privateNetworkCheckbox')}
+			</label>
+			{#if create.error}<Notice tone="danger">{create.error}</Notice>{/if}
+			<div><Button type="submit" variant="primary" busy={create.busy}>{t('workloads.createProject')}</Button></div>
+		</form>
+	</Section>
+{/if}

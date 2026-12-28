@@ -6,6 +6,7 @@ export const en = {
 	// Projects list.
 	'workloads.projectsSubtitle': 'Projects group services that share secrets and, optionally, a private network.',
 	'workloads.noProjects': 'No projects yet. Create one below, then add services to it.',
+	'workloads.noProjectsReadOnly': 'No projects yet. An administrator can create one.',
 	'workloads.project': 'Project',
 	'workloads.services': 'Services',
 	'workloads.internalNetwork': 'Internal network',
@@ -276,6 +277,7 @@ export const es: Translation<typeof en> = {
 	'workloads.projectsSubtitle':
 		'Los proyectos agrupan servicios que comparten secretos y, opcionalmente, una red privada.',
 	'workloads.noProjects': 'Aún no hay proyectos. Crear uno abajo y luego añadirle servicios.',
+	'workloads.noProjectsReadOnly': 'Aún no hay proyectos. Un administrador puede crear uno.',
 	'workloads.project': 'Proyecto',
 	'workloads.services': 'Servicios',
 	'workloads.internalNetwork': 'Red interna',

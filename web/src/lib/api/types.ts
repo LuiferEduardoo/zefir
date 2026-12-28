@@ -6,6 +6,8 @@ export type Scope = 'read' | 'deploy' | 'admin';
 export interface User {
 	id: string;
 	username: string;
+	/** The highest scope of the user's sessions. */
+	role: Scope;
 	created_at: number;
 	updated_at?: number;
 }

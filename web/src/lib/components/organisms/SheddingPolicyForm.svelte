@@ -11,11 +11,13 @@
 		source: 'config' | 'api';
 		busy: boolean;
 		error: string | null;
+		/** Shows the policy without letting it change. */
+		readonly?: boolean;
 		onSave: () => void;
 		onReset: () => void;
 	}
 
-	let { draft = $bindable(), errors, source, busy, error, onSave, onReset }: Props = $props();
+	let { draft = $bindable(), errors, source, busy, error, readonly = false, onSave, onReset }: Props = $props();
 
 	// Message keys only: the labels are translated in the markup.
 	const groups = [
@@ -34,7 +36,7 @@
 	}}
 >
 	<label class="row small">
-		<input type="checkbox" bind:checked={draft.enabled} />
+		<input type="checkbox" disabled={readonly} bind:checked={draft.enabled} />
 		{t('ops.policy.enabled')}
 	</label>
 	{#each groups as group (group.key)}
@@ -42,12 +44,14 @@
 			<legend>{t(group.title)}</legend>
 			<div class="grid">
 				<TextField
+					disabled={readonly}
 					label={t(group.memory)}
 					inputmode="decimal"
 					error={errors[`${group.key}.memory`]}
 					bind:value={draft[group.key].memory}
 				/>
 				<TextField
+					disabled={readonly}
 					label={t(group.cpu)}
 					inputmode="decimal"
 					hint={group.key === 'recovery' ? undefined : t('ops.policy.cpuHint')}
@@ -55,6 +59,7 @@
 					bind:value={draft[group.key].cpu}
 				/>
 				<TextField
+					disabled={readonly}
 					label={t('ops.policy.sustain')}
 					inputmode="numeric"
 					error={errors[`${group.key}.sustain`]}
@@ -65,6 +70,7 @@
 	{/each}
 	<div class="grid">
 		<TextField
+			disabled={readonly}
 			label={t('ops.policy.cooldown')}
 			inputmode="numeric"
 			hint={t('ops.policy.cooldownHint')}
@@ -72,6 +78,7 @@
 			bind:value={draft.cooldown}
 		/>
 		<TextField
+			disabled={readonly}
 			label={t('ops.policy.stagger')}
 			inputmode="numeric"
 			hint={t('ops.policy.staggerHint')}
@@ -80,12 +87,14 @@
 		/>
 	</div>
 	{#if error}<Notice tone="danger">{error}</Notice>{/if}
-	<div class="row">
-		<Button type="submit" variant="primary" {busy}>{t('ops.policy.save')}</Button>
-		{#if source === 'api'}
-			<Button {busy} onclick={onReset}>{t('ops.policy.revert')}</Button>
-		{/if}
-	</div>
+	{#if !readonly}
+		<div class="row">
+			<Button type="submit" variant="primary" {busy}>{t('ops.policy.save')}</Button>
+			{#if source === 'api'}
+				<Button {busy} onclick={onReset}>{t('ops.policy.revert')}</Button>
+			{/if}
+		</div>
+	{/if}
 </form>
 
 <style>

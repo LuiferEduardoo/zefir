@@ -1,6 +1,6 @@
 # 0010 — User roles
 
-**Status: APPROVED (2026-12-28) by the owner, as the first of four plans: user roles (this one), database backups (0011), path-based routing (0012) and Docker Compose import (0013).**
+**Status: APPROVED (2026-12-28) by the owner, as the first of four plans: user roles (this one), database backups (0011), path-based routing (0012) and Docker Compose import (0013). Implemented (units 1 and 2).**
 
 ## Context
 
@@ -90,7 +90,12 @@ User objects gain `"role"`. A role change is audited as `user.update`.
   oneself), and a role in the creation form, which defaults to Viewer.
 - `session.can(scope)` is the only check pages use. Actions the user cannot
   perform are not rendered, and settings pages that need `admin` leave the
-  navigation; opening one by URL explains that an administrator is needed.
+  navigation; opening one by URL explains that an administrator is needed
+  (`ScopeGate`, which does not mount the page). The catalog is gated the same
+  way: `/templates` needs `admin`. Requests that need `admin` (enrollment tokens
+  in Fleet, GitHub sources on a project) are not sent for other roles.
+- The dashboard reads the role at sign-in and on reload: after a role change an
+  open tab shows the old controls until it is reloaded.
 - The server remains the authority: hiding is a convenience, not a control.
 
 ## Risks
@@ -111,4 +116,5 @@ User objects gain `"role"`. A role change is audited as `user.update`.
 
 `cargo fmt`, `clippy` and `test` for the workspace with the stable toolchain CI
 uses; `npm run check`, `test` and `build` in `web/`; and the dashboard opened in
-a browser as each of the three roles.
+a browser as each of the three roles (done with a mocked API, not against a
+running server).

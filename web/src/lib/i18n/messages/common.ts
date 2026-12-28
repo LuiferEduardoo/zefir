@@ -90,6 +90,9 @@ export const en = {
 	'scope.read': 'read',
 	'scope.deploy': 'deploy',
 	'scope.admin': 'admin',
+	'role.read': 'Viewer',
+	'role.deploy': 'Operator',
+	'role.admin': 'Administrator',
 
 	'error.notFound': 'Page not found',
 	'error.generic': 'Something went wrong',
@@ -183,6 +186,9 @@ export const es: Translation<typeof en> = {
 	'scope.read': 'lectura',
 	'scope.deploy': 'despliegue',
 	'scope.admin': 'administración',
+	'role.read': 'Lector',
+	'role.deploy': 'Operador',
+	'role.admin': 'Administrador',
 
 	'error.notFound': 'Página no encontrada',
 	'error.generic': 'Algo salió mal',

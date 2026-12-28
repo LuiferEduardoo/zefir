@@ -80,7 +80,8 @@ export function makeApi(client: ApiClient) {
 		},
 		users: {
 			list: () => get<User[]>('/users'),
-			create: (body: { username: string; password: string }) => post<User>('/users', body),
+			create: (body: { username: string; password: string; role: Scope }) => post<User>('/users', body),
+			setRole: (id: string, role: Scope) => patch<User>(`/users/${seg(id)}`, { role }),
 			remove: (id: string) => del(`/users/${seg(id)}`),
 			changePassword: (body: { current_password: string; new_password: string }) =>
 				put<void>('/users/me/password', body)

@@ -21,11 +21,35 @@ does can be scripted with an [API token](api.md#api-tokens).
 | Metrics | Host charts (CPU and CPU by mode, memory, memory and swap, load, network and each interface when there are several, disk I/O, processes, open files, disk usage) and service charts (CPU, memory and its share of the limit, network, block I/O, PIDs, restarts) for 15 minutes to 7 days; raw ranges keep updating live. The host charts are the [default node's](api.md#choosing-a-node); another node's are on its Fleet page. |
 | Shedding | [Priority Shedding](shedding.md) status, pause/resume, release all, and the policy override (or revert to the configuration file), on the [default node](api.md#choosing-a-node). |
 | Alerts | Alert history (paginated, firing only) and Telegram/Discord/Slack channels: add, enable/disable, minimum severity, replace credentials, send a test, delete. |
-| Settings | Your password and sessions (revoke the others), users, API tokens, registries, Git sources, updates and the audit log. |
+| Settings | Your password and sessions (revoke the others), users and their [roles](#roles), API tokens, registries, Git sources, updates and the audit log. |
 | Updates | Settings page for the [self-update](updates.md): the running and latest versions, the release notes (shown as plain text, never rendered as HTML), **Check now**, **Apply now** (with a confirmation; it also updates the nodes that lag), the last update of this server and its outcome, every node's agent (version and state), and the mode (`automatic`, `notify`, `off`) and maintenance window (UTC). Reading it needs `read`; the actions and the settings need `admin`. A banner on every page announces a newer release and links here. |
 | Registries | Settings page for private container registry credentials (for example a `ghcr.io` token with `read:packages`), shared by every project: list (host, username, last update), add or replace, remove. The agent uses the credential whose host matches the image's registry (`docker.io` for images without one); changes apply at the next deployment. |
 | Git sources | Settings page for [GitHub sources](github.md) (admin): **Connect GitHub** (personal account or an organization), the webhook URL, each connected App with its installations (account, type, repository selection, suspended) and **Install** / **Configure on GitHub**, **Sync** and **Remove**. See [GitHub sources](#github-sources). |
 | Build | One [build](github.md#4-push): status, branch, commit, trigger, duration, image and image id, its error, the live log (Server-Sent Events, followed until the build ends) and links to the deployments of the rollout it started. Reached from a service's build history. |
+
+### Roles
+
+Each user has a role, chosen when they are created (**Viewer** by default) and
+changed with the selector of **Settings → Users**, except one's own:
+
+| Role | Shown |
+|---|---|
+| Viewer | Every page except those that need an administrator, without the controls that change something |
+| Operator | Also start, stop, restart, deploy, build and roll back on a service's page |
+| Administrator | Everything |
+
+What a role cannot do is not shown. The catalog and the settings pages for users,
+API tokens, registries, Git sources and the audit log need an administrator: they
+leave the menus, and opening one by its URL says so without asking the server for
+anything. Everybody keeps **Account** (their own password and sessions) and can
+read **Updates**. Viewers see every project with its logs: read
+[what each role can see](security.md#users-and-sessions) before
+creating one.
+
+Hiding is a convenience: the server checks the role on every request. A changed
+role applies to the user's next request, and the dashboard shows or hides the
+matching controls once they reload it. The last administrator can be neither
+demoted nor deleted.
 
 ### Project display names
 
@@ -115,8 +139,7 @@ Services can be built on the server from a GitHub repository (see
   `KEY=value` per line), build secrets (secret keys) and **Deploy on push**
   (on by default). The image becomes optional. **From GitHub** and the source
   selector are shown only when `GET /api/v1/github` says GitHub sources are
-  enabled and this Control Plane can build (and are hidden when it fails, for
-  example for a non-admin). Choosing **Image** on a GitHub service switches it
+  enabled and this Control Plane can build (and are hidden when it fails). Choosing **Image** on a GitHub service switches it
   back to images.
 - **The service page** shows the source and the last commit, **Deploy latest
   commit** (builds the branch's head, then deploys it), and the build history

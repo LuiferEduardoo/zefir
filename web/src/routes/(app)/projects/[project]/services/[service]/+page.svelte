@@ -38,7 +38,7 @@
 	import { draftFromService, draftToBody, emptyDraft, formatVolume, type DraftErrors } from '#lib/service-form.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
-	import { api } from '#lib/stores/session.svelte.ts';
+	import { api, session } from '#lib/stores/session.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import { onMount } from 'svelte';
 
@@ -74,6 +74,10 @@
 	const secretAction = new Action();
 	const build = new Action();
 
+	/** Deploys, builds, rollbacks and start/stop/restart. */
+	const operator = $derived(session.can('deploy'));
+	/** Configuration, secrets, the webhook and deletion. */
+	const admin = $derived(session.can('admin'));
 	const running = $derived(deployments.some((d) => !isTerminal(d.status)));
 	const gitSource = $derived(service?.source?.type === 'github' ? service.source : null);
 	const building = $derived(anyBuildRunning(builds));
@@ -300,15 +304,17 @@
 	]}
 >
 	{#snippet actions()}
-		<Button busy={control.busy} onclick={() => lifecycle('start')}>{t('workloads.start')}</Button>
-		<Button busy={control.busy} onclick={() => lifecycle('restart')}>{t('workloads.restart')}</Button>
-		<ConfirmButton
-			variant="secondary"
-			busy={control.busy}
-			question={t('workloads.stopQuestion', { name: serviceName })}
-			confirmLabel={t('workloads.stop')}
-			onConfirm={() => lifecycle('stop')}>{t('workloads.stop')}</ConfirmButton
-		>
+		{#if operator}
+			<Button busy={control.busy} onclick={() => lifecycle('start')}>{t('workloads.start')}</Button>
+			<Button busy={control.busy} onclick={() => lifecycle('restart')}>{t('workloads.restart')}</Button>
+			<ConfirmButton
+				variant="secondary"
+				busy={control.busy}
+				question={t('workloads.stopQuestion', { name: serviceName })}
+				confirmLabel={t('workloads.stop')}
+				onConfirm={() => lifecycle('stop')}>{t('workloads.stop')}</ConfirmButton
+			>
+		{/if}
 	{/snippet}
 </PageHeader>
 {#if control.error}<Notice tone="danger">{control.error}</Notice>{/if}
@@ -333,9 +339,11 @@
 		{#if gitSource}
 			<Section title={t('git.buildsTitle')}>
 				{#snippet actions()}
-					<Button variant="primary" busy={build.busy} disabled={building} onclick={() => triggerBuild()}
-						>{t('git.deployLatest')}</Button
-					>
+					{#if operator}
+						<Button variant="primary" busy={build.busy} disabled={building} onclick={() => triggerBuild()}
+							>{t('git.deployLatest')}</Button
+						>
+					{/if}
 				{/snippet}
 				<GitSourceSummary source={gitSource} lastBuild={builds[0] ?? service.last_build ?? null} />
 				{#if building}<Notice>{t('git.buildRunning')}</Notice>{/if}
@@ -345,32 +353,34 @@
 					repository={gitSource.repository}
 					service={{ project: projectName, name: serviceName }}
 					busy={build.busy}
-					onRedeploy={(b) => triggerBuild(b.commit.sha)}
+					onRedeploy={operator ? (b) => triggerBuild(b.commit.sha) : undefined}
 				/>
 			</Section>
 		{/if}
 
-		<Section title={t('workloads.deploy')}>
-			<form class="deploy" onsubmit={triggerDeploy}>
-				<label class="sr-only" for="deploy-image">{t('workloads.image')}</label>
-				<input id="deploy-image" class="mono" spellcheck="false" bind:value={image} placeholder={service.image} />
-				<Button type="submit" variant="primary" busy={deploy.busy} disabled={running || !image.trim()}>{t('workloads.deploy')}</Button>
-				<ConfirmButton
-					variant="secondary"
-					busy={deploy.busy}
-					disabled={running || releases.length < 2}
-					question={t('workloads.rollBackPreviousQuestion')}
-					confirmLabel={t('workloads.rollBack')}
-					onConfirm={() => rollback()}>{t('workloads.rollBack')}</ConfirmButton
-				>
-			</form>
-			{#if (service.instances?.length ?? 0) > 1}
-				<TargetsPicker
-					nodes={service.instances?.map((i) => i.node) ?? []}
-					bind:selected={targetNodes}
-					bind:tags={targetTags}
-					error={targetsError}
-				/>
+		<Section title={operator ? t('workloads.deploy') : t('nav.deployments')}>
+			{#if operator}
+				<form class="deploy" onsubmit={triggerDeploy}>
+					<label class="sr-only" for="deploy-image">{t('workloads.image')}</label>
+					<input id="deploy-image" class="mono" spellcheck="false" bind:value={image} placeholder={service.image} />
+					<Button type="submit" variant="primary" busy={deploy.busy} disabled={running || !image.trim()}>{t('workloads.deploy')}</Button>
+					<ConfirmButton
+						variant="secondary"
+						busy={deploy.busy}
+						disabled={running || releases.length < 2}
+						question={t('workloads.rollBackPreviousQuestion')}
+						confirmLabel={t('workloads.rollBack')}
+						onConfirm={() => rollback()}>{t('workloads.rollBack')}</ConfirmButton
+					>
+				</form>
+				{#if (service.instances?.length ?? 0) > 1}
+					<TargetsPicker
+						nodes={service.instances?.map((i) => i.node) ?? []}
+						bind:selected={targetNodes}
+						bind:tags={targetTags}
+						error={targetsError}
+					/>
+				{/if}
 			{/if}
 			{#if running}<Notice>{t('workloads.deploymentInProgress')}</Notice>{/if}
 			{#if service.shed}
@@ -383,12 +393,12 @@
 		</Section>
 
 		<Section title={t('workloads.releases')}>
-			<ReleaseList {releases} busy={deploy.busy} onRollback={(r) => rollback(r)} />
+			<ReleaseList {releases} busy={deploy.busy} onRollback={operator ? (r) => rollback(r) : undefined} />
 		</Section>
 
 		<Section title={t('workloads.configuration')}>
 			{#snippet actions()}
-				{#if !editing}<Button onclick={startEditing}>{t('common.edit')}</Button>{/if}
+				{#if admin && !editing}<Button onclick={startEditing}>{t('common.edit')}</Button>{/if}
 			{/snippet}
 			{#if editing}
 				<ServiceForm
@@ -433,41 +443,43 @@
 				scope="service"
 				busy={secretAction.busy}
 				error={secretAction.error}
-				onSet={setSecret}
-				onDelete={deleteSecret}
+				onSet={admin ? setSecret : undefined}
+				onDelete={admin ? deleteSecret : undefined}
 			/>
 		</Section>
 
-		<Section title={t('workloads.deployWebhook')}>
-			<p class="small muted">
-				{t('workloads.webhookHintBefore')} <code>/api/v1/hooks/deploy/{projectName}/{serviceName}</code>.
-				{t('workloads.webhookHintAfter')}
-			</p>
-			{#if webhookSecret}
-				<SecretOnce label={t('workloads.webhookSigningSecret')} value={webhookSecret} onDone={() => (webhookSecret = null)} />
-			{:else}
+		{#if admin}
+			<Section title={t('workloads.deployWebhook')}>
+				<p class="small muted">
+					{t('workloads.webhookHintBefore')} <code>/api/v1/hooks/deploy/{projectName}/{serviceName}</code>.
+					{t('workloads.webhookHintAfter')}
+				</p>
+				{#if webhookSecret}
+					<SecretOnce label={t('workloads.webhookSigningSecret')} value={webhookSecret} onDone={() => (webhookSecret = null)} />
+				{:else}
+					<div>
+						<ConfirmButton
+							variant="secondary"
+							busy={control.busy}
+							question={t('workloads.rotateWebhookQuestion')}
+							confirmLabel={t('workloads.rotate')}
+							onConfirm={rotateWebhookSecret}>{t('workloads.rotateWebhookSecret')}</ConfirmButton
+						>
+					</div>
+				{/if}
+			</Section>
+
+			<Section title={t('workloads.dangerZone')}>
 				<div>
 					<ConfirmButton
-						variant="secondary"
 						busy={control.busy}
-						question={t('workloads.rotateWebhookQuestion')}
-						confirmLabel={t('workloads.rotate')}
-						onConfirm={rotateWebhookSecret}>{t('workloads.rotateWebhookSecret')}</ConfirmButton
+						question={t('workloads.deleteServiceQuestion', { name: serviceName })}
+						confirmLabel={t('workloads.deleteService')}
+						onConfirm={deleteService}>{t('workloads.deleteService')}</ConfirmButton
 					>
 				</div>
-			{/if}
-		</Section>
-
-		<Section title={t('workloads.dangerZone')}>
-			<div>
-				<ConfirmButton
-					busy={control.busy}
-					question={t('workloads.deleteServiceQuestion', { name: serviceName })}
-					confirmLabel={t('workloads.deleteService')}
-					onConfirm={deleteService}>{t('workloads.deleteService')}</ConfirmButton
-				>
-			</div>
-		</Section>
+			</Section>
+		{/if}
 	{/if}
 </AsyncState>
 

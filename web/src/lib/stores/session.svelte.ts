@@ -5,7 +5,8 @@
 
 import { ApiError, createClient } from '../api/client.ts';
 import { makeApi } from '../api/endpoints.ts';
-import type { Principal } from '../api/types.ts';
+import type { Principal, Scope } from '../api/types.ts';
+import { allows } from '../scopes.ts';
 
 /** Outcome of `session.ensure()`. */
 export type SessionState = 'authenticated' | 'anonymous' | 'setup';
@@ -22,6 +23,14 @@ class Session {
 
 	get csrfToken(): string | null {
 		return this.principal?.csrf_token ?? null;
+	}
+
+	/**
+	 * Whether the user may do what needs `scope`: the one check pages use to
+	 * show an action. Hiding is a convenience; the server decides.
+	 */
+	can(scope: Scope): boolean {
+		return allows(this.principal?.scopes ?? [], scope);
 	}
 
 	set(principal: Principal): void {

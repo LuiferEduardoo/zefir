@@ -60,6 +60,9 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 - **Placement** by node name or tags; **rollouts** deploy a service to all of its nodes at once, with per-node results.
 - **Unified fleet view**: per-node metrics, health, shedding and logs, in the dashboard and the CLI (`--node`, `deploy --target`).
 
+### Users
+- **Roles**: viewer, operator (deploys and restarts) or administrator, for every project; a user's API tokens never exceed their role. See [docs/dashboard.md](docs/dashboard.md#roles).
+
 ### Self-update
 - **Updates itself like Coolify**: the Control Plane watches the GitHub releases, shows the new version and its notes in the dashboard (`notify`, the default), or applies it inside a daily maintenance window (`automatic`).
 - **Privilege-separated**: the hardened services only write the requested version to a file; a small root oneshot unit re-downloads the release, verifies `SHA256SUMS`, swaps the binaries atomically, restarts Zefir and **rolls back automatically** if it is not healthy. Your containers keep running.

@@ -69,7 +69,9 @@
 		/>
 	</div>
 	{#if error}<Notice tone="danger">{error}</Notice>{/if}
-	<div><Button type="submit" variant="primary" {busy} {disabled}>{t('updates.save')}</Button></div>
+	{#if !disabled}
+		<div><Button type="submit" variant="primary" {busy}>{t('updates.save')}</Button></div>
+	{/if}
 </form>
 
 <style>
