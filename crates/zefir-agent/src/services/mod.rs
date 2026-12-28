@@ -520,11 +520,11 @@ impl ServiceManager {
         def: &ServiceDefinition,
         target: RouteTarget,
     ) -> Result<ProxyRoute, AgentError> {
-        Ok(ProxyRoute {
-            id: self.route_id(def)?,
-            hosts: def.domains.iter().map(|d| d.hostname.clone()).collect(),
+        Ok(ProxyRoute::new(
+            self.route_id(def)?,
+            def.domains.iter().map(|d| d.hostname.clone()).collect(),
             target,
-        })
+        ))
     }
 
     /// The route of a service whose live instance is `live`, proxying to it

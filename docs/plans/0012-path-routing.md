@@ -26,8 +26,8 @@ frontend cannot share `shop.example`. What exists (read on 2026-12-28, commit
 **A defect this plan fixes.** The dashboard's host is refused only when a domain
 *equals* it. A service on `*.example.com` published before the dashboard's route
 is created (after Caddy lost its configuration, for example) stands first in the
-list and receives the traffic of `zefir.example.com`. Found by reading the code,
-not reproduced.
+list and receives the traffic of `zefir.example.com`. Found by reading the code
+and reproduced against a real Caddy in unit 1.
 
 ### Checked in Caddy
 
@@ -291,6 +291,5 @@ useful alone. No unit can lose a path silently: until unit 5 nothing accepts one
 ## Not verified
 
 - An ACME certificate for a shared host: only the internal issuer was tried.
-- The wildcard and dashboard defect: unit 1 starts with a failing test.
 - A real remote node running an older agent: covered by tests that decode with the
   previous schema.

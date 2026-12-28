@@ -8,7 +8,7 @@ use std::num::NonZeroU16;
 use std::time::Duration;
 
 use serde_json::json;
-use zefir_adapters::caddy::CaddyGateway;
+use zefir_adapters::caddy::{CaddyGateway, HostRoute};
 use zefir_adapters::test_support::{TestScope, WHOAMI, wait_for_https};
 use zefir_domain::ports::{
     ContainerRuntime, ContainerSpec, Labels, NetworkAttachment, NetworkSpec, ProxyError,
@@ -289,6 +289,58 @@ async fn admin_api_over_a_unix_socket() {
                 .unwrap_or_default();
             assert!(published.is_empty(), "{published:?}");
             scope.runtime.remove_container(&name, true).await.unwrap();
+        })
+        .await;
+}
+
+/// A service on `*.zefir.test` whose route was published first (Caddy lost its
+/// configuration, say) must not take the traffic of the dashboard's host.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_wildcard_service_never_takes_the_dashboard_host() {
+    TestScope::new()
+        .run(async |scope| {
+            scope.ensure_image(WHOAMI).await;
+            let edge = scope.naming.edge_network();
+            scope
+                .runtime
+                .ensure_network(&NetworkSpec {
+                    name: edge.clone(),
+                    internal: false,
+                    labels: Labels::new(),
+                })
+                .await
+                .unwrap();
+            let caddy = scope.start_caddy(&edge).await;
+            let gateway = CaddyGateway::new(caddy.gateway_config(&scope.naming)).unwrap();
+            gateway.bootstrap().await.unwrap();
+            let service = start_whoami(scope, &edge, "service").await;
+            let dashboard = start_whoami(scope, &edge, "dashboard").await;
+
+            let id = RouteId::new(format!("{}wild", scope.naming.route_prefix())).unwrap();
+            gateway
+                .upsert_route(&ProxyRoute::new(
+                    id,
+                    vec![Hostname::new("*.zefir.test").unwrap()],
+                    RouteTarget::Upstreams(vec![service]),
+                ))
+                .await
+                .unwrap();
+            let route = HostRoute {
+                id: "zefir-dashboard".into(),
+                hosts: vec![Hostname::new("panel.zefir.test").unwrap()],
+                dial: dashboard.dial(),
+                response_headers: vec![],
+            };
+            gateway.ensure_host_route(&route).await.unwrap();
+
+            wait_for_https(caddy.https_port, "other.zefir.test", |s, b| {
+                s == 200 && b.contains("Name: service")
+            })
+            .await;
+            let (_, body) =
+                wait_for_https(caddy.https_port, "panel.zefir.test", |s, _| s == 200).await;
+            assert!(body.contains("Name: dashboard"), "{body}");
         })
         .await;
 }

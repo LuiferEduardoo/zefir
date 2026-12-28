@@ -90,13 +90,22 @@ pub enum RouteTarget {
 pub struct ProxyRoute {
     /// Stable route id.
     pub id: RouteId,
-    /// Hostnames matched by the route (at least one).
+    /// Hostnames matched by the route (at least one), exact ones before
+    /// wildcards and then by name (see [`Self::new`]).
     pub hosts: Vec<Hostname>,
     /// What to do with matching requests.
     pub target: RouteTarget,
 }
 
 impl ProxyRoute {
+    /// A route with its hosts in the order they are compared and written, so
+    /// two routes for the same hosts are equal.
+    #[must_use]
+    pub fn new(id: RouteId, mut hosts: Vec<Hostname>, target: RouteTarget) -> Self {
+        hosts.sort_by(|a, b| (a.is_wildcard(), a).cmp(&(b.is_wildcard(), b)));
+        Self { id, hosts, target }
+    }
+
     /// Checks the route is routable.
     ///
     /// # Errors
@@ -130,8 +139,9 @@ pub struct ObservedRoute {
     /// The route's id.
     pub id: RouteId,
     /// The route, when its contents are exactly what [`ProxyGateway::upsert_route`]
-    /// writes; `None` when they are anything else (edited by hand, or written in
-    /// another form).
+    /// writes, where it writes them; `None` when they are anything else (edited
+    /// by hand, written in another form, or standing behind a less specific
+    /// route).
     pub route: Option<ProxyRoute>,
 }
 
@@ -242,6 +252,17 @@ mod tests {
         for bad in ["", "a/b", "A", "a b", "a..b"] {
             assert!(RouteId::new(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn hosts_have_one_order() {
+        let host = |h: &str| Hostname::new(h).unwrap();
+        let route = ProxyRoute::new(
+            RouteId::new("zefir-svc-shop--api").unwrap(),
+            vec![host("*.a.com"), host("b.com"), host("a.com")],
+            RouteTarget::Maintenance,
+        );
+        assert_eq!(route.hosts, [host("a.com"), host("b.com"), host("*.a.com")]);
     }
 
     #[test]

@@ -55,7 +55,7 @@ production; tests use `zefir-test-<random>`):
 | Edge network | `zefir-edge` |
 | Project network | `zefir-p-<project>` |
 | Service container | `zefir-<project>--<service>` (blue-green candidates add `-<instance>` in M2) |
-| Caddy route `@id` | `zefir-svc-<project>--<service>` |
+| Caddy route `@id` | `zefir-svc-<project>--<service>`, and `…:1`, `…:2` when the service needs several |
 
 Project and service names are slugs of at most 20 characters without `--`, so the
 double hyphen is an unambiguous separator and every container name stays a valid
@@ -131,7 +131,7 @@ issuer can be `{"module": "internal"}` (Caddy's local CA).
 
 ### Routes
 
-Each service with domains gets one route, identified by `@id`:
+Each service with domains gets a route, identified by `@id`:
 
 ```json
 {
@@ -148,14 +148,30 @@ response: `static_response` with status `503`, `Retry-After: 30`.
 | Operation | Admin API calls |
 |---|---|
 | Bootstrap | `GET /config/`, then `POST /load` only if something changed |
-| Upsert route | `GET /id/<id>`; `PATCH /id/<id>` if it exists, else `PUT …/routes/0` (wildcard hosts: `POST …/routes`, appended) |
-| Remove route | `DELETE /id/<id>` (missing route = success) |
-| Switch upstreams | `GET /id/<id>/handle/0` (must be `reverse_proxy`), then `PATCH /id/<id>/handle/0/upstreams` |
+| Upsert or remove a service's routes, switch its upstreams | `GET …/servers/zefir/routes`, then `PATCH …/routes` with the whole new list, only if it changed |
 | List routes (ids, or ids and contents) | `GET /config/apps/http/servers/zefir/routes`, filtered by the `zefir-svc-` prefix |
 
-Specific hostnames are inserted at the head of the route list and wildcard hostnames
-at the tail, so `api.example.com` wins over `*.example.com`. Routes whose `@id` does
-not start with the managed prefix are never listed, modified or removed.
+A change of a route sends the `Etag` it read back as `If-Match`: if the Control
+Plane, the agent, a migration or a person changed the list in between, Caddy
+answers `412` and Zefir computes the change again on the new list (up to 5
+times), so nobody's change is lost.
+
+#### Order
+
+Caddy uses the first route that matches, so every write puts the whole list in
+this order, whatever service was deployed last:
+
+1. service routes for exact hostnames;
+2. every route that is not a service's (the dashboard, a migration's fallback,
+   your own), in the order they have;
+3. service routes for wildcard hostnames.
+
+So `api.example.com` wins over `*.example.com`, and a service on `*.example.com`
+never receives the traffic of the dashboard's host. A service with both kinds of
+hostname gets a second Caddy route, `zefir-svc-shop--api:1`, with the same
+handler. Routes whose `@id` does not start with the managed prefix are never
+listed, modified or removed, but one you add for a hostname of a service is only
+reached if that service has no route for it.
 
 ### Route keeper
 
@@ -169,7 +185,7 @@ seconds:
 
 1. One `GET …/servers/zefir/routes` (`ProxyGateway::list_routes`): the managed
    routes and their contents. A route whose JSON is not exactly what Zefir
-   writes (a hand edit) counts as different.
+   writes (a hand edit), or that is out of [order](#order), counts as different.
 2. For every service of the node, the route it should have, exactly as a route
    sync would write it: to its live container (the current blue/green colour),
    the `503` maintenance response when it is stopped, shed or never deployed,
@@ -192,8 +208,7 @@ a service the agent does not know is left alone. The Docker integration test
 the proxying, maintenance and shed routes come back.
 
 Two routes of Zefir's own live outside that prefix (`CaddyGateway::upsert_host_route`:
-`GET /id/<id>`, nothing sent when it is already as wanted, otherwise `PATCH` or
-appended with `POST …/routes`):
+nothing is sent when it is already as wanted and in [order](#order)):
 
 - `zefir-dashboard`: the Control Plane's dashboard and API on the host of
   `auth.public_url` (`[dashboard] publish`, see
@@ -217,7 +232,8 @@ image of the tests (`zefir_adapters::test_support::CADDY`).
 
 ### Atomic upstream switching
 
-`PATCH /id/<id>/handle/0/upstreams` replaces the upstream list in a single config
+A cutover replaces the upstreams of every route of the service with one `PATCH`
+of the route list, a single config
 change. Caddy builds the new config and swaps it in; requests already in flight
 finish on the previous upstream. This is the cut-over primitive of the blue-green
 deploys in M2 (start candidate → probe → switch → drain old). It is covered by the
