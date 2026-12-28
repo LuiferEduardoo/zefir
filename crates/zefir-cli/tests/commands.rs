@@ -2386,3 +2386,162 @@ fn the_secret_key_of_a_destination_is_not_an_argument() {
     .unwrap_err();
     assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
 }
+
+fn compose_preview(digest: Option<&str>) -> Value {
+    json!({
+        "project": "shop", "digest": digest, "conflicts": [], "hidden_findings": 0,
+        "findings": [{ "level": "note", "code": "order-inferred", "service": "web", "line": 2,
+                       "params": {}, "message": "deployed after `db`\u{1b}[31m" }],
+        "services": [{
+            "name": "web", "image": "acme/web:1", "port": 3000, "domains": ["shop.example"],
+            "depends_on": ["db"],
+            "variables": [
+                { "name": "DB_PASS", "secret": true, "value": null },
+                { "name": "LEVEL", "secret": false, "value": "info" }
+            ],
+            "volumes": [{ "source": "shop--data", "target": "/data", "read_only": false }]
+        }],
+        "deploy_order": [["db"], ["web"]],
+        "env_files": [{ "path": "./web.env", "required": true, "supplied": false }]
+    })
+}
+
+#[tokio::test]
+async fn compose_import_sends_what_was_previewed_and_follows() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("compose.yml");
+    std::fs::write(&file, "services: {}\n").unwrap();
+    std::fs::write(dir.path().join(".env"), "DB_PASS=hunter2\n").unwrap();
+    std::fs::write(dir.path().join("web.env"), "LEVEL=info\n").unwrap();
+    let mock = Mock::new();
+    mock.on(
+        "POST",
+        "/compose/preview",
+        vec![Reply::json(200, &compose_preview(Some("d1g3st")))],
+    )
+    .on(
+        "POST",
+        "/compose/import",
+        vec![Reply::json(
+            201,
+            &json!({
+                "project": { "name": "shop", "display_name": "Shop", "created_at": 0 },
+                "services": [service("s1", "web", "acme/web:1")],
+                "deploy_order": [["web"]]
+            }),
+        )],
+    )
+    .on(
+        "GET",
+        "/projects/shop/services/web/deployments",
+        vec![Reply::json(
+            200,
+            &json!([deployment("d1", "succeeded", true, None)]),
+        )],
+    );
+    let url = mock.start().await;
+    let out = run(
+        &url,
+        &[
+            "compose",
+            "import",
+            file.to_str().unwrap(),
+            "shop",
+            "--name",
+            "Shop",
+            "--domain",
+            "web=shop.example",
+            "--domain",
+            "web=shop.example/api",
+            "--port",
+            "web=3000",
+            "--probe-port",
+            "db=0",
+            "--secret",
+            "web/A",
+            "--plain",
+            "web/B",
+            "--empty-volume",
+            "./media",
+            "--allow-host-path",
+            "/srv/media",
+            "--with-profile",
+            "dev",
+            "--node",
+            "edge-1",
+            "--yes",
+            "--follow",
+            "--poll-interval",
+            "1ms",
+        ],
+    )
+    .await;
+    let text = out.ok();
+    for expected in [
+        "deployed after `db`\u{fffd}[31m",
+        "(secret)",
+        "shop--data",
+        "Deployed in this order: db → web.",
+        "Every service of shop is deployed.",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    assert!(!text.contains('\u{1b}'), "{text}");
+    assert!(out.err.contains("Variables read from: .env, ./web.env"));
+    assert!(!format!("{text}{}", out.err).contains("hunter2"));
+
+    let previews = mock.requests_to("POST", "/compose/preview");
+    assert_eq!(previews.len(), 2, "again once the env files are known");
+    let mut expected = json!({
+        "project": "shop", "display_name": "Shop", "node": "edge-1",
+        "file": "services: {}\n", "env": "DB_PASS=hunter2\n",
+        "env_files": { "./web.env": "LEVEL=info\n" },
+        "profiles": ["dev"], "empty_volumes": ["./media"], "host_paths": ["/srv/media"],
+        "services": {
+            "web": { "domains": ["shop.example", "shop.example/api"], "port": 3000,
+                     "secrets": { "A": true, "B": false } },
+            "db": { "probe_port": 0 }
+        }
+    });
+    let sent: Value = serde_json::from_str(&previews[1].body).unwrap();
+    assert_eq!(sent, expected);
+    let import = &mock.requests_to("POST", "/compose/import")[0];
+    expected["digest"] = json!("d1g3st");
+    let sent: Value = serde_json::from_str(&import.body).unwrap();
+    assert_eq!(sent, expected);
+}
+
+#[tokio::test]
+async fn compose_never_imports_a_file_with_problems() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("compose.yml");
+    std::fs::write(&file, "services: {}\n").unwrap();
+    let mut preview = compose_preview(None);
+    preview["findings"][0]["level"] = json!("blocker");
+    preview["conflicts"] = json!(["project `shop` already exists"]);
+    preview["env_files"] = json!([]);
+    let mock = Mock::new();
+    mock.on("POST", "/compose/preview", vec![Reply::json(200, &preview)]);
+    let url = mock.start().await;
+    let file = file.to_str().unwrap();
+    for args in [
+        &["compose", "import", file, "shop", "--yes"][..],
+        &["compose", "preview", file, "--project", "shop"],
+        &["--json", "compose", "preview", file, "--project", "shop"],
+    ] {
+        let out = run(&url, args).await;
+        assert!(out.failure().contains("2 problem(s)"), "{}", out.failure());
+        assert!(out.out.contains("already exists"), "{}", out.out);
+    }
+    assert!(mock.requests_to("POST", "/compose/import").is_empty());
+
+    for wrong in [
+        ["--domain", "shop.example"],
+        ["--port", "web=many"],
+        ["--secret", "KEY"],
+        ["--env-file", "x"],
+    ] {
+        let out = run(&url, &["compose", "preview", file, wrong[0], wrong[1]]).await;
+        assert!(out.failure().contains(wrong[0]), "{}", out.failure());
+    }
+}

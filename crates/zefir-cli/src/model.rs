@@ -923,3 +923,82 @@ pub struct Connection {
     #[serde(default)]
     pub url_secret: Option<String>,
 }
+
+/// The preview of a Docker Compose file.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ComposePreview {
+    /// Names the plan for the import; absent if it cannot be imported.
+    pub digest: Option<String>,
+    /// What is in the way outside of the file.
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+    /// What there is to say about the file.
+    #[serde(default)]
+    pub findings: Vec<ComposeFinding>,
+    /// Findings that were left out.
+    #[serde(default)]
+    pub hidden_findings: usize,
+    /// The services it becomes.
+    #[serde(default)]
+    pub services: Vec<ComposeService>,
+    /// Service names by level.
+    #[serde(default)]
+    pub deploy_order: Vec<Vec<String>>,
+    /// The env files it names.
+    #[serde(default)]
+    pub env_files: Vec<ComposeEnvFile>,
+}
+
+/// Something the server says about a Compose file.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ComposeFinding {
+    /// `blocker`, `warning` or `note`.
+    pub level: String,
+    /// The service it is about.
+    pub service: Option<String>,
+    /// The line of the file.
+    pub line: Option<usize>,
+    /// The English text.
+    pub message: String,
+}
+
+/// An env file a Compose file names.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ComposeEnvFile {
+    /// Its path, as in the file.
+    pub path: String,
+}
+
+/// A service of a [`ComposePreview`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct ComposeService {
+    /// Name.
+    pub name: String,
+    /// Image.
+    pub image: Option<String>,
+    /// The port it listens on.
+    pub port: Option<u16>,
+    /// Domains.
+    #[serde(default)]
+    pub domains: Vec<String>,
+    /// Services deployed before it.
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    /// Its variables.
+    #[serde(default)]
+    pub variables: Vec<ComposeVariable>,
+    /// Its volumes.
+    #[serde(default)]
+    pub volumes: Vec<Volume>,
+}
+
+/// A variable of a [`ComposeService`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct ComposeVariable {
+    /// Name.
+    pub name: String,
+    /// Whether it is stored as a sealed secret.
+    pub secret: bool,
+    /// Its value, unless it may be a credential.
+    pub value: Option<String>,
+}

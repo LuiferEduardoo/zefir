@@ -373,7 +373,7 @@ a blocker. The preview returns `digest` only without blockers.
 
 `zefir compose preview FILE` and `zefir compose import FILE PROJECT` with `--domain
 web=shop.example`, `--port web=3000`, `--secret web/VAR`, `--plain web/VAR`,
-`--empty-volume ./media`, `--allow-host-path /srv/media`, `--profile`, `--node`, `--follow`.
+`--empty-volume ./media`, `--allow-host-path /srv/media`, `--with-profile`, `--node`, `--follow`.
 `import` shows the preview and asks; `--yes` skips the question, never a blocker.
 
 `.env` and the named env files are read from the directory of the Compose file and listed.
@@ -485,6 +485,8 @@ Both on 2026-12-28:
   entrypoint is the program itself gets `sh` as an argument, and has no such fix.
 - **A database image that runs a client** gets no probe. The Docker test found it: its worker with
   the PostgreSQL image waited for port 5432 until the deployment failed.
+- **`--with-profile`** in the CLI, where `--profile` already chooses the server. `--probe-port` and
+  `--env-file` complete the flags.
 
 ## Not verified
 

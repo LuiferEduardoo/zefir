@@ -7,7 +7,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use super::{Ctx, body};
-use crate::cli::{CatalogCommand, CatalogDeployArgs};
+use crate::cli::{CatalogCommand, CatalogDeployArgs, FollowArgs};
 use crate::client::decode;
 use crate::error::CliError;
 use crate::model::{Deployment, Instantiation, Template};
@@ -193,7 +193,7 @@ async fn deploy(ctx: &mut Ctx<'_>, args: &CatalogDeployArgs) -> Result<(), CliEr
         ctx.out.flush()?;
     }
     if args.follow.follow {
-        follow(ctx, &created, args).await?;
+        follow(ctx, &created, &args.follow).await?;
     } else if !ctx.json {
         writeln!(
             ctx.out,
@@ -204,10 +204,10 @@ async fn deploy(ctx: &mut Ctx<'_>, args: &CatalogDeployArgs) -> Result<(), CliEr
 }
 
 /// Waits until every service has a succeeded deployment, or one fails.
-async fn follow(
+pub(super) async fn follow(
     ctx: &mut Ctx<'_>,
     created: &Instantiation,
-    args: &CatalogDeployArgs,
+    args: &FollowArgs,
 ) -> Result<(), CliError> {
     let started = Instant::now();
     let project = created.project.name.as_str();
@@ -255,7 +255,7 @@ async fn follow(
             }
             return Ok(());
         }
-        if let Some(timeout) = args.follow.timeout
+        if let Some(timeout) = args.timeout
             && started.elapsed() >= timeout
         {
             return Err(CliError::Failed(format!(
@@ -263,6 +263,6 @@ async fn follow(
                 timeout.as_secs()
             )));
         }
-        tokio::time::sleep(args.follow.poll_interval).await;
+        tokio::time::sleep(args.poll_interval).await;
     }
 }

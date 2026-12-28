@@ -9,8 +9,11 @@ and the reason, instead of starting an application that quietly runs without its
 configuration or as another user. Many published files therefore need an edit:
 deleting a line is how you accept losing it.
 
-The API has `POST /api/v1/compose/preview` and `/compose/import` (see
-[api](api.md#docker-compose-import)).
+- From the CLI: `zefir compose preview compose.yml`, then
+  `zefir compose import compose.yml shop --domain web=shop.example`
+  (see [cli](cli.md#compose)).
+- Through the API: `POST /api/v1/compose/preview` and `/compose/import`
+  (see [api](api.md#docker-compose-import)).
 
 It needs the `admin` role: the file decides images, mounts and secrets.
 

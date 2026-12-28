@@ -169,6 +169,9 @@ pub enum Command {
     /// project.
     #[command(subcommand)]
     Catalog(CatalogCommand),
+    /// Import a Docker Compose file as a new project (admin).
+    #[command(subcommand)]
+    Compose(ComposeCommand),
     /// Show the health of every monitored service, or of one.
     Health(HealthArgs),
     /// Show host or service metrics over a time range.
@@ -615,6 +618,86 @@ pub struct CatalogDeployArgs {
     /// Following the deployments.
     #[command(flatten)]
     pub follow: FollowArgs,
+}
+
+/// `zefir compose …`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum ComposeCommand {
+    /// Show what a Docker Compose file would become, creating nothing. Fails if
+    /// the file cannot be imported as it is.
+    Preview {
+        /// The file and the decisions about it.
+        #[command(flatten)]
+        file: ComposeFileArgs,
+        /// Name (slug) of the project [default: the file's directory].
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Create a new project from a Docker Compose file and deploy its services
+    /// in order. Shows the preview and asks first.
+    Import(ComposeImportArgs),
+}
+
+/// `zefir compose import`.
+#[derive(Debug, Clone, Args)]
+pub struct ComposeImportArgs {
+    /// The file and the decisions about it.
+    #[command(flatten)]
+    pub file: ComposeFileArgs,
+    /// Name (slug) of the project to create; it must not exist.
+    pub project: String,
+    /// Display name of the project.
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Do not ask before creating the project.
+    #[arg(long, short)]
+    pub yes: bool,
+    /// Following the deployments.
+    #[command(flatten)]
+    pub follow: FollowArgs,
+}
+
+/// A Compose file and the decisions about it.
+#[derive(Debug, Clone, Args)]
+pub struct ComposeFileArgs {
+    /// The Compose file. `.env` and the env files it names are read from its
+    /// directory.
+    pub file: PathBuf,
+    /// A domain of a service, as `service=host` or `service=host/path`
+    /// (repeatable).
+    #[arg(long = "domain", short, value_name = "SERVICE=DOMAIN")]
+    pub domains: Vec<String>,
+    /// The port a service listens on, as `service=port` (repeatable).
+    #[arg(long = "port", value_name = "SERVICE=PORT")]
+    pub ports: Vec<String>,
+    /// The port that tells whether a service is ready, as `service=port`; 0 for
+    /// none (repeatable).
+    #[arg(long = "probe-port", value_name = "SERVICE=PORT")]
+    pub probe_ports: Vec<String>,
+    /// Store a variable as a sealed secret (repeatable).
+    #[arg(long = "secret", value_name = "SERVICE/VARIABLE")]
+    pub secrets: Vec<String>,
+    /// Store a variable in plain text although it looks like a credential
+    /// (repeatable).
+    #[arg(long = "plain", value_name = "SERVICE/VARIABLE")]
+    pub plain: Vec<String>,
+    /// Replace a relative path of the file by a volume that starts empty
+    /// (repeatable).
+    #[arg(long = "empty-volume", value_name = "PATH")]
+    pub empty_volumes: Vec<String>,
+    /// Let the services use this path of the server (repeatable).
+    #[arg(long = "allow-host-path", value_name = "PATH")]
+    pub host_paths: Vec<String>,
+    /// Import the services of a profile of the file too (repeatable).
+    #[arg(long = "with-profile", value_name = "NAME")]
+    pub profiles: Vec<String>,
+    /// Read an env file the Compose file names (or `.env`) from another path
+    /// (repeatable).
+    #[arg(long = "env-file", value_name = "NAME=PATH")]
+    pub env_files: Vec<String>,
+    /// Place every service on this node [default: the default node].
+    #[arg(long, value_name = "NAME")]
+    pub node: Option<String>,
 }
 
 /// `zefir registries …`.
