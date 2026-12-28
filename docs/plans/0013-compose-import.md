@@ -1,6 +1,6 @@
 # 0013 — Docker Compose import
 
-**Status: PROPOSED (2026-12-28). The owner approved the scope below; the design is not approved yet and nothing is implemented. Last of four plans: user roles (0010), database backups (0011), path routing (0012), Docker Compose import. Stacked on 0012 (`feat/path-routing`).**
+**Status: APPROVED (2026-12-28) by the owner, scope and design, including host paths confirmed one by one and the coverage of the first version (see [Decided by the owner](#decided-by-the-owner)). Last of four plans: user roles (0010), database backups (0011), path routing (0012), Docker Compose import. Stacked on 0012 (`feat/path-routing`).**
 
 ## Context
 
@@ -277,7 +277,7 @@ reachable from outside.
 
 ### YAML
 
-**[`saphyr-parser`](https://crates.io/crates/saphyr-parser) 0.5**, which yields events, and
+**[`saphyr-parser`](https://crates.io/crates/saphyr-parser) 0.4.1**, which yields events, and
 about 150 lines of ours to build the tree. State on 2026-12-28:
 
 | Crate | Finding |
@@ -287,10 +287,12 @@ about 150 lines of ours to build the tree. State on 2026-12-28:
 | `yaml-rust` | RUSTSEC-2024-0320, unmaintained |
 | `serde_yaml_ng`, `serde_norway` | No release since 2024 |
 | `serde-saphyr` 3.2 | Active, with budgets, duplicate and merge keys. A third major version this month, and it maps to Rust types: lines, tags and unquoted numbers need extra work |
-| **`saphyr-parser` 0.5** | Active, no advisory, MIT or Apache-2.0, Rust 1.85, two small dependencies |
+| **`saphyr-parser` 0.4.1** | Active, no advisory, MIT or Apache-2.0, Rust 1.85, two small dependencies |
 
-There is no `deny.toml` in the repository; the licence matches ours. Version 0.5.0 is two
-days old and the project breaks its API between minor versions: only one module touches it.
+There is no `deny.toml` in the repository; the licence matches ours. The version is pinned to
+0.4.1, out since 2026-11-25: 0.5.0 is two days old, too young to trust as a dependency, and what
+it adds (a configurable depth and fixes to its own tree loader) is not used here. The project
+breaks its API between minor versions, so only one module touches it.
 
 Rules of our tree:
 
@@ -302,7 +304,10 @@ Rules of our tree:
 
 A prototype read all 26 files (the largest, Dify, 2 988 nodes in 7 ms in a debug build) and
 stopped an alias bomb, 100 000 nested brackets, 700 nested mappings, a self-reference, a
-duplicate key and a second document, each within 50 ms.
+duplicate key and a second document, each within 50 ms. It gave the same answers with 0.5.0 and
+0.4.1. With 0.4.1 it was also given 250 KB of nested sequences, explicit keys, flow mappings,
+comments, tags and one long scalar (under 25 ms each) and 15 000 anchors (0.5 s in a debug build,
+stopped by the node limit), so parsing runs outside the async threads.
 
 ### Limits
 
@@ -448,13 +453,15 @@ New `docs/compose.md` (what is accepted, how to fix each blocker, secrets, volum
 Each unit builds, passes the tests and carries its own tests and docs. Nothing reaches users
 before unit 4.
 
-## For the owner to decide
+## Decided by the owner
 
-1. **Host paths.** Proposed: allowed after confirming each one, within `BindPolicy`. The
-   alternative, refusing them all, is safer against a copied file but blocks media libraries.
-2. **Coverage.** Proposed: ship with about 4 of 10 published files accepted without editing the
-   text, and decide on configuration files, `entrypoint` and `user` afterwards with real use.
-   The alternative is to add those fields first, which touches the protocol and old agents.
+Both on 2026-12-28:
+
+1. **Host paths** are allowed within `BindPolicy`, after confirming each exact path. Refusing
+   them all would be safer against a copied file but would block media libraries.
+2. **Coverage**: this version ships with about 4 of 10 published files accepted without editing
+   the text. Configuration files, `entrypoint` and `user` go to a later plan, with real use in
+   hand: they touch the protocol and old agents.
 
 ## Not verified
 
