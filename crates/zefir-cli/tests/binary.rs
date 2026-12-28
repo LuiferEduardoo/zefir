@@ -36,6 +36,7 @@ fn help_lists_the_commands() {
             .and(predicate::str::contains("logs"))
             .and(predicate::str::contains("secrets"))
             .and(predicate::str::contains("registries"))
+            .and(predicate::str::contains("backups"))
             .and(predicate::str::contains("shedding"))
             .and(predicate::str::contains("nodes")),
     );
@@ -280,4 +281,89 @@ async fn registries_add_reads_the_password_from_stdin_and_never_prints_it() {
         "the password for ghcr.io is empty",
     ));
     assert_eq!(mock.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn backup_destinations_read_the_secret_from_stdin_and_never_print_it() {
+    let mock = Mock::new();
+    mock.on(
+        "POST",
+        "/backup-destinations",
+        vec![Reply::json(
+            201,
+            &json!({ "id": "d1", "name": "offsite", "endpoint": "https://s3.example.com",
+                     "region": "auto", "bucket": "dumps", "prefix": null,
+                     "access_key_id": "AK", "addressing": "path" }),
+        )],
+    );
+    let url = mock.start().await;
+    let home = tempfile::tempdir().unwrap();
+    let add = |stdin: &'static str| {
+        let home = home.path().to_owned();
+        let url = url.clone();
+        tokio::task::spawn_blocking(move || {
+            zefir(&home)
+                .env("ZEFIR_URL", &url)
+                .args(["backups", "destinations", "add", "offsite"])
+                .args(["--endpoint", "https://s3.example.com"])
+                .args(["--bucket", "dumps", "--access-key-id", "AK"])
+                .write_stdin(stdin)
+                .assert()
+        })
+    };
+
+    add("s3-canary\n")
+        .await
+        .unwrap()
+        .success()
+        .stdout(predicate::str::contains("Added destination offsite"))
+        .stdout(predicate::str::contains("s3-canary").not())
+        .stderr(predicate::str::contains("s3-canary").not());
+    assert_eq!(
+        mock.requests_to("POST", "/backup-destinations")[0].json(),
+        json!({ "name": "offsite", "endpoint": "https://s3.example.com", "region": "auto",
+                "bucket": "dumps", "prefix": null, "access_key_id": "AK",
+                "secret_access_key": "s3-canary", "addressing": "path" })
+    );
+
+    // An empty secret is refused before any request.
+    add("\n")
+        .await
+        .unwrap()
+        .code(1)
+        .stderr(predicate::str::contains("the secret access key is empty"));
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_restore_without_a_terminal_needs_its_confirmation() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/backups/b1",
+        vec![Reply::json(
+            200,
+            &json!({ "id": "b1", "kind": "manual", "project": "shop", "service": "db",
+                     "destination": "local", "status": "succeeded", "created_at": 0 }),
+        )],
+    );
+    let url = mock.start().await;
+    let home = tempfile::tempdir().unwrap();
+    let assert = tokio::task::spawn_blocking({
+        let home = home.path().to_owned();
+        move || {
+            zefir(&home)
+                .env("ZEFIR_URL", &url)
+                .args(["backups", "restore", "b1"])
+                // Typed text only counts on a terminal.
+                .write_stdin("shop/db\n")
+                .assert()
+        }
+    })
+    .await
+    .unwrap();
+    assert
+        .code(1)
+        .stderr(predicate::str::contains("--confirm shop/db"));
+    assert!(mock.requests_to("POST", "/backups/b1/restore").is_empty());
 }

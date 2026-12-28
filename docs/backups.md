@@ -21,7 +21,8 @@ master key yourself, somewhere else.
    users cannot dump routines.
 3. Run it once, and restore the result into another service.
 
-The endpoints are in the [API reference](api.md#backups). Viewers see policies and
+Commands: [`zefir backups`](cli.md#backups). The endpoints are in the
+[API reference](api.md#backups). Viewers see policies and
 backups, operators can also back up now, and only administrators configure, restore
 and delete.
 

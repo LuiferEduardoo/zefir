@@ -63,6 +63,12 @@ Services are always addressed as `<project>/<service>`. Every command has `--hel
 | `registries list` | Registry credentials (host, username; never the password) | `admin` |
 | `registries add HOST --username USER [--password-stdin]` | Add or replace a registry credential (password from stdin or a prompt) | `admin` |
 | `registries remove HOST` | Delete a registry credential | `admin` |
+| `backups list [P\|P/S] [-n N]` | Backups and restores, newest first | `read` |
+| `backups run P/S [--policy ID] [-f]` | Back up now; `-f` waits and exits with status 1 if it fails | `deploy` |
+| `backups restore ID [--into P/S] [--confirm P/S] [--no-safety-backup] [-f]` | Replace a database with a backup, after typing the service's name | `admin` |
+| `backups delete ID [--forget]` | Delete a backup and its file (`--forget`: only the record) | `admin` |
+| `backups policies list P/S`, `backups policies add P/S [flags]`, `backups policies remove ID` | What is backed up, where and when | `read` / `admin` |
+| `backups destinations list`, `backups destinations add NAME [flags]`, `backups destinations remove NAME` | S3-compatible buckets (the secret key from stdin or a prompt) | `read` / `admin` |
 | `catalog list [--category C] [--search TEXT]` | One-click templates of the [service catalog](catalog.md) | `admin` |
 | `catalog show ID` | A template's services, images, inputs and notes | `admin` |
 | `catalog deploy ID PROJECT [--domain D] [--name N] [--node NODE] [-i KEY=VALUE]… [--follow]` | Create a new project from a template and deploy it in dependency order; prints the generated secrets **once** | `admin` |
@@ -209,6 +215,27 @@ zefir registries remove ghcr.io
 
 The host is normalized (`https://index.docker.io/v1/` → `docker.io`); one
 credential per host, used by every project from the next deployment.
+
+## Backups
+
+See [backups](backups.md) for what a backup holds and what a restore does.
+
+```bash
+# A bucket, so that copies survive the server (prompts for the secret key).
+zefir backups destinations add offsite --endpoint https://s3.eu-central-1.amazonaws.com \
+  --region eu-central-1 --bucket my-backups --access-key-id AKIA…
+
+# Engine, database, user and secret are taken from the service when not given.
+zefir backups policies add shop/db --destination offsite --schedule "daily 03:00" --keep 14
+zefir backups run shop/db --follow
+
+zefir backups list shop/db
+zefir backups restore <backup id> --into shop/db-copy --follow
+```
+
+`restore` says what it is about to replace and asks for the name of the target
+service. In scripts, repeat it with `--confirm shop/db-copy`; without a terminal and
+without `--confirm` nothing is restored. Schedules are in UTC.
 
 ## Catalog
 

@@ -180,6 +180,112 @@ pub struct Registry {
     pub updated_at: i64,
 }
 
+/// A backup or a restore (`docs/api.md#backups`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Backup {
+    /// Backup id.
+    pub id: String,
+    /// `scheduled`, `manual`, `pre_restore` or `restore`.
+    pub kind: String,
+    /// Project name, also after its deletion.
+    pub project: String,
+    /// Service name, also after its deletion.
+    pub service: String,
+    /// The node's name, `None` once it is gone.
+    #[serde(default)]
+    pub node: Option<String>,
+    /// Database name; `None` for all of them.
+    #[serde(default)]
+    pub database: Option<String>,
+    /// `local` or a destination's id.
+    pub destination: String,
+    /// The destination's name.
+    #[serde(default)]
+    pub destination_name: Option<String>,
+    /// `queued`, `running`, `succeeded` or `failed`.
+    pub status: String,
+    /// What a running job is doing.
+    #[serde(default)]
+    pub phase: Option<String>,
+    /// Compressed size in bytes.
+    #[serde(default)]
+    pub size: Option<u64>,
+    /// Why it failed.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// When it was requested (ms).
+    pub created_at: i64,
+    /// When it ended (ms).
+    #[serde(default)]
+    pub finished_at: Option<i64>,
+    /// Its file is still to be deleted.
+    #[serde(default)]
+    pub deleting: bool,
+    /// Why the file could not be deleted yet.
+    #[serde(default)]
+    pub delete_error: Option<String>,
+}
+
+/// A backup policy.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BackupPolicy {
+    /// Policy id.
+    pub id: String,
+    /// `postgres`, `mysql`, `mariadb` or `mongodb`.
+    pub engine: String,
+    /// Database name; `None` for all of them.
+    #[serde(default)]
+    pub database: Option<String>,
+    /// Database user.
+    pub username: String,
+    /// Name of the secret holding the password.
+    pub password_key: String,
+    /// `local` or a destination's id.
+    pub destination: String,
+    /// `manual`, `daily HH:MM` or `weekly <day> HH:MM` (UTC).
+    pub schedule: String,
+    /// Scheduled backups kept on each node.
+    pub keep: u32,
+    /// Next scheduled run (ms).
+    #[serde(default)]
+    pub next_run_at: Option<i64>,
+}
+
+/// What the server guesses about a service's database.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BackupSuggestion {
+    /// Engine of the image.
+    #[serde(default)]
+    pub engine: Option<String>,
+    /// Database name.
+    #[serde(default)]
+    pub database: Option<String>,
+    /// Database user.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Name of the secret holding the password.
+    #[serde(default)]
+    pub password_key: Option<String>,
+}
+
+/// A backup destination (its secret key is never returned).
+#[derive(Debug, Clone, Deserialize)]
+pub struct BackupDestination {
+    /// Destination id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// URL of the S3 API.
+    pub endpoint: String,
+    /// Region.
+    pub region: String,
+    /// Bucket.
+    pub bucket: String,
+    /// Folder inside the bucket.
+    #[serde(default)]
+    pub prefix: Option<String>,
+}
+
 /// The `202` answer to a deploy or rollback.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Accepted {

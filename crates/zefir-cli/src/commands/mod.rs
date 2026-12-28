@@ -7,6 +7,7 @@
 //! [`Client`] and the output streams.
 
 mod auth;
+mod backups;
 mod builds;
 mod catalog;
 mod deploy;
@@ -142,6 +143,9 @@ pub async fn dispatch(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> Res
         }
         Command::Registries(command) => {
             registries::run(&mut Ctx::connect(&global, out, err)?, command).await
+        }
+        Command::Backups(command) => {
+            backups::run(&mut Ctx::connect(&global, out, err)?, command).await
         }
         Command::Catalog(command) => {
             catalog::run(&mut Ctx::connect(&global, out, err)?, command).await

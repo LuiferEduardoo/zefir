@@ -2026,3 +2026,363 @@ async fn services_show_prints_the_github_source_and_last_build() {
         "{text}"
     );
 }
+
+// --- Backups ---------------------------------------------------------------------
+
+fn backup(id: &str, overrides: &Value) -> Value {
+    let mut backup = json!({
+        "id": id, "kind": "manual", "policy_id": "p1", "project": "shop", "service": "db",
+        "service_id": "s1", "node": "edge-1", "engine": "postgres", "database": "app",
+        "destination": "local", "destination_name": null, "key": "k", "status": "succeeded",
+        "phase": null, "size": 2048, "sha256": "ab", "error": null, "source_id": null,
+        "requested_by": "admin", "restorable": true, "created_at": 0, "started_at": 0,
+        "finished_at": 5000, "deleting": false, "delete_error": null
+    });
+    for (key, value) in overrides.as_object().unwrap() {
+        backup[key] = value.clone();
+    }
+    backup
+}
+
+fn backup_policy(id: &str) -> Value {
+    json!({ "id": id, "service_id": "s1", "engine": "postgres", "database": "app",
+            "username": "app", "password_key": "POSTGRES_PASSWORD", "destination": "d1",
+            "schedule": "daily 03:00", "keep": 7, "next_run_at": 1_767_225_600_000_i64,
+            "created_at": 0, "updated_at": 0 })
+}
+
+fn backup_destination() -> Value {
+    json!({ "id": "d1", "name": "offsite", "endpoint": "https://s3.example.com",
+            "region": "auto", "bucket": "dumps", "prefix": null, "access_key_id": "AK",
+            "addressing": "path", "created_at": 0, "updated_at": 0 })
+}
+
+#[tokio::test]
+async fn backups_list_shows_where_each_one_is_and_why_it_failed() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/backups",
+        vec![
+            Reply::json(
+                200,
+                &json!([
+                    backup("b1", &json!({})),
+                    backup(
+                        "b2",
+                        &json!({ "destination": "d1", "destination_name": "offsite",
+                                          "database": null })
+                    ),
+                    backup(
+                        "b3",
+                        &json!({ "status": "failed", "size": null,
+                                          "error": "no space left on device" })
+                    ),
+                    backup("b4", &json!({ "status": "running", "phase": "dumping" })),
+                    backup(
+                        "b5",
+                        &json!({ "deleting": true, "delete_error": "access denied" })
+                    ),
+                ]),
+            ),
+            Reply::json(200, &json!([])),
+        ],
+    );
+    let url = mock.start().await;
+
+    let out = run(&url, &["backups", "list", "shop/db", "-n", "5"]).await;
+    let lines: Vec<&str> = out.ok().lines().collect();
+    assert!(lines[1].contains("disk of edge-1") && lines[1].contains("2.0 KiB"));
+    assert!(lines[2].contains("offsite") && lines[2].contains("(all)"));
+    assert!(lines[3].contains("failed") && lines[3].contains("no space left on device"));
+    assert!(lines[4].contains("running (dumping)"));
+    assert!(lines[5].contains("deleting") && lines[5].contains("access denied"));
+    let query = &mock.requests_to("GET", "/backups")[0].query;
+    for part in ["limit=5", "project=shop", "service=db"] {
+        assert!(query.contains(part), "{query}");
+    }
+
+    assert!(
+        run(&url, &["backups", "ls"])
+            .await
+            .ok()
+            .contains("No backups")
+    );
+}
+
+#[tokio::test]
+async fn a_backup_run_uses_the_only_policy_and_follows_it() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/projects/shop/services/db/backup-policies",
+        vec![Reply::json(200, &json!([backup_policy("p1")]))],
+    )
+    .on(
+        "POST",
+        "/backup-policies/p1/run",
+        vec![Reply::json(
+            202,
+            &json!([backup("b1", &json!({ "status": "queued" }))]),
+        )],
+    )
+    .on(
+        "GET",
+        "/backups/b1",
+        vec![
+            Reply::json(
+                200,
+                &backup("b1", &json!({ "status": "running", "phase": "dumping" })),
+            ),
+            Reply::json(200, &backup("b1", &json!({}))),
+            Reply::json(
+                200,
+                &backup(
+                    "b1",
+                    &json!({ "status": "failed", "error": "bad password" }),
+                ),
+            ),
+        ],
+    );
+    let url = mock.start().await;
+    let args = [
+        "backups",
+        "run",
+        "shop/db",
+        "--follow",
+        "--poll-interval",
+        "1ms",
+    ];
+
+    let out = run(&url, &args).await;
+    assert_eq!(
+        out.ok(),
+        "Backup b1: running (dumping)\nBackup b1 succeeded in 5s (2.0 KiB).\n"
+    );
+    let failed = run(&url, &args).await;
+    assert_eq!(
+        failed.result.unwrap_err().to_string(),
+        "backup b1 failed: bad password"
+    );
+}
+
+#[tokio::test]
+async fn a_backup_run_asks_which_policy_when_there_are_several_or_none() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/projects/shop/services/db/backup-policies",
+        vec![
+            Reply::json(200, &json!([backup_policy("p1"), backup_policy("p2")])),
+            Reply::json(200, &json!([])),
+        ],
+    );
+    let url = mock.start().await;
+    for expected in ["choose one with --policy", "has no backup policy"] {
+        let error = run(&url, &["backups", "run", "shop/db"]).await.result;
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_restore_needs_the_name_of_its_target() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/backups/b1",
+        vec![Reply::json(200, &backup("b1", &json!({})))],
+    )
+    .on(
+        "POST",
+        "/backups/b1/restore",
+        vec![Reply::json(
+            202,
+            &backup("r1", &json!({ "kind": "restore", "status": "queued" })),
+        )],
+    );
+    let url = mock.start().await;
+
+    // The backup's own service is not the confirmation of another target.
+    let args = [
+        "backups",
+        "restore",
+        "b1",
+        "--into",
+        "shop/copy",
+        "--confirm",
+    ];
+    let wrong = run(&url, &[&args[..], &["shop/db"]].concat()).await;
+    let error = wrong.result.unwrap_err().to_string();
+    assert!(error.contains("nothing was restored"), "{error}");
+    assert!(mock.requests_to("POST", "/backups/b1/restore").is_empty());
+
+    let out = run(&url, &[&args[..], &["shop/copy"]].concat()).await;
+    assert!(out.ok().contains("Restore r1 into shop/copy started"));
+    let own = [
+        "backups",
+        "restore",
+        "b1",
+        "--confirm",
+        "shop/db",
+        "--no-safety-backup",
+    ];
+    run(&url, &own).await.ok();
+    let sent = mock.requests_to("POST", "/backups/b1/restore");
+    assert_eq!(
+        sent[0].json(),
+        json!({ "target": "shop/copy", "confirm": "shop/copy", "safety_backup": true })
+    );
+    assert_eq!(
+        sent[1].json(),
+        json!({ "target": "shop/db", "confirm": "shop/db", "safety_backup": false })
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_backup_says_when_its_file_is_still_there() {
+    let mock = Mock::new();
+    mock.on(
+        "DELETE",
+        "/backups/b1",
+        vec![
+            Reply::json(
+                202,
+                &backup(
+                    "b1",
+                    &json!({ "deleting": true, "delete_error": "edge-1 is offline" }),
+                ),
+            ),
+            Reply::no_content(),
+            Reply::no_content(),
+        ],
+    );
+    let url = mock.start().await;
+    let pending = run(&url, &["backups", "delete", "b1"]).await;
+    assert!(
+        pending
+            .ok()
+            .contains("could not be deleted yet: edge-1 is offline")
+    );
+    let deleted = run(&url, &["backups", "rm", "b1"]).await;
+    assert_eq!(deleted.ok(), "Deleted backup b1.\n");
+    let forgotten = run(&url, &["backups", "delete", "b1", "--forget"]).await;
+    assert!(forgotten.ok().starts_with("Forgot backup b1."));
+    let queries: Vec<String> = mock
+        .requests_to("DELETE", "/backups/b1")
+        .into_iter()
+        .map(|r| r.query)
+        .collect();
+    assert_eq!(queries, ["forget=false", "forget=false", "forget=true"]);
+}
+
+#[tokio::test]
+async fn a_policy_takes_what_is_missing_from_the_suggestion() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/projects/shop/services/db/backup-suggestion",
+        vec![Reply::json(
+            200,
+            &json!({ "engine": "postgres", "database": "app", "username": "app",
+                     "password_key": "POSTGRES_PASSWORD" }),
+        )],
+    )
+    .on(
+        "GET",
+        "/backup-destinations",
+        vec![Reply::json(200, &json!([backup_destination()]))],
+    )
+    .on(
+        "POST",
+        "/projects/shop/services/db/backup-policies",
+        vec![Reply::json(201, &backup_policy("p1"))],
+    );
+    let url = mock.start().await;
+    let add = ["backups", "policies", "add", "shop/db"];
+
+    let out = run(
+        &url,
+        &[
+            &add[..],
+            &["--database", "other", "--destination", "offsite"],
+        ]
+        .concat(),
+    )
+    .await;
+    assert!(out.ok().contains("password from POSTGRES_PASSWORD"));
+    assert_eq!(
+        mock.requests_to("POST", "/projects/shop/services/db/backup-policies")[0].json(),
+        json!({ "engine": "postgres", "database": "other", "username": "app",
+                "password_key": "POSTGRES_PASSWORD", "destination": "d1",
+                "schedule": "daily 03:00", "keep": 7 })
+    );
+
+    // A suggestion for another engine is not used, nor an unknown destination.
+    for (extra, expected) in [
+        (["--engine", "mysql"], "pass --database"),
+        (["--destination", "nowhere"], "no backup destination"),
+    ] {
+        let error = run(&url, &[&add[..], &extra].concat()).await.result;
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+    assert_eq!(
+        mock.requests_to("POST", "/projects/shop/services/db/backup-policies")
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn policies_and_destinations_are_listed_and_removed_by_name() {
+    let mock = Mock::new();
+    mock.on(
+        "GET",
+        "/projects/shop/services/db/backup-policies",
+        vec![Reply::json(200, &json!([backup_policy("p1")]))],
+    )
+    .on(
+        "GET",
+        "/backup-destinations",
+        vec![Reply::json(200, &json!([backup_destination()]))],
+    )
+    .on("DELETE", "/backup-policies/p1", vec![Reply::no_content()])
+    .on(
+        "DELETE",
+        "/backup-destinations/d1",
+        vec![Reply::no_content()],
+    );
+    let url = mock.start().await;
+
+    let policies = run(&url, &["backups", "policies", "list", "shop/db"]).await;
+    let policies = policies.ok();
+    assert!(policies.contains("offsite") && policies.contains("2026-01-01"));
+    let removed = run(&url, &["backups", "policies", "rm", "p1"]).await;
+    assert!(removed.ok().contains("Its backups stay"));
+    let listed = run(&url, &["backups", "destinations", "list"]).await;
+    assert!(listed.ok().contains("https://s3.example.com"));
+    let removed = run(&url, &["backups", "destinations", "rm", "offsite"]).await;
+    assert_eq!(removed.ok(), "Removed destination offsite.\n");
+}
+
+#[test]
+fn the_secret_key_of_a_destination_is_not_an_argument() {
+    let err = Cli::try_parse_from([
+        "zefir",
+        "backups",
+        "destinations",
+        "add",
+        "offsite",
+        "--endpoint",
+        "https://s3.example.com",
+        "--bucket",
+        "b",
+        "--access-key-id",
+        "AK",
+        "--secret-access-key",
+        "x",
+    ])
+    .unwrap_err();
+    assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+}

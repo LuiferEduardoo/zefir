@@ -222,7 +222,21 @@ impl Client {
     ///
     /// Same as [`Client::get`].
     pub async fn delete(&self, segments: &[&str]) -> Result<Option<Value>, ApiError> {
-        self.send(self.request(Method::DELETE, segments)).await
+        self.delete_with(segments, &[]).await
+    }
+
+    /// `DELETE` a resource with a query string.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Client::get`].
+    pub async fn delete_with(
+        &self,
+        segments: &[&str],
+        query: &[(&str, String)],
+    ) -> Result<Option<Value>, ApiError> {
+        self.send(self.request(Method::DELETE, segments).query(query))
+            .await
     }
 
     /// Opens a Server-Sent Events stream (no overall timeout). The caller reads
