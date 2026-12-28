@@ -1,0 +1,26 @@
+# One image twice, with a cache and shared settings through an anchor.
+x-app: &app
+  image: acme/jobs:5
+  restart: always
+  env_file: .env
+  environment: &env
+    REDIS_URL: redis://cache:6379/0
+    WORKERS: 4
+  volumes:
+    - uploads:/uploads
+services:
+  web:
+    <<: *app
+    ports: ["8000"]
+  worker:
+    <<: *app
+    command: jobs worker --queue default
+    environment:
+      <<: *env
+      WORKERS: "8"
+  cache:
+    image: valkey/valkey:9
+    restart: always
+    command: ["valkey-server", "--save", "60", "1"]
+volumes:
+  uploads: {}

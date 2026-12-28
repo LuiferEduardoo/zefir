@@ -42,6 +42,24 @@ Templates refuse plain variables that look like secrets, URLs with
 credentials outside sealed variables, the Docker socket, privileged
 containers and host paths (see [catalog rules](catalog.md#rules)).
 
+### Imported Compose files
+
+A [Compose file](compose.md) is untrusted input. Importing one opens no file, follows no
+URL and runs nothing on the Control Plane, and it needs the `admin` role.
+
+- Credentials are followed through `${…}`: what they are put into is sealed, and using one
+  outside of a variable stops the import. No answer, error, log line or audit entry
+  contains the value of a secret, and errors about the file never quote it.
+- `Cache-Control: no-store`, nothing is stored before the import, and the texts are wiped
+  from memory after use.
+- The bind-mount policy applies as always (the Docker socket is refused for everyone), and
+  each allowed path also needs its own confirmation: the policy protects the server, not
+  the personal data in `/home` or `/root`.
+- The import accepts only what was previewed. The digest is an HMAC with a random key that
+  exists only in memory, so that it cannot be used to test guesses of a password.
+- YAML aliases are counted before they are copied, and size, depth and the text produced by
+  variables are limited.
+
 ## Registry credentials
 
 Credentials of private container registries (`zefir registries add`, see

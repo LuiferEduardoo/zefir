@@ -64,6 +64,8 @@ pub fn action_for(method: &Method, route: &str) -> String {
         ("POST", "/backup-destinations", _) => "backup_destination.create",
         ("PUT", "/backup-destinations/{id}", _) => "backup_destination.update",
         ("DELETE", "/backup-destinations/{id}", _) => "backup_destination.delete",
+        ("POST", "/compose/preview", _) => "compose.preview",
+        ("POST", "/compose/import", _) => "compose.import",
         ("POST", "/github/apps/manifest", _) => "github.manifest",
         ("POST", "/github/apps/{id}/install", _) => "github.install",
         ("POST", "/github/apps/{id}/sync", _) => "github.sync",

@@ -31,6 +31,7 @@
 pub mod admin;
 pub mod auth;
 pub mod backups;
+mod compose;
 pub mod dashboard;
 pub mod dto;
 mod error;
@@ -311,6 +312,14 @@ fn admin_routes(svc: &str) -> Router<AppState> {
         .route("/templates/{id}", get(get_template))
         .route("/templates/{id}/logo", get(template_logo))
         .route("/templates/{id}/instantiate", post(instantiate_template))
+        .route(
+            "/compose/preview",
+            post(compose::preview).layer(DefaultBodyLimit::max(compose::MAX_REQUEST_BYTES)),
+        )
+        .route(
+            "/compose/import",
+            post(compose::import).layer(DefaultBodyLimit::max(compose::MAX_REQUEST_BYTES)),
+        )
         .route("/update/check", post(updates::check))
         .route("/update/settings", put(updates::set_settings))
         .route("/update/apply", post(updates::apply))

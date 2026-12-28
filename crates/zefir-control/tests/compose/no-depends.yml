@@ -1,0 +1,22 @@
+# No `depends_on`: the order comes from the hosts. The user is called like a service.
+services:
+  blog:
+    image: wordpress:7
+    restart: always
+    ports:
+      - 8080:80
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_USER: blog
+      WORDPRESS_DB_PASSWORD: blog
+  db:
+    image: mysql:8.4
+    restart: always
+    environment:
+      MYSQL_USER: blog
+      MYSQL_PASSWORD: blog
+      MYSQL_RANDOM_ROOT_PASSWORD: "1"
+    volumes:
+      - db:/var/lib/mysql
+volumes:
+  db:

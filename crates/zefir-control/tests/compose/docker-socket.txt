@@ -1,0 +1,6 @@
+blocker 7 panel [host-path-refused] `/var/run/docker.sock` of the server is never mounted: it is a system directory, or gives control of the server
+warning 5 panel [ports-not-published] no port is opened on the server (9443/tcp); give the service a domain to reach it over HTTP
+warning - - [no-domain] no service has a domain, so nothing will be reachable from outside
+order [["panel"]]
+service panel acme/panel:3 port=Some(9443) probe=Some(9443) stop-first command=None
+  shop--panel:/data

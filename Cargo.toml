@@ -74,6 +74,9 @@ time = { version = "0.3.55", default-features = false }
 # Control Plane
 axum = "0.8.9"
 tower = { version = "0.5.3", features = ["util"] }
+# Reads Docker Compose files. Pinned: its API changes between minor versions, and
+# only releases that have been out for a while are trusted (plan 0013).
+saphyr-parser = "=0.4.1"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2"
 clap = { version = "4.6", features = ["derive", "env"] }

@@ -1,0 +1,13 @@
+warning 7 blog [ports-not-published] no port is opened on the server (80/tcp); give the service a domain to reach it over HTTP
+warning - - [no-domain] no service has a domain, so nothing will be reachable from outside
+note 3 blog [order-inferred] deployed after `db`, which its variables use as a host
+order [["db"], ["blog"]]
+service blog wordpress:7 port=Some(80) probe=Some(80) blue-green command=None
+  WORDPRESS_DB_HOST=db
+  WORDPRESS_DB_PASSWORD=(secret)
+  WORDPRESS_DB_USER=blog
+service db mysql:8.4 port=None probe=Some(3306) stop-first command=None
+  MYSQL_PASSWORD=(secret)
+  MYSQL_RANDOM_ROOT_PASSWORD=(secret)
+  MYSQL_USER=blog
+  shop--db:/var/lib/mysql

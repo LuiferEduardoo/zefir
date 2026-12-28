@@ -1,0 +1,10 @@
+services:
+  api:
+    image: acme/api
+    restart: always
+    expose: [9000]
+  debug:
+    image: acme/debug
+    profiles: [dev]
+    privileged: true
+    depends_on: [api]

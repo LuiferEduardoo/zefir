@@ -318,6 +318,7 @@ stopped by the node limit), so parsing runs outside the async threads.
 | Compose file | 256 KiB |
 | Env files | 20, of 64 KiB each |
 | Depth, nodes after aliases | 32, 20 000 |
+| Text after aliases | 1 MiB: aliases of one long text cost few nodes but could copy gigabytes |
 | Nested defaults | 8 |
 | Text after interpolation, whole import | 512 KiB: `${A}` repeated could otherwise grow to gigabytes |
 | Services | 50 |
@@ -464,10 +465,30 @@ Both on 2026-12-28:
    the text. Configuration files, `entrypoint` and `user` go to a later plan, with real use in
    hand: they touch the protocol and old agents.
 
+## Changed while implementing
+
+- **Text after aliases** has its own limit (see [Limits](#limits)), and an anchor keeps its depth,
+  so that chained aliases cannot go deeper than 32 levels either.
+- **A variable the user marks as secret** makes the `.env` variables it was built from
+  credentials everywhere in the file, not only in that variable.
+- **A detected credential marked as plain** is not shown in the preview, and neither is a command
+  that seems to hold one.
+- **`conflicts`**: the preview also lists what is in the way outside of the file (the project
+  exists, the node does not, a domain is taken) and then returns no digest. An import answers them
+  with `409`. A request of the wrong form gets a fixed message, because serde's quote the value.
+- **An empty volume is not offered** for a relative path that is mounted read-only, is the
+  directory itself, looks like a file or goes under `/etc`: the program expects contents there.
+- **Rollback**, for templates too: the project is only deleted if it is the one just created, and
+  if that fails the answer is a `503` that names the project left behind.
+- **`sh -c` for a secret in a command** works, tried with Docker. Without the image's entrypoint
+  script Redis runs as `root` instead of `redis`, so the advice includes the script; an image whose
+  entrypoint is the program itself gets `sh` as an argument, and has no such fix.
+- **A database image that runs a client** gets no probe. The Docker test found it: its worker with
+  the PostgreSQL image waited for port 5432 until the deployment failed.
+
 ## Not verified
 
-- No application of the sample was deployed. The counts come from a script that applies the main
-  rules of this plan, not all of them, so the importer could refuse a few more.
-- That `sh -c` works as the fix for a secret in `command`: it needs a shell in the image, and an
-  image with its own entrypoint may need that called too, as the catalog's Redis does.
+- No application of the sample was deployed. The importer itself accepts the same files the script
+  of [How many real files would work](#how-many-real-files-would-work) did: 8 of the 26 as published
+  and 11 with empty volumes.
 - Behaviour of Compose 5.8, the first with `jobs`: only 5.1.3 was available, and it rejects them.

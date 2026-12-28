@@ -1,0 +1,5 @@
+blocker 12 - [refused-key] `networks.proxy.external` is not supported: it would attach something from outside the project
+warning 5 site [traefik-labels] Traefik labels have no effect; give the service its domain here (site.example, www.site.example)
+warning - - [no-domain] no service has a domain, so nothing will be reachable from outside
+order [["site"]]
+service site nginx:alpine port=None probe=None blue-green command=None

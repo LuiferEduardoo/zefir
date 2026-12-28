@@ -44,6 +44,9 @@ Caddy. Status: implemented in milestone M1 (`zefir-adapters::docker`,
   have no internet access at all; its public services still have egress through
   `zefir-edge`.
 - Domains can only be attached to public services (validated in the domain).
+- An [imported Compose file](compose.md#names-and-networks) follows the same model: its
+  `ports` are not published and its networks become the one of the project. If all of
+  them are `internal`, the project gets `internal_network = true`.
 
 ## Names and labels
 

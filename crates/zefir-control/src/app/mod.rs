@@ -6,6 +6,7 @@ mod auth;
 mod backups;
 mod builds;
 mod catalog;
+mod compose;
 mod deploys;
 mod enroll;
 mod fleet;
@@ -58,6 +59,7 @@ pub use catalog::{
     DisplayNameInput, GitSourceInput, PlacementInput, ProbeInput, ProjectInput, ProjectUpdate,
     ServiceInput, SourceInput, VolumeInput,
 };
+pub use compose::{ComposeImport, ComposeInput, ComposePreview, ComposeServiceInput, Sensitive};
 pub use deploys::{DeployTargets, NODE_OFFLINE, NodeDeployment, Rollout};
 pub use enroll::{CreatedEnrollToken, EnrollmentPorts, NewEnrollToken};
 pub use fleet::LocalAgent;

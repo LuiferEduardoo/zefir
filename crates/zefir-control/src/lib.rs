@@ -17,6 +17,7 @@
 //!   deployment progress sink and node liveness.
 //! - [`grpc`]: the `[grpc]` listener serving [`fleet::FleetServer`] over mutual
 //!   TLS, and the client-certificate [`fleet::Authenticate`].
+//! - [`compose`]: reading the YAML of an imported Docker Compose file.
 //! - [`config`]: configuration from a TOML file and `ZEFIR_*` environment
 //!   variables.
 //! - [`server`]: the listeners: plain HTTP or HTTPS (rustls), and the
@@ -27,6 +28,7 @@
 pub mod agent;
 pub mod app;
 pub mod backups;
+pub mod compose;
 pub mod config;
 pub mod edge;
 pub mod fleet;

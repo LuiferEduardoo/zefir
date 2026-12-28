@@ -54,7 +54,7 @@ includes the ones before it:
 |---|---|
 | `read` | Every `GET` except the admin listings below, including `/events`, logs and `/nodes` |
 | `deploy` | `read` + `POST …/deployments`, `…/builds`, `…/rollback`, `…/start`, `…/stop`, `…/restart`, `/backup-policies/{id}/run` |
-| `admin` | Everything: catalog, secrets, registry credentials, webhook secrets, alert channels, backup policies and destinations, restoring and deleting backups, shedding (of every node), nodes (tags, revocation, enrollment tokens), tokens, users, `GET /tokens`, `GET /users`, `GET /audit` |
+| `admin` | Everything: catalog, Compose import, secrets, registry credentials, webhook secrets, alert channels, backup policies and destinations, restoring and deleting backups, shedding (of every node), nodes (tags, revocation, enrollment tokens), tokens, users, `GET /tokens`, `GET /users`, `GET /audit` |
 
 A request whose token or user lacks the scope gets `403 {"error": "insufficient scope: <scope> required"}`.
 Tokens created before scopes existed were migrated to `admin`.
@@ -464,6 +464,56 @@ See [backups](backups.md) for what is saved and how a restore works.
 
 Audited as `backup.run`, `backup.restore`, `backup.delete`, `backup_policy.*` and
 `backup_destination.*`, without bodies.
+
+## Docker Compose import
+
+See [Docker Compose import](compose.md). Both routes need `admin` and answer with
+`Cache-Control: no-store`.
+
+| Method | Path | Body | Success |
+|---|---|---|---|
+| `POST` | `/compose/preview` | below | `200` preview, also if the file has problems |
+| `POST` | `/compose/import` | the same with the preview's `digest` | `201` `{ project, services, deploy_order }` |
+
+```json
+{
+  "project": "shop",
+  "file": "services:\n  web:\n    image: …",
+  "env": "DB_PASSWORD=…",
+  "env_files": { "./web.env": "LOG_LEVEL=info" },
+  "profiles": [],
+  "services": {
+    "web": { "domains": ["shop.example"], "port": 3000, "secrets": { "BANNER_KEY": false } },
+    "db": { "probe_port": 5432 }
+  },
+  "empty_volumes": ["./media"],
+  "host_paths": ["/srv/media"]
+}
+```
+
+Only `project` and `file` are required; `display_name` and `node` are optional.
+`secrets` says for a variable whether it is stored sealed, `probe_port: 0` is no
+probe, and `host_paths` confirms paths of the server one by one. A decision about
+something that is not in the file is a blocker.
+
+The preview:
+
+- `digest`: names the plan. `null` if there is a blocker or a conflict.
+- `findings`: `{ level, code, service, line, params, message }`, blockers first.
+  `level` is `blocker`, `warning` or `note`; `code` is stable, `message` is English.
+  At most 200; `hidden_findings` counts the rest.
+- `conflicts`: what is in the way outside of the file: the project exists, the node
+  does not, a domain is taken.
+- `services`: what would be created. The `value` of a variable is `null` if it is
+  `secret` or looks like a credential (`detected`); `command_hidden` says the same of a
+  command.
+- `env_files`, `profiles`, `empty_volumes`, `host_paths`: what the file asks for and
+  whether it was given or chosen.
+
+Errors of the import: `400` with the `findings` if the file has blockers; `409` if this
+is not what was previewed (preview it again) or something is in the way; `503` if a
+service could not be created and the project could not be removed again, with its name.
+`400` answers never repeat the request, and `413` means more than 1 MiB.
 
 ## Service catalog
 

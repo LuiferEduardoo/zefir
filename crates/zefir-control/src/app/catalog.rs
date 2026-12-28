@@ -840,7 +840,7 @@ impl ControlPlane {
     ///   routes only its own services, so the paths of the host would answer
     ///   differently on each node;
     /// - one has a path and a node of the service runs an agent too old for it.
-    async fn check_domains(
+    pub(super) async fn check_domains(
         &self,
         service: &Service,
         wanted: &BTreeSet<RouteMatch>,

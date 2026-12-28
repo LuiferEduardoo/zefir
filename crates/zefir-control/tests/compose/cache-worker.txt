@@ -1,0 +1,20 @@
+warning 14 web [ports-not-published] no port is opened on the server (8000/tcp); give the service a domain to reach it over HTTP
+warning - - [no-domain] no service has a domain, so nothing will be reachable from outside
+note 12 web [order-inferred] deployed after `cache`, which its variables use as a host
+note 15 worker [order-inferred] deployed after `cache`, which its variables use as a host
+order [["cache"], ["web", "worker"]]
+service web acme/jobs:5 port=Some(8000) probe=Some(8000) stop-first command=None
+  API_TOKEN=(secret)
+  DEBUG=1
+  POSTGRES_PASSWORD=(secret)
+  REDIS_URL=redis://cache:6379/0
+  WORKERS=4
+  shop--uploads:/uploads
+service worker acme/jobs:5 port=None probe=None stop-first command=Some(["jobs", "worker", "--queue", "default"])
+  API_TOKEN=(secret)
+  DEBUG=1
+  POSTGRES_PASSWORD=(secret)
+  REDIS_URL=redis://cache:6379/0
+  WORKERS=8
+  shop--uploads:/uploads
+service cache valkey/valkey:9 port=None probe=Some(6379) blue-green command=Some(["valkey-server", "--save", "60", "1"])

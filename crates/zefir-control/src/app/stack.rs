@@ -49,7 +49,8 @@ impl ControlPlane {
     ///
     /// # Errors
     ///
-    /// The errors of creating a project, a service or a secret.
+    /// The errors of creating a project, a service or a secret; `Unavailable`,
+    /// with its name, if the project could not be deleted again.
     pub(super) async fn create_stack(
         &self,
         stack: Stack,
@@ -59,11 +60,26 @@ impl ControlPlane {
         match self.create_stack_services(name, stack.services).await {
             Ok(services) => Ok((project, services)),
             Err(err) => {
-                if let Err(cleanup) = self.delete_project(name).await {
+                if let Err(cleanup) = self.discard(&project).await {
+                    warn!(project = name, error = %err, "could not create a project");
                     warn!(project = name, error = %cleanup, "could not delete a half-created project");
+                    return Err(AppError::Unavailable(format!(
+                        "the project could not be created, and project `{name}` was left behind \
+                         because it could not be deleted either: delete it before trying again"
+                    )));
                 }
                 Err(err)
             }
+        }
+    }
+
+    /// Deletes a project this feature just created, and only that one: another
+    /// may have its name by now.
+    async fn discard(&self, project: &Project) -> Result<(), AppError> {
+        match self.find_project(project.name.as_str()).await {
+            Ok(found) if found.id == project.id => self.delete_project(found.name.as_str()).await,
+            Ok(_) | Err(AppError::NotFound(_)) => Ok(()),
+            Err(err) => Err(err),
         }
     }
 

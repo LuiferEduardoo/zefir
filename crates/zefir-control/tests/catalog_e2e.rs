@@ -1,4 +1,4 @@
-//! End to end: catalog templates instantiated through the HTTP API and the
+//! End to end: catalog templates and a Compose file instantiated through the HTTP API and the
 //! embedded agent, with real images, Docker and a test Caddy. Each test checks
 //! that the services become healthy and reachable with the generated secrets,
 //! then deletes the project.
@@ -430,6 +430,87 @@ async fn catalog_template_from_env() {
             stack.wait_deployed(&created).await;
             if template["needs_domain"] == true {
                 wait_for_site(&stack.caddy, &host, |status, _| status < 500).await;
+            }
+            stack.delete(scope, project).await;
+        })
+        .await;
+}
+
+/// Without `depends_on`: the order comes from the hosts in the variables.
+const COMPOSE: &str = "\
+services:
+  web:
+    image: nginx:alpine
+    restart: always
+    ports: [\"18099:80\"]
+    environment:
+      WRITER_URL: http://writer
+    volumes: [\"shared:/usr/share/nginx/html:ro\"]
+  writer:
+    image: postgres:18
+    restart: always
+    command: [sh, -c, 'psql \"$$DATABASE_URL\" -tAc \"select 40 + 2\" > /shared/index.html && exec sleep infinity']
+    environment:
+      DATABASE_URL: postgres://app:${DB_PASSWORD}@db/app
+    volumes: [\"shared:/shared\"]
+    stop_grace_period: 1s
+  db:
+    image: postgres:18
+    restart: always
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes: [\"data:/var/lib/postgresql\"]
+volumes:
+  shared:
+  data:
+";
+
+#[tokio::test]
+#[ignore = "requires Docker and pulls postgres and nginx"]
+async fn compose_file_is_previewed_imported_and_served() {
+    TestScope::new()
+        .run(async |scope| {
+            let stack = Stack::start(scope).await;
+            let project = scope.prefix.as_str();
+            let host = "compose.zefir.test";
+            let mut body = json!({
+                "project": project,
+                "file": COMPOSE,
+                "env": "DB_PASSWORD=s3cret-e2e\n",
+                "services": { "web": { "domains": [host] } },
+            });
+            let (status, preview) = stack
+                .api("POST", "/compose/preview", Some(body.clone()))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{preview}");
+            assert_eq!(
+                preview["deploy_order"],
+                json!([["db"], ["writer"], ["web"]])
+            );
+            body["digest"] = preview["digest"].clone();
+            let (status, created) = stack.api("POST", "/compose/import", Some(body)).await;
+            assert_eq!(status, StatusCode::CREATED, "{created}");
+            assert!(!created.to_string().contains("s3cret-e2e"));
+            stack.wait_deployed(&created).await;
+
+            // The writer reached `db` by name with the sealed password, the web
+            // server sees what it wrote in the shared volume, and Caddy serves it.
+            wait_for_site(&stack.caddy, host, |status, body| {
+                status == 200 && body.trim() == "42"
+            })
+            .await;
+            let writer = container(scope, project, "writer").await;
+            let wrong = "postgresql://app:wrong@db/app";
+            let (code, _) = exec(scope, &writer, &["psql", wrong, "-tAc", "select 1"]).await;
+            assert_ne!(code, 0, "a wrong password is refused");
+
+            // No port of the file is open on the host.
+            for service in ["web", "writer", "db"] {
+                let name = container(scope, project, service).await;
+                let details = scope.docker.inspect_container(&name, None).await.unwrap();
+                let bindings = details.host_config.and_then(|c| c.port_bindings);
+                assert!(bindings.unwrap_or_default().is_empty(), "{service}");
             }
             stack.delete(scope, project).await;
         })

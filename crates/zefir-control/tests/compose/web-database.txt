@@ -1,0 +1,12 @@
+warning 8 app [ports-not-published] no port is opened on the server (3000/tcp); give the service a domain to reach it over HTTP
+warning 21 db [healthcheck-replaced] the health command is not run; Zefir checks its port instead, if it knows one
+warning - - [no-domain] no service has a domain, so nothing will be reachable from outside
+note 2 - [version-obsolete] `version` is obsolete and has no effect
+order [["db"], ["app"]]
+service app ghcr.io/acme/notes:2 port=Some(3000) probe=Some(3000) blue-green command=None
+  BASE_URL=https://notes.example
+  DATABASE_URL=(secret)
+service db postgres:18 port=None probe=Some(5432) stop-first command=None
+  POSTGRES_PASSWORD=(secret)
+  POSTGRES_USER=notes
+  shop--db_data:/var/lib/postgresql

@@ -216,6 +216,7 @@ impl NodeAgent for FakeAgent {
 
 struct Harness {
     app: Arc<ControlPlane>,
+    pool: sqlx::SqlitePool,
     repos: Repositories,
     router: Router,
     clock: Arc<ManualClock>,
@@ -285,6 +286,7 @@ async fn harness_with_options(with_agent: bool, options: ControlOptions) -> Harn
     Harness {
         router: router(app.clone()),
         app,
+        pool,
         repos: shared,
         clock,
         agent,
@@ -587,6 +589,16 @@ async fn routes_require_their_scope() {
         ("POST", "/api/v1/shedding/pause".to_owned(), None),
         ("GET", "/api/v1/templates".to_owned(), None),
         ("GET", "/api/v1/templates/postgresql".to_owned(), None),
+        (
+            "POST",
+            "/api/v1/compose/preview".to_owned(),
+            Some(compose_body()),
+        ),
+        (
+            "POST",
+            "/api/v1/compose/import".to_owned(),
+            Some(compose_body()),
+        ),
     ] {
         for token in [&read, &deploy] {
             let (status, body_out, _) = h.call(method, &uri, body.clone(), Some(token)).await;
@@ -2674,4 +2686,358 @@ async fn instantiation_input_is_checked_before_anything_is_created() {
             .contains(&json!("PGADMIN_DEFAULT_EMAIL"))
     );
     h.app.shutdown().await;
+}
+
+// --- Docker Compose import ------------------------------------------------------
+
+const COMPOSE: &str = "\
+services:
+  web:
+    image: ghcr.io/acme/web:1
+    restart: always
+    ports: [\"8080:3000\"]
+    environment:
+      DATABASE_URL: postgres://app:${DB_PASS}@db/app
+      GREETING: ${GREETING}
+    volumes: [\"uploads:/uploads\"]
+  db:
+    image: postgres:18
+    restart: always
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASS}
+    volumes: [\"data:/var/lib/postgresql\"]
+volumes:
+  uploads:
+  data:
+";
+
+fn compose_body() -> Value {
+    json!({
+        "project": "blog",
+        "display_name": "My blog",
+        "file": COMPOSE,
+        "env": "DB_PASS=hunter2\nGREETING=hello\n",
+        "services": { "web": { "domains": ["blog.example.com/app"] } },
+    })
+}
+
+/// `body` with the digest of its preview.
+async fn previewed(h: &Harness, mut body: Value) -> Value {
+    let (status, preview) = h.api("POST", "/compose/preview", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert!(preview["digest"].is_string(), "{preview}");
+    body["digest"] = preview["digest"].clone();
+    body
+}
+
+/// Collects log lines.
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_compose_file_is_previewed_and_imported() {
+    let logs = LogBuffer::default();
+    let writer = logs.clone();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let h = harness().await;
+    let (status, preview, text) = h
+        .call(
+            "POST",
+            "/api/v1/compose/preview",
+            Some(compose_body()),
+            Some(&h.token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(preview["blocked"], false);
+    assert_eq!(preview["conflicts"], json!([]));
+    assert_eq!(preview["deploy_order"], json!([["db"], ["web"]]));
+    let web = &preview["services"][0];
+    assert_eq!(web["domains"], json!(["blog.example.com/app"]));
+    assert_eq!(web["port"], 3000);
+    assert_eq!(web["inferred"], json!(["db"]));
+    assert_eq!(
+        web["variables"],
+        json!([
+            { "name": "DATABASE_URL", "secret": true, "detected": "looks", "empty": false, "value": null },
+            { "name": "GREETING", "secret": false, "detected": null, "empty": false, "value": "hello" },
+        ])
+    );
+    assert!(!text.contains("hunter2"), "{text}");
+    // Nothing was stored.
+    let (status, _) = h.api("GET", "/projects/blog", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let mut body = compose_body();
+    body["digest"] = preview["digest"].clone();
+    let (status, created, text) = h
+        .call("POST", "/api/v1/compose/import", Some(body), Some(&h.token))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    assert!(!text.contains("hunter2"), "{text}");
+    assert_eq!(created["project"]["display_name"], "My blog");
+    assert_eq!(created["deploy_order"], json!([["db"], ["web"]]));
+    let (web, db) = (&created["services"][0], &created["services"][1]);
+    assert_eq!(web["port"], 3000);
+    assert_eq!(web["domains"], json!(["blog.example.com/app"]));
+    assert_eq!(web["env"], json!(["GREETING"]));
+    assert_eq!(web["deploy_strategy"], "stop-first");
+    assert_eq!(db["port"], Value::Null);
+    assert_eq!(db["probe"]["port"], 5432);
+    assert_eq!(
+        db["volumes"],
+        json!([{ "source": "blog--data", "target": "/var/lib/postgresql", "read_only": false }])
+    );
+    until("both deployments", || {
+        h.deployed_services() == ["db", "web"]
+    })
+    .await;
+    let request = h.agent.requests.lock().unwrap()[1].clone();
+    assert!(
+        request
+            .definition
+            .secrets
+            .iter()
+            .any(|(key, _)| key.as_str() == "DATABASE_URL")
+    );
+
+    let (_, _, audit) = h.call("GET", "/api/v1/audit", None, Some(&h.token)).await;
+    assert!(audit.contains("compose.preview") && audit.contains("compose.import"));
+    assert!(!audit.contains("hunter2"));
+    h.app.shutdown().await;
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("compose file imported"), "{logs}");
+    assert!(!logs.contains("hunter2"), "{logs}");
+}
+
+#[tokio::test]
+async fn only_what_was_previewed_is_imported() {
+    let h = harness().await;
+    let body = previewed(&h, compose_body()).await;
+    let change = |pointer: &str, value: Value| {
+        let mut body = body.clone();
+        *body.pointer_mut(pointer).unwrap() = value;
+        body
+    };
+    for changed in [
+        change("/file", json!(COMPOSE.replace("web:1", "web:2"))),
+        change("/env", json!("DB_PASS=hunter3\nGREETING=hello\n")),
+        change("/env", json!("DB_PASS=hunter2\nGREETING=bye\n")),
+        change("/services/web/domains", json!(["blog.example.com"])),
+        change(
+            "/services/web",
+            json!({ "domains": ["blog.example.com/app"],
+                                        "secrets": { "GREETING": true } }),
+        ),
+        change("/project", json!("other")),
+        change("/display_name", json!("Other")),
+        change("/digest", json!("00")),
+        change("/digest", Value::Null),
+    ] {
+        let (status, error) = h.api("POST", "/compose/import", Some(changed)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert!(
+            error["error"]
+                .as_str()
+                .unwrap()
+                .contains("preview it again")
+        );
+    }
+    let (_, projects) = h.api("GET", "/projects", None).await;
+    assert_eq!(projects, json!([]));
+    // A comment changes nothing.
+    let same = change("/file", json!(format!("{COMPOSE}# bye\n")));
+    let (status, created) = h.api("POST", "/compose/import", Some(same.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    // A repeated import finds the project, and leaves it alone.
+    let (status, error) = h.api("POST", "/compose/import", Some(same)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    let (_, services) = h.api("GET", "/projects/blog/services", None).await;
+    assert_eq!(services.as_array().unwrap().len(), 2);
+    h.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_blocked_compose_file_creates_nothing() {
+    let h = harness().await;
+    let mut body = compose_body();
+    body["env"] = json!("GREETING=hello");
+    body["host_paths"] = json!(["/srv/other"]);
+    let (status, preview) = h.api("POST", "/compose/preview", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (&preview["blocked"], &preview["digest"]),
+        (&json!(true), &Value::Null)
+    );
+    body["digest"] = json!("00");
+    let (status, error) = h.api("POST", "/compose/import", Some(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let codes: Vec<&str> = error["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["level"] == "blocker")
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        ["variable-unset", "variable-unset", "choice-unknown"]
+    );
+    assert_eq!(error["findings"][0]["line"], 7);
+
+    // The Docker socket has no confirmation, for an administrator either.
+    let socket = COMPOSE.replace("uploads:/uploads", "/var/run/docker.sock:/x");
+    let mut body = compose_body();
+    body["file"] = json!(socket);
+    body["host_paths"] = json!(["/var/run/docker.sock"]);
+    let (_, preview) = h.api("POST", "/compose/preview", Some(body)).await;
+    assert_eq!(preview["findings"][0]["code"], "host-path-refused");
+    // Neither does invalid or hostile YAML reach the planner.
+    for (file, code) in [
+        ("services: [", "yaml-syntax"),
+        ("a: &a [x,x,x]\nb: !reset 1\n", "yaml-unsupported"),
+        (
+            &format!("{}{}", "[".repeat(50), "]".repeat(50)),
+            "yaml-too-complex",
+        ),
+    ] {
+        let mut body = compose_body();
+        body["file"] = json!(file);
+        let (status, preview) = h.api("POST", "/compose/preview", Some(body)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(preview["findings"][0]["code"], code);
+        assert_eq!(preview["digest"], Value::Null);
+    }
+    let (_, projects) = h.api("GET", "/projects", None).await;
+    assert_eq!(projects, json!([]));
+}
+
+#[tokio::test]
+async fn an_import_never_touches_what_exists() {
+    let h = harness().await;
+    h.shop().await;
+    let mut body = compose_body();
+    body["project"] = json!("shop");
+    body["services"]["web"]["domains"] = json!(["api.shop.test"]);
+    let (status, preview) = h.api("POST", "/compose/preview", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview["digest"], Value::Null);
+    let conflicts = preview["conflicts"].to_string();
+    assert!(
+        conflicts.contains("project `shop` already exists"),
+        "{conflicts}"
+    );
+    assert!(conflicts.contains("api.shop.test"), "{conflicts}");
+
+    // The project appears between the preview and the import.
+    let body = previewed(&h, compose_body()).await;
+    let (status, _) = h
+        .api("POST", "/projects", Some(json!({ "name": "blog" })))
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, error) = h.api("POST", "/compose/import", Some(body)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    let (_, services) = h.api("GET", "/projects/blog/services", None).await;
+    assert_eq!(services, json!([]), "the other project is as it was");
+
+    let mut body = compose_body();
+    body["project"] = json!("new");
+    body["node"] = json!("gone");
+    let (_, preview) = h.api("POST", "/compose/preview", Some(body)).await;
+    assert_eq!(preview["conflicts"], json!(["node `gone` does not exist"]));
+}
+
+#[tokio::test]
+async fn a_failed_import_leaves_nothing_or_says_what_it_left() {
+    let h = harness().await;
+    sqlx::raw_sql(
+        "CREATE TRIGGER no_db BEFORE INSERT ON services WHEN NEW.name = 'db' \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    let body = previewed(&h, compose_body()).await;
+    let (status, error) = h.api("POST", "/compose/import", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error}");
+    let (_, projects) = h.api("GET", "/projects", None).await;
+    assert_eq!(projects, json!([]), "web was created and removed again");
+    assert_eq!(h.deployed_services(), [] as [&str; 0]);
+
+    sqlx::raw_sql(
+        "CREATE TRIGGER no_delete BEFORE DELETE ON projects \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    let (status, error) = h.api("POST", "/compose/import", Some(body)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let message = error["error"].as_str().unwrap();
+    assert!(
+        message.contains("project `blog` was left behind"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn compose_requests_are_bounded_and_never_repeated() {
+    let h = harness().await;
+    for uri in ["/api/v1/compose/preview", "/api/v1/compose/import"] {
+        let (status, _, _) = h.call("POST", uri, Some(compose_body()), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // Serde would quote the value it did not expect.
+        for wrong in [
+            json!({ "project": "blog", "file": COMPOSE, "services": "hunter2" }),
+            json!({ "project": "blog", "file": COMPOSE, "hunter2": 1 }),
+            json!({ "project": "blog" }),
+        ] {
+            let (status, error, text) = h.call("POST", uri, Some(wrong), Some(&h.token)).await;
+            assert!(status.is_client_error(), "{error}");
+            assert!(text.contains("docs/compose.md"), "{text}");
+            assert!(!text.contains("hunter2"), "{text}");
+        }
+    }
+    let env_files: std::collections::BTreeMap<String, &str> =
+        (0..21).map(|i| (format!("{i}.env"), "")).collect();
+    for (field, value, expected) in [
+        (
+            "file",
+            json!("#".repeat(256 * 1024 + 1)),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "env",
+            json!("#".repeat(64 * 1024 + 1)),
+            StatusCode::BAD_REQUEST,
+        ),
+        ("env_files", json!(env_files), StatusCode::BAD_REQUEST),
+        ("project", json!("Not A Slug"), StatusCode::BAD_REQUEST),
+        (
+            "file",
+            json!("#".repeat(1024 * 1024)),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+    ] {
+        let mut body = compose_body();
+        body[field] = value;
+        let (status, error) = h.api("POST", "/compose/preview", Some(body)).await;
+        assert_eq!(status, expected, "{field}: {error}");
+    }
 }
