@@ -43,6 +43,7 @@ mod source;
 mod time;
 mod volume;
 
+pub mod backup;
 pub mod migration;
 pub mod monitor;
 pub mod ports;
@@ -72,9 +73,9 @@ pub use github::{
 };
 pub use hostname::Hostname;
 pub use id::{
-    AlertChannelId, AlertId, ApiTokenId, BuildId, CommandId, DeploymentId, DomainId, EnrollTokenId,
-    GithubAppId, NodeId, ProjectId, RegistryCredentialId, ReleaseId, RolloutId, SecretId,
-    ServiceId, SessionId, UserId,
+    AlertChannelId, AlertId, ApiTokenId, BackupDestinationId, BackupId, BackupPolicyId, BuildId,
+    CommandId, DeploymentId, DomainId, EnrollTokenId, GithubAppId, NodeId, ProjectId,
+    RegistryCredentialId, ReleaseId, RolloutId, SecretId, ServiceId, SessionId, UserId,
 };
 pub use image::ImageRef;
 pub use instance::ServiceInstance;

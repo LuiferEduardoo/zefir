@@ -196,6 +196,12 @@ impl EnvVars {
         self.0.insert(key, value.into());
     }
 
+    /// The value of a variable, if it is set.
+    #[must_use]
+    pub fn get(&self, key: &EnvKey) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
+    }
+
     /// Iterates over the variables in key order.
     pub fn iter(&self) -> impl Iterator<Item = (&EnvKey, &str)> {
         self.0.iter().map(|(k, v)| (k, v.as_str()))

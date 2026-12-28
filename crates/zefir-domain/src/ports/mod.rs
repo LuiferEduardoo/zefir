@@ -14,8 +14,10 @@
 //! (for example `MockContainerRuntime`).
 
 mod agent_state;
+mod backup;
 mod clock;
 mod discovery;
+mod exec;
 mod github;
 mod metrics;
 mod migration;
@@ -33,10 +35,15 @@ use std::pin::Pin;
 use futures_core::Stream;
 
 pub use agent_state::{AppliedCommandRepository, DesiredStateRepository, OutboxRepository};
+pub use backup::{
+    BackupJobRecord, BackupJobRepository, BackupStore, BackupStores, BackupUpload, ByteStream,
+    StaleUpload, StoreError, VerifiedBackup,
+};
 pub use clock::{Clock, ManualClock};
 pub use discovery::{
     ContainerDiscovery, DiscoveryError, HostInspector, HostListener, NginxConfigSource,
 };
+pub use exec::{ContainerExec, EXEC_STDERR_TAIL_BYTES, ExecEvent, ExecOutput, ExecSpec};
 pub use github::{
     AppAuth, AppCredentials, BuildError, BuildLogSink, BuildSecrets, BuildSpec, GithubApi,
     GithubError, ImageBuilder, InstallationInfo, RepositoryInfo,
@@ -74,8 +81,10 @@ pub use update::{FeedError, ReleaseFeed, UpdateRepository};
 #[cfg(feature = "mocks")]
 pub use {
     agent_state::{MockAppliedCommandRepository, MockDesiredStateRepository, MockOutboxRepository},
+    backup::{MockBackupJobRepository, MockBackupStore, MockBackupStores},
     clock::MockClock,
     discovery::{MockContainerDiscovery, MockHostInspector, MockNginxConfigSource},
+    exec::MockContainerExec,
     metrics::MockMetricsSource,
     notify::{MockHeartbeatPinger, MockNotifier},
     pki::MockCertificateIssuer,

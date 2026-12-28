@@ -144,6 +144,22 @@ define_id!(
 );
 
 define_id!(
+    /// Identifies a [`crate::backup::BackupPolicy`].
+    BackupPolicyId,
+    "backup policy id"
+);
+define_id!(
+    /// Identifies a [`crate::backup::BackupDestination`].
+    BackupDestinationId,
+    "backup destination id"
+);
+define_id!(
+    /// Identifies a [`crate::backup::BackupRecord`] and its job on the node.
+    BackupId,
+    "backup id"
+);
+
+define_id!(
     /// Identifies a [`crate::User`].
     UserId,
     "user id"
