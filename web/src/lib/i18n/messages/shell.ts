@@ -80,6 +80,9 @@ export const en = {
 	// Sign-in, setup and passwords.
 	'shell.username': 'Username',
 	'shell.password': 'Password',
+	'shell.passwordRequired': 'The password is required.',
+	'shell.showPassword': 'Show password',
+	'shell.hidePassword': 'Hide password',
 	'shell.signIn': 'Sign in',
 	'shell.tooManyAttempts': 'Too many failed attempts. Try again in {seconds} s.',
 	'shell.loginInvalid': 'Invalid username or password.',
@@ -248,6 +251,9 @@ export const es: Translation<typeof en> = {
 
 	'shell.username': 'Nombre de usuario',
 	'shell.password': 'Contraseña',
+	'shell.passwordRequired': 'La contraseña es obligatoria.',
+	'shell.showPassword': 'Mostrar contraseña',
+	'shell.hidePassword': 'Ocultar contraseña',
 	'shell.signIn': 'Iniciar sesión',
 	'shell.tooManyAttempts': 'Demasiados intentos fallidos. Se podrá reintentar en {seconds} s.',
 	'shell.loginInvalid': 'Nombre de usuario o contraseña no válidos.',

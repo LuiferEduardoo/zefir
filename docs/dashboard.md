@@ -244,6 +244,10 @@ The loopback listener (`127.0.0.1:8443`) stays for the CLI and SSH tunnels.
    token returned with the session in memory and sends it as `X-CSRF-Token` on every
    change. After 5 failed attempts the server answers `429`; the login form counts
    down the `Retry-After` delay.
+   Browsers and password managers can fill and save the credentials: the fields use
+   conventional ids, names and `autocomplete` tokens, and the form accepts values
+   filled without keyboard events. The eye button in the password field shows what
+   was typed until the form is submitted.
 3. **Session end.** Any `401` (expired or revoked session) sends you back to the
    login page, which then returns you to the page you were on.
 

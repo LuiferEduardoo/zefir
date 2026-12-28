@@ -24,6 +24,19 @@ describe('LoginForm', () => {
 		expect(body).toContain('Invalid username or password.');
 	});
 
+	it('is recognizable and usable by password managers', () => {
+		const { body } = render(LoginForm, { props: { busy: false, error: null, retryIn: 0, onSubmit } });
+		const input = (id: string) => body.match(/<input[^>]*>/g)?.find((tag) => tag.includes(`id="${id}"`)) ?? '';
+		expect(input('username')).toContain('name="username"');
+		expect(input('username')).toContain('autocomplete="username"');
+		expect(input('password')).toContain('type="password"');
+		expect(input('password')).toContain('name="password"');
+		expect(input('password')).toContain('autocomplete="current-password"');
+		expect(body).toMatch(/<button type="button" aria-label="Show password"/);
+		// Filling may fire no events, so an apparently empty form can be submitted.
+		expect(body.match(/<button[^>]*type="submit"[^>]*>/)?.[0]).not.toContain('disabled');
+	});
+
 	it('renders in Spanish', () => {
 		i18n.locale = 'es';
 		const { body } = render(LoginForm, { props: { busy: false, error: null, retryIn: 7, onSubmit } });

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import type { HTMLInputAttributes } from 'svelte/elements';
 
 	interface Props extends Omit<HTMLInputAttributes, 'value'> {
@@ -6,9 +7,11 @@
 		value: string;
 		hint?: string;
 		error?: string | null;
+		/** A small button at the end of the input, inside it. */
+		trailing?: Snippet;
 	}
 
-	let { label, value = $bindable(''), hint, error, id, ...rest }: Props = $props();
+	let { label, value = $bindable(''), hint, error, trailing, id, ...rest }: Props = $props();
 
 	const uid = $props.id();
 	const inputId = $derived(id ?? `field-${uid}`);
@@ -16,13 +19,16 @@
 
 <div class="field">
 	<label for={inputId}>{label}</label>
-	<input
-		{...rest}
-		id={inputId}
-		bind:value
-		aria-invalid={error ? true : undefined}
-		aria-describedby={hint || error ? `${inputId}-help` : undefined}
-	/>
+	<div class={['control', { 'has-trailing': trailing }]}>
+		<input
+			{...rest}
+			id={inputId}
+			bind:value
+			aria-invalid={error ? true : undefined}
+			aria-describedby={hint || error ? `${inputId}-help` : undefined}
+		/>
+		{@render trailing?.()}
+	</div>
 	{#if error}
 		<span id="{inputId}-help" class="help error">{error}</span>
 	{:else if hint}
@@ -36,6 +42,12 @@
 		flex-direction: column;
 		gap: 0.3rem;
 		min-width: 0;
+	}
+	.control {
+		position: relative;
+	}
+	.has-trailing input {
+		padding-right: 2.6rem;
 	}
 	label {
 		font-size: 0.85rem;
