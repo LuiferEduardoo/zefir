@@ -9,6 +9,7 @@
 	import { live } from '#lib/stores/live.svelte.ts';
 	import { projectNames } from '#lib/stores/projects.svelte.ts';
 	import { api, loginUrl, session } from '#lib/stores/session.svelte.ts';
+	import { sidebar } from '#lib/stores/sidebar.svelte.ts';
 	import { theme } from '#lib/stores/theme.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import Toasts from '#lib/components/organisms/Toasts.svelte';
@@ -72,6 +73,8 @@
 		updateAvailable={update?.available ?? false}
 		username={session.username}
 		live={live.status}
+		collapsed={sidebar.collapsed}
+		onToggleCollapsed={() => sidebar.toggle()}
 		theme={theme.mode}
 		onToggleTheme={() => theme.cycle()}
 		onLogout={logout}

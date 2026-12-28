@@ -65,6 +65,8 @@ export const en = {
 	// App shell.
 	'shell.skipToContent': 'Skip to content',
 	'shell.menu': 'Menu',
+	'shell.sidebarCollapse': 'Collapse sidebar',
+	'shell.sidebarExpand': 'Expand sidebar',
 	'shell.versionTitle': 'The running version; open Settings → Updates',
 	'shell.updateAvailable': 'Update available',
 	'shell.mainNav': 'Main',
@@ -232,6 +234,8 @@ export const es: Translation<typeof en> = {
 
 	'shell.skipToContent': 'Saltar al contenido',
 	'shell.menu': 'Menú',
+	'shell.sidebarCollapse': 'Contraer barra lateral',
+	'shell.sidebarExpand': 'Desplegar barra lateral',
 	'shell.versionTitle': 'La versión en ejecución; abrir Configuración → Actualizaciones',
 	'shell.updateAvailable': 'Actualización disponible',
 	'shell.mainNav': 'Principal',

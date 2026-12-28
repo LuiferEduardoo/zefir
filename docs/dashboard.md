@@ -155,9 +155,17 @@ The sidebar groups the pages in four sections, each item with an icon:
 **Overview** (Overview, Fleet), **Workloads** (Projects, Deployments),
 **Operations** (Metrics, Shedding, Alerts) and **Settings**. The current page is
 highlighted (`aria-current="page"`); catalog and build pages highlight Projects,
-since they are opened from **New service** and a service's builds. On narrow screens (760 px and less) the
-sidebar folds behind a menu button (`aria-expanded`); Escape closes it and returns
-the focus to the button.
+since they are opened from **New service** and a service's builds.
+
+There is no separate top bar: the sidebar also holds the logo, the live
+connection status, the theme button, the signed-in user and **Sign out**. The
+button next to the logo collapses it to a narrow column of icons, with the names
+as tooltips, and expands it again (remembered in the browser).
+
+On narrow screens (760 px and less) a slim top bar shows the logo, the live
+status and a menu button (`aria-expanded`) that opens the sidebar as a drawer,
+always with its labels. Escape closes it and returns the focus to the button;
+following a link or clicking outside closes it too.
 
 At the bottom, the running version (`Zefir v0.2.1`, from `GET /api/v1/update`'s
 `current_version`, which every signed-in user can read) links to **Settings →

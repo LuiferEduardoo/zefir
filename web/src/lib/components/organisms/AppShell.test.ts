@@ -15,6 +15,7 @@ function shell(pathname: string, extra: Record<string, unknown> = {}) {
 			username: 'admin',
 			live: 'open',
 			theme: 'system',
+			onToggleCollapsed: noop,
 			onToggleTheme: noop,
 			onLogout: noop,
 			children,
@@ -46,6 +47,16 @@ describe('AppShell', () => {
 		expect(current).not.toContain('Update available');
 		expect(shell('/', { version: '0.2.1', updateAvailable: true })).toContain('Update available');
 		expect(shell('/')).not.toContain('href="/settings/updates"');
+	});
+
+	it('collapses to icons, keeping every label for assistive technology', () => {
+		const expanded = shell('/');
+		expect(expanded).toContain('aria-label="Collapse sidebar"');
+		expect(expanded).not.toContain('title="Projects"');
+		const collapsed = shell('/', { collapsed: true });
+		expect(collapsed).toContain('aria-label="Expand sidebar"');
+		expect(collapsed).toContain('title="Projects"');
+		expect(collapsed).toMatch(/<span class="label[^"]*">Projects<\/span>/);
 	});
 
 	it('has a menu button for small screens', () => {
