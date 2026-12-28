@@ -166,6 +166,19 @@ describe('service form', () => {
 		expect(Object.keys(errors).sort()).toEqual(['env.0', 'env.2', 'image', 'name', 'port', 'stopGraceSecs']);
 	});
 
+	it('sends domains with a path', () => {
+		const draft = {
+			...emptyDraft(),
+			name: 'w',
+			image: 'w:1',
+			port: '80',
+			domains: [' Example.com/API ', 'example.com/api', 'example.com', '']
+		};
+		expect(draftToBody(draft, 'create').body?.domains).toEqual(['example.com/api', 'example.com']);
+		const saved = draftFromService({ ...service, domains: ['example.com/api'] });
+		expect(draftToBody(saved, 'update').body?.domains).toEqual(['example.com/api']);
+	});
+
 	it('requires a port for domains and internal probes', () => {
 		const draft = { ...emptyDraft(), name: 'w', image: 'w:1', domains: ['w.example.com'], probeEnabled: true };
 		draft.probe = { ...draft.probe, kind: 'tcp' };

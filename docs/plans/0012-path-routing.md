@@ -1,6 +1,6 @@
 # 0012 — Path routing
 
-**Status: IN PROGRESS (2026-12-28). The owner approved the scope and asked for the implementation; the design was reviewed by the orchestrating session, not by the owner. In particular, the owner has not individually approved the rule that services sharing a host need the same placement. Third of four plans: user roles (0010), database backups (0011), path routing, Docker Compose import (0013).**
+**Status: IMPLEMENTED (2026-12-28, units 1 to 6). The owner approved the scope and asked for the implementation; the design was reviewed by the orchestrating session, not by the owner. In particular, the owner has not individually approved the rule that services sharing a host need the same placement. Third of four plans: user roles (0010), database backups (0011), path routing, Docker Compose import (0013).**
 
 ## Context
 
@@ -293,6 +293,15 @@ useful alone. No unit can lose a path silently: until unit 5 nothing accepts one
 - `ServiceDomain.path` was planned for unit 2 and migration 0023 for unit 5. Both
   are in unit 4: a field that the storage, the wire or the proxy ignored, even
   for one commit, would widen a path to the whole host.
+- Naming the default node and leaving the placement out compare equal, so
+  services that already run on the same node are not refused.
+
+### Known limits
+
+- The placement rule is checked before saving, not by the database: two saves at
+  the same instant, adding the same host to services with different placements,
+  could both pass. The next save of either is refused. The host and path
+  themselves cannot be taken twice (`UNIQUE`).
 
 ## Not verified
 

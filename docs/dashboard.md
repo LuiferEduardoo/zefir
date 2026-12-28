@@ -66,6 +66,13 @@ just the slug when there is none. Saving an empty display name removes it. Links
 keep using the slug, so bookmarks never break. See
 [`PATCH /projects/{project}`](api.md#projects) and `zefir projects rename`.
 
+### Domains of a service
+
+The **Domains** field takes hostnames (`shop.example`) and hostnames with a path
+(`shop.example/api`), which let services
+[share a hostname](networking.md#sharing-a-hostname-by-path). The path is not
+removed from the request.
+
 ### Service catalog
 
 **New service** on a project page offers three paths:
