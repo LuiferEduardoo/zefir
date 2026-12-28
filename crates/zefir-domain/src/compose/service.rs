@@ -589,10 +589,12 @@ impl<'r, 'a> ServiceReader<'r, 'a> {
         self.service.probe_port = match self.choices.probe_port {
             Some(0) => None,
             Some(port) => Some(port),
-            None if internal => self
-                .service
-                .port
-                .or_else(|| self.service.image.as_ref().and_then(known_port)),
+            None if internal => self.service.port.or_else(|| {
+                let image = self.service.image.as_ref();
+                image
+                    .filter(|_| runs_server(self.service.command.as_deref()))
+                    .and_then(known_port)
+            }),
             None => None,
         };
         if let Some(line) = self.health_line {
@@ -818,6 +820,29 @@ fn known_port(image: &ImageRef) -> Option<u16> {
         Some("redis" | "valkey")
     )
     .then_some(6379)
+}
+
+/// Whether a database image still runs its server with this command. The same
+/// image often runs a client, such as a scheduled dump, which listens on nothing.
+fn runs_server(command: Option<&[String]>) -> bool {
+    const SERVERS: [&str; 7] = [
+        "postgres",
+        "mysqld",
+        "mysqld_safe",
+        "mariadbd",
+        "mongod",
+        "redis-server",
+        "valkey-server",
+    ];
+    let Some(command) = command else {
+        return true;
+    };
+    command.first().is_some_and(|arg| arg.starts_with('-'))
+        || command
+            .iter()
+            .flat_map(|arg| arg.split_whitespace())
+            .filter_map(|word| word.rsplit('/').next())
+            .any(|program| SERVERS.contains(&program))
 }
 
 /// Whether an argument seems to be a credential: `--password=x`, `--token x` or

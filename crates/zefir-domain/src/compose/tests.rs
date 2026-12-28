@@ -682,6 +682,20 @@ fn probes_follow_the_image_and_the_choice() {
 }
 
 #[test]
+fn a_database_image_is_probed_if_it_runs_the_server() {
+    let probe = |command: &str| {
+        let file = format!("services:\n  a:\n    image: postgres:18\n    command: {command}\n");
+        service(&Case::new(&file).plan(), "a").probe_port
+    };
+    assert_eq!(probe("postgres -c shared_buffers=1GB"), Some(5432));
+    assert_eq!(probe("-c shared_buffers=1GB"), Some(5432));
+    let script = "[sh, -c, 'exec /usr/local/bin/docker-entrypoint.sh postgres']";
+    assert_eq!(probe(script), Some(5432));
+    assert_eq!(probe("[sh, -c, 'pg_dump app > /b/app.sql']"), None);
+    assert_eq!(probe("psql postgres://db/app"), None);
+}
+
+#[test]
 fn profiles_choose_services() {
     let file = "\
 services:

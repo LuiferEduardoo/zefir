@@ -252,8 +252,9 @@ occurrence is not enough: in WordPress the database's *user* is called `wordpres
 
 **Probes.** A public service gets the TCP probe it has today. An internal one gets a TCP
 probe on its only TCP port or, without one, on the usual port of a known database image
-(`DatabaseEngine::of_image`, Redis, Valkey). Otherwise there is none and running for three
-checks is enough. The user can change or remove the port.
+(`DatabaseEngine::of_image`, Redis, Valkey), unless its command runs something else than the
+server: a scheduled dump with the PostgreSQL image listens on nothing. Otherwise there is none
+and running for three checks is enough. The user can change or remove the port.
 
 ### Domains
 
