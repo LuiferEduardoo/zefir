@@ -15,7 +15,7 @@ use std::sync::{Arc, Weak};
 use async_trait::async_trait;
 use tracing::{info, warn};
 use zefir_domain::{
-    DesiredSnapshot, NodeId, NodeName, NodeRecord, NodeTag, NodeView, PlacementError,
+    DesiredSnapshot, NodeId, NodeName, NodeRecord, NodeTag, NodeView, Placement, PlacementError,
     PlacementTargets, Project, Service, resolve,
 };
 
@@ -45,6 +45,40 @@ pub(super) fn placed_or_none(service: &Service, views: &[NodeView]) -> BTreeSet<
     placed(service, views)
         .map(|ids| ids.into_iter().collect())
         .unwrap_or_default()
+}
+
+/// `placement`, with none standing for the default node, so that naming that
+/// node or leaving it out compare equal. `None` on a fleet without a default.
+pub(super) fn effective_placement(
+    placement: Option<&Placement>,
+    views: &[NodeView],
+) -> Option<Placement> {
+    placement.cloned().or_else(|| {
+        let ids = resolve(None, &PlacementTargets::all(), views).ok()?;
+        let default = views.iter().find(|view| ids.contains(&view.id))?;
+        Some(Placement::Node(default.name.clone()))
+    })
+}
+
+/// Refuses a service with paths while a node it goes to is connected with an
+/// agent that would not serve them. A node that is offline cannot be asked: an
+/// old agent there ignores the paths, it never widens them.
+///
+/// # Errors
+///
+/// `Conflict` naming the node.
+pub(super) fn check_path_routing<'a>(
+    nodes: impl IntoIterator<Item = &'a DirectoryEntry>,
+) -> Result<(), AppError> {
+    let old = nodes
+        .into_iter()
+        .find(|node| !node.agent.supports_path_routing() && node.agent.is_connected());
+    old.map_or(Ok(()), |node| {
+        Err(AppError::Conflict(format!(
+            "the agent of node `{}` cannot route domains with a path: update it",
+            node.name
+        )))
+    })
 }
 
 impl ControlPlane {

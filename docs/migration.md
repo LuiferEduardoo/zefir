@@ -103,7 +103,8 @@ Each candidate gets **findings** (each with the exact directive and its
 
 | Finding | What to do |
 |---|---|
-| Other `location` blocks, `rewrite`/`return`/`if`/`error_page` | Rebuild the routing in the application, or keep the site in nginx. |
+| Other `location` blocks | Not replicated. Once nginx no longer serves the domain, give the service behind each one a [domain with a path](networking.md#sharing-a-hostname-by-path), such as `example.com/api`. It fits a `proxy_pass` that keeps the path; for one that removes it, or for regular expressions, change the application or keep the site in nginx. |
+| `rewrite`/`return`/`if`/`error_page` | Rebuild the routing in the application, or keep the site in nginx. |
 | `auth_basic`, `auth_request`, `allow`/`deny` | Access control is not replicated: protect the service another way. |
 | Custom request or response headers (`proxy_set_header`, `add_header`, …) | Not replicated. |
 | WebSocket headers (`proxy_set_header Upgrade`/`Connection`) | Flagged although Caddy proxies WebSockets without them: check the application still connects. |

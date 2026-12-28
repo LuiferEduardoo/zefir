@@ -38,13 +38,16 @@ use zefir_domain::{
     RolloutStatus, SecretValue, ServiceId, Timestamp,
 };
 
-use support::{Cp, CpDb, Network, RemoteNode, eventually, fleet_config};
+use support::{Cp, CpDb, Network, RemoteNode, ScriptedAgent, eventually, fleet_config};
 
 /// The embedded agent of the local node: accepts everything, runs nothing.
 struct Idle;
 
 #[async_trait]
 impl NodeAgent for Idle {
+    fn supports_path_routing(&self) -> bool {
+        true
+    }
     async fn deploy(&self, request: DeployRequest) -> Result<Deployment, AgentError> {
         Ok(request.deployment)
     }
@@ -208,6 +211,39 @@ impl Harness {
             )
             .await
             .unwrap();
+    }
+}
+
+/// Creates or updates `shop/<name>` with `domains` and `placement`.
+async fn save(
+    h: &Harness,
+    name: &str,
+    domains: &[&str],
+    placement: Value,
+) -> Result<ServiceId, AppError> {
+    let exists = h.app.service("shop", name).await.is_ok();
+    let mut body = json!({
+        "image": "acme/api:1",
+        "port": 8080,
+        "domains": domains,
+        "placement": placement,
+    });
+    let (service, _) = if exists {
+        let input = serde_json::from_value(body).unwrap();
+        h.app.update_service("shop", name, input).await?
+    } else {
+        body["name"] = json!(name);
+        let input = serde_json::from_value(body).unwrap();
+        h.app.create_service("shop", input).await?
+    };
+    Ok(service.id)
+}
+
+/// The message of a refusal with `409`.
+fn conflict<T: std::fmt::Debug>(result: Result<T, AppError>) -> String {
+    match result.unwrap_err() {
+        AppError::Conflict(message) => message,
+        other => panic!("{other:?}"),
     }
 }
 
@@ -988,5 +1024,97 @@ async fn a_deploy_never_sent_to_its_node_fails_and_releases_the_lock() {
         .await
         .unwrap();
     finished(&h, &next).await;
+    h.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn services_sharing_a_hostname_have_one_placement() {
+    let h = harness(true).await;
+    save(&h, "web", &["shop.test"], json!("node:main"))
+        .await
+        .unwrap();
+    // Leaving the placement out is the default node, which is `main`.
+    save(&h, "api", &["shop.test/api"], Value::Null)
+        .await
+        .unwrap();
+
+    let elsewhere = json!("node:edge-1");
+    let refused = conflict(save(&h, "docs", &["shop.test/docs"], elsewhere.clone()).await);
+    assert!(refused.contains("same placement"), "{refused}");
+    assert!(refused.contains("`shop/"), "{refused}");
+    assert!(h.app.service("shop", "docs").await.is_err(), "not created");
+    // Moving a service that shares a host is refused too, and moves nothing.
+    conflict(save(&h, "api", &["shop.test/api"], elsewhere.clone()).await);
+    let (api, _) = h.app.service("shop", "api").await.unwrap();
+    assert_eq!(api.placement, None);
+
+    // Another host does not matter, and detaching the domain allows the move.
+    save(&h, "docs", &["docs.test/x"], elsewhere.clone())
+        .await
+        .unwrap();
+    save(&h, "api", &[], elsewhere).await.unwrap();
+}
+
+#[tokio::test]
+async fn paths_need_an_agent_that_routes_them() {
+    let h = harness(false).await;
+    let edge = || json!("node:edge-1");
+    let deploy = || {
+        h.app
+            .deploy("shop", "web", "acme/api:2", DeployTrigger::Manual)
+    };
+    save(&h, "plain", &["plain.test"], edge()).await.unwrap();
+
+    // Offline: accepted, since an old agent would ignore the path.
+    save(&h, "web", &["shop.test/web"], edge()).await.unwrap();
+
+    let mut old = ScriptedAgent::connect(&h.network, h.edge1.id, "1.0.0")
+        .await
+        .unwrap();
+    assert!(matches!(
+        old.recv().await,
+        zefir_agent::wire::ControlMessage::Welcome(_)
+    ));
+    let refused = conflict(save(&h, "api", &["shop.test/api"], edge()).await);
+    assert_eq!(
+        refused,
+        "the agent of node `edge-1` cannot route domains with a path: update it"
+    );
+    assert!(h.app.service("shop", "api").await.is_err(), "not created");
+    assert_eq!(conflict(deploy().await), refused);
+    // Whole hosts go on as before, on the same node and elsewhere.
+    save(&h, "plain", &["plain.test", "b.test"], edge())
+        .await
+        .unwrap();
+    save(&h, "arm", &["arm.test/x"], json!("node:edge-2"))
+        .await
+        .unwrap();
+
+    // Updated: the same requests are accepted, and the node gets the path.
+    drop(old);
+    let mut new = ScriptedAgent::connect_with(
+        &h.network,
+        h.edge1.id,
+        "1.0.1",
+        &[zefir_domain::PATH_ROUTING_CAPABILITY],
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        new.recv().await,
+        zefir_agent::wire::ControlMessage::Welcome(_)
+    ));
+    let zefir_agent::wire::ControlMessage::DesiredSnapshot(snapshot) = new.recv().await else {
+        panic!("the desired state follows");
+    };
+    let domains: BTreeSet<String> = snapshot
+        .services
+        .iter()
+        .flat_map(|s| &s.spec.domains)
+        .map(|d| d.route_match().to_string())
+        .collect();
+    assert!(domains.contains("shop.test/web"), "{domains:?}");
+    save(&h, "api", &["shop.test/api"], edge()).await.unwrap();
+    deploy().await.unwrap();
     h.app.shutdown().await;
 }

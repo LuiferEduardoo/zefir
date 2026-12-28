@@ -9,13 +9,13 @@ use tracing::{info, warn};
 use zefir_agent::ServiceDefinition;
 use zefir_domain::{
     BranchName, DeployStrategy, DesiredState, DisplayName, DomainId, EnvKey, Exposure, GitSource,
-    Hostname, ImageRef, NodeId, Placement, ProbeKind, ProbeSpec, Project, ProjectId, ProjectName,
-    RepoPath, RepositoryName, SecretRef, Service, ServiceDomain, ServiceId, ServiceName, Tier,
-    ValidationError, Volume, build_repository,
+    Hostname, ImageRef, NodeId, NodeView, Placement, ProbeKind, ProbeSpec, Project, ProjectId,
+    ProjectName, RepoPath, RepositoryName, RouteMatch, SecretRef, Service, ServiceDomain,
+    ServiceId, ServiceName, Tier, ValidationError, Volume, build_repository,
 };
 
 use super::builds::SourceChange;
-use super::placement::placed_or_none;
+use super::placement::{check_path_routing, effective_placement, placed_or_none};
 use super::{AppError, ControlPlane};
 use crate::fleet::DirectoryEntry;
 
@@ -363,9 +363,9 @@ impl ProbeInput {
 
 impl ServiceInput {
     /// Applies the input to `service` (everything except identity, desired state
-    /// and shedding) and returns the requested hostnames. A `null` environment
+    /// and shedding) and returns the requested domains. A `null` environment
     /// value takes the variable's value from `service` as it was.
-    fn apply(&self, service: &mut Service) -> Result<Vec<Hostname>, ValidationError> {
+    fn apply(&self, service: &mut Service) -> Result<BTreeSet<RouteMatch>, ValidationError> {
         if !self.image.trim().is_empty() {
             service.image = ImageRef::new(self.image.as_str())?;
         }
@@ -440,19 +440,20 @@ impl ServiceInput {
             }
         }
         service.validate()?;
-        let hostnames = self
+        // A set: two spellings of a domain are one.
+        let domains = self
             .domains
             .iter()
-            .map(|h| Hostname::new(h.as_str()))
-            .collect::<Result<Vec<_>, _>>()?;
-        if !hostnames.is_empty() && !service.exposure.is_public() {
+            .map(|d| d.parse())
+            .collect::<Result<BTreeSet<RouteMatch>, _>>()?;
+        if !domains.is_empty() && !service.exposure.is_public() {
             return Err(ValidationError::new(
                 "service",
                 service.name.as_str(),
                 "internal services cannot have domains",
             ));
         }
-        Ok(hostnames)
+        Ok(domains)
     }
 }
 
@@ -538,7 +539,8 @@ impl ControlPlane {
     ///
     /// # Errors
     ///
-    /// `Invalid` input, `Conflict` for duplicate names or hostnames.
+    /// `Invalid` input, `Conflict` for a duplicate name or the reasons of
+    /// [`Self::check_domains`].
     pub async fn create_service(
         &self,
         project: &str,
@@ -562,18 +564,19 @@ impl ControlPlane {
             image,
             self.clock.now(),
         );
-        let hostnames = input.apply(&mut service)?;
-        self.check_hostnames_free(service.id, &hostnames).await?;
+        let wanted = input.apply(&mut service)?;
+        self.check_domains(&service, &wanted, &self.node_views().await?)
+            .await?;
         self.check_source(&service, &source).await?;
         self.repos.services.insert(&service).await?;
         if let Err(err) = self.store_source(service.id, &source).await {
             self.repos.services.delete(service.id).await?;
             return Err(err);
         }
-        let domains = match self.replace_domains(&service, hostnames).await {
+        let domains = match self.replace_domains(&service, wanted).await {
             Ok(domains) => domains,
             Err(err) => {
-                // Lost a race for a hostname: do not leave a half-created service.
+                // Lost a race for a domain: do not leave a half-created service.
                 self.repos.services.delete(service.id).await?;
                 return Err(err);
             }
@@ -624,7 +627,8 @@ impl ControlPlane {
     ///
     /// # Errors
     ///
-    /// `NotFound`, `Invalid` input, `Conflict` for hostnames used elsewhere.
+    /// `NotFound`, `Invalid` input, `Conflict` for the reasons of
+    /// [`Self::check_domains`].
     pub async fn update_service(
         &self,
         project: &str,
@@ -646,8 +650,8 @@ impl ControlPlane {
         }
         let views = self.node_views().await?;
         let before = placed_or_none(&service, &views);
-        let hostnames = input.apply(&mut service)?;
-        self.check_hostnames_free(service.id, &hostnames).await?;
+        let wanted = input.apply(&mut service)?;
+        self.check_domains(&service, &wanted, &views).await?;
         let source = input.source.change()?;
         if source == SourceChange::Keep && self.service_source(service.id).await?.is_some() {
             // A kept GitHub source must still fit the new placement (its
@@ -659,7 +663,7 @@ impl ControlPlane {
         service.updated_at = self.clock.now();
         self.repos.services.update(&service).await?;
         self.store_source(service.id, &source).await?;
-        let domains = self.replace_domains(&service, hostnames).await?;
+        let domains = self.replace_domains(&service, wanted).await?;
         let after = self.sync_route(&project, &service).await;
         let lost: BTreeSet<NodeId> = before.difference(&after).copied().collect();
         for node in self.reachable(&lost) {
@@ -800,9 +804,10 @@ impl ControlPlane {
         Ok((self.definition(project, service).await?, nodes))
     }
 
-    /// The services (`project/service`) with a domain equal to the published
-    /// dashboard's host (`[dashboard] publish`): checked at start, because the
-    /// dashboard route and a service route cannot share a host.
+    /// The services (`project/service`) with a domain on the published
+    /// dashboard's host (`[dashboard] publish`), whatever its path: checked at
+    /// start, because the dashboard route and a service route cannot share a
+    /// host.
     ///
     /// # Errors
     ///
@@ -811,37 +816,71 @@ impl ControlPlane {
         let Some(host) = &self.options.dashboard_host else {
             return Ok(Vec::new());
         };
-        let on_host = self.repos.domains.list_by_hostname(host).await?;
-        let Some(domain) = on_host.first() else {
-            return Ok(Vec::new());
-        };
-        let Some(service) = self.repos.services.get(domain.service_id).await? else {
-            return Ok(Vec::new());
-        };
-        let project = self.repos.projects.get(service.project_id).await?;
-        let project = project.map_or_else(|| "?".to_owned(), |p| p.name.to_string());
-        Ok(vec![format!("{project}/{}", service.name)])
+        let mut services = BTreeSet::new();
+        for domain in self.repos.domains.list_by_hostname(host).await? {
+            if let Some(service) = self.repos.services.get(domain.service_id).await? {
+                services.insert(self.full_name(&service).await?);
+            }
+        }
+        Ok(services.into_iter().collect())
     }
 
-    async fn check_hostnames_free(
+    /// `project/service`.
+    async fn full_name(&self, service: &Service) -> Result<String, AppError> {
+        let project = self.repos.projects.get(service.project_id).await?;
+        let project = project.map_or_else(|| "?".to_owned(), |p| p.name.to_string());
+        Ok(format!("{project}/{}", service.name))
+    }
+
+    /// Whether `service` can have the domains `wanted`. `Conflict` when:
+    ///
+    /// - one is on the dashboard's host, whatever its path;
+    /// - one belongs to another service;
+    /// - another service on the same host has a different placement: each node
+    ///   routes only its own services, so the paths of the host would answer
+    ///   differently on each node;
+    /// - one has a path and a node of the service runs an agent too old for it.
+    async fn check_domains(
         &self,
-        service: ServiceId,
-        hostnames: &[Hostname],
+        service: &Service,
+        wanted: &BTreeSet<RouteMatch>,
+        views: &[NodeView],
     ) -> Result<(), AppError> {
         if let Some(host) = &self.options.dashboard_host
-            && hostnames.contains(host)
+            && wanted.iter().any(|domain| domain.host == *host)
         {
             return Err(AppError::Conflict(format!(
                 "hostname `{host}` serves the Zefir dashboard (auth.public_url)"
             )));
         }
-        for hostname in hostnames {
-            let on_host = self.repos.domains.list_by_hostname(hostname).await?;
-            if on_host.iter().any(|owner| owner.service_id != service) {
-                return Err(AppError::Conflict(format!(
-                    "hostname `{hostname}` is already routed to another service"
-                )));
+        let placement = effective_placement(service.placement.as_ref(), views);
+        let hosts: BTreeSet<&Hostname> = wanted.iter().map(|domain| &domain.host).collect();
+        for host in hosts {
+            for taken in self.repos.domains.list_by_hostname(host).await? {
+                if taken.service_id == service.id {
+                    continue;
+                }
+                let Some(owner) = self.repos.services.get(taken.service_id).await? else {
+                    continue;
+                };
+                if wanted.contains(&taken.route_match()) {
+                    return Err(AppError::Conflict(format!(
+                        "domain `{}` is already routed to service `{}`",
+                        taken.route_match(),
+                        self.full_name(&owner).await?
+                    )));
+                }
+                if effective_placement(owner.placement.as_ref(), views) != placement {
+                    return Err(AppError::Conflict(format!(
+                        "service `{}` also has a domain on `{host}`: services that share a \
+                         hostname need the same placement",
+                        self.full_name(&owner).await?
+                    )));
+                }
             }
+        }
+        if wanted.iter().any(|domain| domain.path.is_some()) {
+            check_path_routing(&self.reachable(&placed_or_none(service, views)))?;
         }
         Ok(())
     }
@@ -849,25 +888,21 @@ impl ControlPlane {
     async fn replace_domains(
         &self,
         service: &Service,
-        wanted: Vec<Hostname>,
+        mut wanted: BTreeSet<RouteMatch>,
     ) -> Result<Vec<ServiceDomain>, AppError> {
-        let existing = self.repos.domains.list_by_service(service.id).await?;
-        for domain in &existing {
-            if !wanted.contains(&domain.hostname) {
+        for domain in self.repos.domains.list_by_service(service.id).await? {
+            if !wanted.remove(&domain.route_match()) {
                 self.repos.domains.delete(domain.id).await?;
             }
         }
-        for hostname in wanted {
-            if existing.iter().any(|d| d.hostname == hostname) {
-                continue;
-            }
+        for RouteMatch { host, path } in wanted {
             self.repos
                 .domains
                 .insert(&ServiceDomain {
                     id: DomainId::generate(),
                     service_id: service.id,
-                    hostname,
-                    path: None,
+                    hostname: host,
+                    path,
                     created_at: self.clock.now(),
                 })
                 .await?;

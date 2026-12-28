@@ -461,6 +461,15 @@ impl AgentService for FleetServer {
         if let Some(desired) = &self.ports.desired {
             match desired.snapshot(node.id).await {
                 Ok(Some(snapshot)) => {
+                    let paths = snapshot
+                        .services
+                        .iter()
+                        .flat_map(|service| &service.spec.domains)
+                        .filter(|domain| domain.path.is_some())
+                        .count();
+                    if paths > 0 && !link.agent().can_route_paths() {
+                        warn!(node = %node.name, paths, "the agent is too old to serve domains with a path: they are not served there until it is updated");
+                    }
                     link.send(ControlMessage::DesiredSnapshot(snapshot));
                 }
                 Ok(None) => {}

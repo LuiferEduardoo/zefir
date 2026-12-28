@@ -85,6 +85,9 @@ fn log_line(message: &str, at: i64) -> LogLine {
 
 #[async_trait]
 impl NodeAgent for FakeAgent {
+    fn supports_path_routing(&self) -> bool {
+        true
+    }
     async fn deploy(&self, request: DeployRequest) -> Result<Deployment, AgentError> {
         self.requests.lock().unwrap().push(request.clone());
         self.gate.acquire().await.unwrap().forget();
@@ -885,12 +888,17 @@ async fn the_dashboard_domain_is_never_a_service_domain() {
         Vec::<String>::new()
     );
 
+    // Nor any path of it.
+    let api =
+        json!({ "image": "ghcr.io/acme/api:1", "port": 8080, "domains": ["zefir.shop.test/api"] });
+    let (status, body) = h.api("PUT", "/projects/shop/services/api", Some(api)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
     // A service that already had the domain (published later) is reported,
     // so the Control Plane refuses to start.
     let before = harness().await;
     before.shop().await;
-    let api =
-        json!({ "image": "ghcr.io/acme/api:1", "port": 8080, "domains": ["zefir.shop.test"] });
+    let api = json!({ "image": "ghcr.io/acme/api:1", "port": 8080, "domains": ["zefir.shop.test/api", "zefir.shop.test/b"] });
     let (status, body) = before
         .api("PUT", "/projects/shop/services/api", Some(api))
         .await;
@@ -909,6 +917,80 @@ async fn the_dashboard_domain_is_never_a_service_domain() {
         published.services_on_dashboard_host().await.unwrap(),
         ["shop/api"]
     );
+}
+
+#[tokio::test]
+async fn services_share_a_hostname_by_path() {
+    let h = harness().await;
+    h.shop().await;
+    let save = async |name: &str, domains: Value| {
+        let body = json!({ "image": "a:1", "port": 80, "domains": domains });
+        let path = format!("/projects/shop/services/{name}");
+        h.api("PUT", &path, Some(body)).await
+    };
+    let web = json!({ "name": "web", "image": "web:1", "port": 80, "domains": ["site.shop.test"] });
+    let (status, body) = h.api("POST", "/projects/shop/services", Some(web)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // Normalized, and two spellings of a domain are one.
+    let spellings = json!([
+        "Site.shop.test/API/",
+        "site.shop.test/api",
+        "b.shop.test/",
+        "b.shop.test"
+    ]);
+    let (status, body) = save("api", spellings).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["domains"],
+        json!(["b.shop.test", "site.shop.test/api"])
+    );
+    let (_, body) = h.api("GET", "/projects/shop/services/api", None).await;
+    assert_eq!(
+        body["domains"],
+        json!(["b.shop.test", "site.shop.test/api"])
+    );
+
+    // The host is taken once, and so is each path; the answer names the owner.
+    for (name, domain, owner) in [
+        ("api", "site.shop.test", "shop/web"),
+        ("web", "site.shop.test/api", "shop/api"),
+    ] {
+        let (status, body) = save(name, json!([domain])).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains(&format!("`{domain}`")), "{error}");
+        assert!(error.contains(&format!("`{owner}`")), "{error}");
+    }
+    for invalid in [
+        "site.shop.test/a*",
+        "site.shop.test//a",
+        "site.shop.test/a?b",
+        "/api",
+    ] {
+        let (status, body) = save("web", json!([invalid])).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}: {body}");
+    }
+    // A refusal changes nothing.
+    let (_, body) = h.api("GET", "/projects/shop/services/web", None).await;
+    assert_eq!(body["domains"], json!(["site.shop.test"]));
+
+    // Longer paths of the same host, and dropping one keeps the others.
+    let (status, body) = save("web", json!(["site.shop.test", "site.shop.test/api/v2"])).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = save("web", json!(["site.shop.test/api/v2"])).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["domains"], json!(["site.shop.test/api/v2"]));
+
+    // Templates take a hostname only.
+    let (status, _) = h
+        .api(
+            "POST",
+            "/templates/uptime-kuma/instantiate",
+            Some(json!({ "project": "status", "domain": "site.shop.test/status" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

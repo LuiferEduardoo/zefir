@@ -293,6 +293,16 @@ node the placement selects, all of the same release, running in parallel.
 A service published on several nodes needs DNS round-robin or a load balancer
 in front of them; ACME HTTP-01 only succeeds on the node its domain points to.
 
+### Sharing a hostname
+
+Each node has its own Caddy, which knows only the services of that node. If two
+services [shared a hostname](networking.md#sharing-a-hostname-by-path) from
+different nodes, DNS would choose the node and some paths would reach the wrong
+service. So they must have the same placement (none is the same as naming the
+default node); saving another one is refused with `409`. The placements are
+compared, not the nodes they select today. To move them: remove the hostname from
+all but one, move each service, and add it again.
+
 ### Domains with a path
 
 An agent that can route a domain with a path (`shop.example/api`) announces the
@@ -300,6 +310,11 @@ An agent that can route a domain with a path (`shop.example/api`) announces the
 in the protocol (`ServiceDefinition.path_domains`) and in the desired state the
 agent stores, so an older agent ignores them: it does not serve the path, and
 never routes the whole hostname instead.
+
+While a node of the service is connected with an older agent, saving, deploying
+and rolling back a service with such a domain answer `409`: update the agent
+first. For a node that is offline the change is accepted, and the Control Plane
+logs it if the node comes back with an old agent.
 
 ## Per-node routes
 

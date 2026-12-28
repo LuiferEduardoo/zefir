@@ -91,6 +91,12 @@ pub trait NodeAgent: Send + Sync {
     fn supports_backups(&self) -> bool {
         false
     }
+    /// Whether the node routes domains with a path. A remote agent older than
+    /// that ignores them; ask [`Self::is_connected`] too, as for
+    /// [`Self::supports_backups`].
+    fn supports_path_routing(&self) -> bool {
+        false
+    }
     /// Starts a backup; its progress is reported apart.
     async fn run_backup(
         &self,
@@ -204,6 +210,10 @@ impl NodeAgent for InProcessAgent {
     }
 
     fn supports_backups(&self) -> bool {
+        true
+    }
+
+    fn supports_path_routing(&self) -> bool {
         true
     }
 

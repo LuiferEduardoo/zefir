@@ -1252,7 +1252,9 @@ fn site_findings(
         } else if !location.is_root() {
             findings.push(
                 Finding::review(
-                    "only `location /` maps to a service; this route is not replicated",
+                    "only `location /` maps to a service; this route is not replicated (once nginx \
+                     no longer serves the domain, a service can have a domain with a path, \
+                     `host/path`)",
                 )
                 .at(location),
             );

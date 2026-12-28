@@ -783,7 +783,7 @@ impl RemoteNode {
             },
             SessionConfig {
                 agent_version: "1.2.3".to_owned(),
-                capabilities: Vec::new(),
+                capabilities: vec![zefir_domain::PATH_ROUTING_CAPABILITY.to_owned()],
                 heartbeat_interval: Duration::from_millis(50),
                 reconnect_initial: Duration::from_millis(1),
                 reconnect_max: Duration::from_millis(5),

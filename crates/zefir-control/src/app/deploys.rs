@@ -16,6 +16,7 @@ use zefir_domain::{
     ReleaseId, RolloutId, RolloutStatus, Service, ServiceId, ValidationError, resolve,
 };
 
+use super::placement::check_path_routing;
 use super::{AppError, ControlPlane};
 use crate::fleet::DirectoryEntry;
 
@@ -160,7 +161,8 @@ impl ControlPlane {
     /// `NotFound` service, `Invalid` image or definition (for example a referenced
     /// secret that is not set), `Conflict` if a deployment of the service is
     /// still running on one of the reachable nodes, if the service is shed on
-    /// one of them, or if the placement selects no node (`409` "set a
+    /// one of them, if it has a domain with a path and one of them runs an agent
+    /// too old for it, or if the placement selects no node (`409` "set a
     /// placement" for an unplaced service on a fleet without a default node),
     /// `Unavailable` without nodes or when a placed node is not reachable by
     /// this process.
@@ -318,6 +320,9 @@ impl ControlPlane {
         service.updated_at = now;
         let definition = self.definition(project, service.clone()).await?;
         definition.validate()?;
+        if definition.domains.iter().any(|d| d.path.is_some()) {
+            check_path_routing(targets.iter().map(|target| &target.node))?;
+        }
         // Opened once per rollout, before anything is recorded: a credential
         // that does not open fails the request and changes nothing.
         let registry_auth = self.registry_auth(release.pinned_image()).await?;

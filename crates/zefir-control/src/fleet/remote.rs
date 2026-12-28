@@ -290,6 +290,10 @@ impl NodeAgent for RemoteAgent {
         self.link().is_ok_and(|link| link.agent().can_back_up())
     }
 
+    fn supports_path_routing(&self) -> bool {
+        self.link().is_ok_and(|link| link.agent().can_route_paths())
+    }
+
     async fn run_backup(
         &self,
         definition: ServiceDefinition,

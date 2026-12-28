@@ -52,6 +52,7 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 
 ### Networking, Domains & TLS
 - Domains assigned to services through the **Caddy Admin API**, with automatic Let's Encrypt certificates.
+- **Path routing**: several services share a hostname (`shop.example` and `shop.example/api`), the most specific one wins. See [docs/networking.md](docs/networking.md#sharing-a-hostname-by-path).
 - **Network isolation**: databases and internal services never get exposed to the internet.
 
 ### Backups

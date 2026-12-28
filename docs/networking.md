@@ -265,8 +265,32 @@ traffic between two live containers over HTTPS.
    the certificate on its own.
 
 Hostnames are validated and normalized (lowercase, no trailing dot, no IP addresses
-or single-label names); a hostname can belong to only one service (unique in
-`service_domains`).
+or single-label names). A domain, which is a hostname with or without a path, can
+belong to only one service (unique in `service_domains`).
+
+### Sharing a hostname by path
+
+A domain can be written `host/path`, so an API and its frontend can share a
+hostname: `shop.example` on the service `web` and `shop.example/api` on `api`.
+
+- `/api` and everything below it goes to `api`; the rest, `/apix` included, to
+  `web`. A longer path wins: `/api/v2` on a third service takes its part.
+- The hostname is chosen before the path: a service on `a.example.com` wins over
+  one on `*.example.com/api`.
+- **The path is not removed.** `api` receives `/api/users`, not `/users`:
+  configure the application's base path.
+- A path is lowercase letters, digits, `.`, `_`, `~` and `-` between slashes, up
+  to 200 characters. Uppercase is lowered and one trailing slash dropped: Caddy
+  ignores the case of paths, so `/API` and `/api` are the same.
+- A service that is stopped, shed or not deployed yet answers `503` on its own
+  paths only. When it is deleted, its paths go back to the service of the bare
+  hostname.
+- One certificate serves the hostname, however many services share it.
+- Services that share a hostname must have the same
+  [placement](multi-server.md#sharing-a-hostname).
+- Choosing a service by its path is not access control, and services on one
+  hostname share cookies and storage: see
+  [security](security.md#services-that-share-a-hostname).
 
 ## Admin API exposure
 
@@ -319,4 +343,7 @@ The Docker socket is likewise only ever accessed by the agent.
 - Siblings reach a service by its project-network alias (its service name). During
   a deployment the live container and the candidate both carry the alias, so
   siblings may already reach the candidate while it is being probed.
-- Routes serve every path of a hostname; path-based routing is not supported.
+- The prefix of a [domain with a path](#sharing-a-hostname-by-path) is never
+  removed: the application must serve it.
+- A request for a hostname that no service has whole, under none of its paths,
+  gets Caddy's empty `200`: attach a service to the bare hostname.

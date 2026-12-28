@@ -245,8 +245,9 @@ publish = true
   back within one interval when Caddy lost its configuration (a container
   started without `--resume`, or a deleted `zefir-caddy-config` volume).
   Caddy unreachable is logged once and retried.
-- No service may use the dashboard's host as a domain: the API refuses it with
-  `409`, and the Control Plane refuses to start while an existing service has it.
+- No service may use the dashboard's host as a domain, not even a path of it:
+  the API refuses it with `409`, and the Control Plane refuses to start while an
+  existing service has one.
 - Live events and logs (Server-Sent Events) stream through Caddy unbuffered.
 - Everything else (sessions, CSRF, `Origin` check against `auth.public_url`) is
   unchanged. The public paths on the domain are those of the listener:

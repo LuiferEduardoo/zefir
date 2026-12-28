@@ -404,6 +404,23 @@ API on `https://<domain>/` ([dashboard](dashboard.md#access-on-a-domain)):
   a firewall. Ports Docker publishes, 80/443 included, bypass `ufw`'s default
   rules; the installer configures no firewall.
 
+## Services that share a hostname
+
+A [domain with a path](networking.md#sharing-a-hostname-by-path) chooses which
+service answers. It protects nothing:
+
+- **It is not access control.** Applications do not all read a path the way Caddy
+  does (`/api/..%5cadmin`, `/api;v=1`), so do not put a service on a path, or
+  another one on the bare hostname, to hide part of it. Each service must check
+  who calls it.
+- **They share an origin.** For a browser, everything on `shop.example` is one
+  site: a script served under `/blog` can read the cookies (except `HttpOnly`)
+  and the `localStorage` of the shop, and send requests as its user. Share a
+  hostname only between services that trust each other; use another hostname
+  otherwise.
+
+No service can take a path of the dashboard's host.
+
 ## Node installer
 
 `deploy/install.sh` ([multi-server](multi-server.md#install-script)) runs as
