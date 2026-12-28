@@ -50,6 +50,7 @@ pub use nginx::{
     NginxConfig, NginxDirective, NginxListen, NginxLocation, NginxSite, NginxUpstream, ProxyPass,
     ProxyTarget, split_host_port,
 };
+pub(crate) use planner::slugify;
 pub use planner::{
     Candidate, Classification, Cutover, Finding, IMPORTED_PROJECT, ImportedEnv, MigrationPlan,
     Planner, SiteKind, SitePlan,

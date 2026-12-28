@@ -667,7 +667,7 @@ fn names(
 
 /// Lowercase letters, digits and single hyphens, starting with a letter, at
 /// most [`MAX_SLUG_LEN`] characters.
-pub(super) fn slugify(raw: &str) -> Option<String> {
+pub(crate) fn slugify(raw: &str) -> Option<String> {
     let mut out = String::new();
     for ch in raw.chars() {
         let ch = ch.to_ascii_lowercase();
