@@ -45,6 +45,7 @@ mod time;
 mod volume;
 
 pub mod backup;
+pub mod compose;
 pub mod migration;
 pub mod monitor;
 pub mod ports;
