@@ -279,6 +279,11 @@ node the placement selects, all of the same release, running in parallel.
 - A remote node reports each deployment's progress through its outbox, so a
   deployment that finishes while the Control Plane is down is recorded when the
   node reconnects.
+- [Backups](backups.md) run on the node that holds the database and go from
+  there straight to their destination; only the job's progress crosses the
+  Control Plane, through the outbox. An agent older than this feature does not
+  announce the `backups` capability and is never sent such a command: update it
+  first.
 - `targets` (`{"nodes": [...], "tags": [...]}`) in a webhook, deploy or
   rollback body narrows a rollout to some of the placed nodes; it never widens
   it, so a leaked webhook secret cannot place the service elsewhere.

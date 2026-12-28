@@ -13,7 +13,8 @@
 //!
 //! This crate holds the wire types only: no mapping, no validation and no
 //! dependency on `zefir-domain`. The `Debug` output of the messages that carry
-//! plaintext secrets (`Secret`, `RegistryAuth`, `EnrollRequest`) redacts them. The conversions
+//! plaintext secrets (`Secret`, `RegistryAuth`, `S3Access`,
+//! `EnrollRequest`) redacts them. The conversions
 //! live in `zefir_agent::wire`. The generated client and server stubs are transport-agnostic (no
 //! `tonic::transport`), so callers choose the channel or listener.
 
@@ -58,6 +59,18 @@ impl std::fmt::Debug for v1::RegistryAuth {
             .field("username", &self.username)
             .field("password_len", &self.password.len())
             .finish()
+    }
+}
+
+impl std::fmt::Debug for v1::S3Access {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3Access")
+            .field("destination_id", &self.destination_id)
+            .field("endpoint", &self.endpoint)
+            .field("bucket", &self.bucket)
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_key_len", &self.secret_key.len())
+            .finish_non_exhaustive()
     }
 }
 

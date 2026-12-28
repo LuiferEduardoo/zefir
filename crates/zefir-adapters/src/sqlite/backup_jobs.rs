@@ -69,6 +69,67 @@ impl TryFrom<SafetyDto> for SafetyBackup {
     }
 }
 
+/// The stored form of a [`BackupJob`] in the outbox.
+#[derive(Serialize, Deserialize)]
+pub(super) struct JobDto {
+    id: String,
+    service_id: String,
+    kind: String,
+    status: String,
+    phase: Option<String>,
+    object: Option<ObjectDto>,
+    safety: Option<SafetyDto>,
+    error: Option<String>,
+    created_at: i64,
+    started_at: Option<i64>,
+    finished_at: Option<i64>,
+}
+
+impl From<&BackupJob> for JobDto {
+    fn from(job: &BackupJob) -> Self {
+        Self {
+            id: job.id.to_string(),
+            service_id: job.service_id.to_string(),
+            kind: job.kind.as_str().to_owned(),
+            status: job.status.as_str().to_owned(),
+            phase: job.phase.map(|phase| phase.as_str().to_owned()),
+            object: job.object.as_ref().map(ObjectDto::from),
+            safety: job.safety.as_ref().map(SafetyDto::from),
+            error: job.error.clone(),
+            created_at: job.created_at.as_millis(),
+            started_at: job.started_at.map(Timestamp::as_millis),
+            finished_at: job.finished_at.map(Timestamp::as_millis),
+        }
+    }
+}
+
+impl TryFrom<JobDto> for BackupJob {
+    type Error = RepositoryError;
+
+    fn try_from(dto: JobDto) -> Result<Self, Self::Error> {
+        fn field<T>(raw: &str) -> Result<T, RepositoryError>
+        where
+            T: std::str::FromStr,
+            T::Err: std::fmt::Display,
+        {
+            raw.parse().map_err(|e| corrupt("backup job", e))
+        }
+        Ok(Self {
+            id: field(&dto.id)?,
+            service_id: field(&dto.service_id)?,
+            kind: field(&dto.kind)?,
+            status: field(&dto.status)?,
+            phase: dto.phase.as_deref().map(field).transpose()?,
+            object: dto.object.map(StoredObject::try_from).transpose()?,
+            safety: dto.safety.map(SafetyBackup::try_from).transpose()?,
+            error: dto.error,
+            created_at: Timestamp::from_millis(dto.created_at),
+            started_at: dto.started_at.map(Timestamp::from_millis),
+            finished_at: dto.finished_at.map(Timestamp::from_millis),
+        })
+    }
+}
+
 fn encode<T: Serialize>(value: Option<T>) -> Result<Option<String>, RepositoryError> {
     value
         .map(|v| serde_json::to_string(&v).map_err(|e| RepositoryError::Backend(Box::new(e))))

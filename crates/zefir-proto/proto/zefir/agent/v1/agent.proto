@@ -415,7 +415,221 @@ message Command {
     // replies `ok` once requested. Sent only to agents advertising the
     // `self-update` capability: older agents ignore unknown commands.
     UpdateAgent update_agent = 14;
+    // Start a database backup; replies `ok` once accepted. Its progress comes
+    // back as `backup_job` outbox entries. This command and the next two are
+    // sent only to agents advertising the `backups` capability.
+    RunBackup run_backup = 15;
+    // Start restoring a backup; replies `ok` once accepted, then like
+    // `run_backup`.
+    RestoreBackup restore_backup = 16;
+    // Delete one stored backup (a missing one is a success); replies `ok`.
+    DeleteBackup delete_backup = 17;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Database backups
+// ---------------------------------------------------------------------------
+
+// The engine of a database.
+enum DatabaseEngine {
+  // Never sent.
+  DATABASE_ENGINE_UNSPECIFIED = 0;
+  // PostgreSQL.
+  DATABASE_ENGINE_POSTGRES = 1;
+  // MySQL.
+  DATABASE_ENGINE_MYSQL = 2;
+  // MariaDB.
+  DATABASE_ENGINE_MARIADB = 3;
+  // MongoDB.
+  DATABASE_ENGINE_MONGODB = 4;
+}
+
+// The database to dump or replace, and as whom.
+message DatabaseAccess {
+  // The engine.
+  DatabaseEngine engine = 1;
+  // The database; absent: every database (MongoDB only).
+  optional string database = 2;
+  // The user.
+  string username = 3;
+  // The name of the service's secret holding the password (never its value).
+  string password_key = 4;
+}
+
+// How a bucket is addressed.
+enum S3Addressing {
+  // Never sent.
+  S3_ADDRESSING_UNSPECIFIED = 0;
+  // `https://host/bucket/key`.
+  S3_ADDRESSING_PATH = 1;
+  // `https://bucket.host/key`.
+  S3_ADDRESSING_VIRTUAL_HOST = 2;
+}
+
+// An S3-compatible destination with its credential. Used for one command and
+// never stored by the agent.
+message S3Access {
+  // The destination's id.
+  string destination_id = 1;
+  // `https://host[:port]`.
+  string endpoint = 2;
+  // The region.
+  string region = 3;
+  // The bucket.
+  string bucket = 4;
+  // The prefix of every key.
+  optional string prefix = 5;
+  // The access key id.
+  string access_key_id = 6;
+  // How the bucket is addressed.
+  S3Addressing addressing = 7;
+  // The secret access key.
+  bytes secret_key = 8;
+}
+
+// Where a backup is stored.
+message StorageTarget {
+  // The kind.
+  oneof kind {
+    // The disk of this node.
+    Empty local = 1;
+    // A bucket.
+    S3Access s3 = 2;
+  }
+}
+
+// A complete backup in its destination.
+message StoredObject {
+  // Its name.
+  string key = 1;
+  // The size of the stored (compressed) bytes.
+  uint64 size = 2;
+  // The lowercase hexadecimal SHA-256 of the stored bytes.
+  string sha256 = 3;
+}
+
+// Back up one database of a service.
+message RunBackup {
+  // The job (a UUID); sending it twice starts one job.
+  string id = 1;
+  // The service.
+  ServiceDefinition definition = 2;
+  // The database.
+  DatabaseAccess access = 3;
+  // The name of the backup to store.
+  string key = 4;
+  // Where to store it.
+  StorageTarget target = 5;
+  // The size of the last good backup of the same database.
+  optional uint64 previous_size = 6;
+}
+
+// Where a restore keeps the previous contents of the database.
+message SafetyTarget {
+  // The id of the safety backup.
+  string id = 1;
+  // Its name, in the destination of the restored backup.
+  string key = 2;
+}
+
+// Restore a stored backup into a service.
+message RestoreBackup {
+  // The job (a UUID); sending it twice starts one job.
+  string id = 1;
+  // The service.
+  ServiceDefinition definition = 2;
+  // The database to replace.
+  DatabaseAccess access = 3;
+  // The backup.
+  StoredObject object = 4;
+  // Where it is stored.
+  StorageTarget source = 5;
+  // The safety backup to make first; absent: the user declined it.
+  SafetyTarget safety = 6;
+}
+
+// Delete one stored backup.
+message DeleteBackup {
+  // Its name.
+  string key = 1;
+  // Where it is stored.
+  StorageTarget target = 2;
+}
+
+// What a backup job does.
+enum BackupJobKind {
+  // Never sent.
+  BACKUP_JOB_KIND_UNSPECIFIED = 0;
+  // Dumps a database.
+  BACKUP_JOB_KIND_BACKUP = 1;
+  // Loads a dump into a database.
+  BACKUP_JOB_KIND_RESTORE = 2;
+}
+
+// Where a backup job is.
+enum BackupJobStatus {
+  // Never sent.
+  BACKUP_JOB_STATUS_UNSPECIFIED = 0;
+  // Accepted; waiting for an earlier job.
+  BACKUP_JOB_STATUS_QUEUED = 1;
+  // Running.
+  BACKUP_JOB_STATUS_RUNNING = 2;
+  // Finished well.
+  BACKUP_JOB_STATUS_SUCCEEDED = 3;
+  // Finished badly.
+  BACKUP_JOB_STATUS_FAILED = 4;
+}
+
+// What a running backup job is doing.
+enum BackupJobPhase {
+  // Never sent.
+  BACKUP_JOB_PHASE_UNSPECIFIED = 0;
+  // Dumping the database.
+  BACKUP_JOB_PHASE_DUMPING = 1;
+  // Checking the stored backup.
+  BACKUP_JOB_PHASE_VERIFYING = 2;
+  // Dumping the current database before replacing it.
+  BACKUP_JOB_PHASE_SAFETY_BACKUP = 3;
+  // Loading the backup.
+  BACKUP_JOB_PHASE_RESTORING = 4;
+  // Putting the restored database in place.
+  BACKUP_JOB_PHASE_SWAPPING = 5;
+}
+
+// The safety backup a restore made.
+message SafetyBackup {
+  // Its id.
+  string id = 1;
+  // The stored dump.
+  StoredObject object = 2;
+}
+
+// The full state of a backup job, sent on every change and once an hour while
+// it runs. The Control Plane upserts it by `id`.
+message BackupJob {
+  // The job.
+  string id = 1;
+  // The service.
+  string service_id = 2;
+  // What it does.
+  BackupJobKind kind = 3;
+  // Where it is.
+  BackupJobStatus status = 4;
+  // What it is doing, or the last thing it did.
+  optional BackupJobPhase phase = 5;
+  // The stored dump of a finished backup.
+  StoredObject object = 6;
+  // The safety backup a restore made, also when the restore then failed.
+  SafetyBackup safety = 7;
+  // Why it failed (secrets redacted).
+  optional string error = 8;
+  // When the node accepted it.
+  int64 created_at = 9;
+  // When it started running.
+  optional int64 started_at = 10;
+  // When it ended.
+  optional int64 finished_at = 11;
 }
 
 // Asks a node to update itself.
@@ -662,6 +876,8 @@ message Outbox {
     MonitorEvent event = 2;
     // A deployment changed.
     DeploymentSnapshot deployment = 3;
+    // A backup job changed.
+    BackupJob backup_job = 5;
   }
   // When the agent wrote the entry.
   int64 created_at = 4;

@@ -17,6 +17,7 @@ use zefir_domain::{
     OutboxBound, OutboxEntry, OutboxKind, OutboxPayload, OutboxSeq, Release, Timestamp,
 };
 
+use super::backup_jobs::JobDto;
 use super::rows::{corrupt, get, map_err, millis, parse, timestamp};
 
 // ---------------------------------------------------------------------------
@@ -374,6 +375,7 @@ fn encode(payload: &OutboxPayload) -> Result<String, RepositoryError> {
     let json = match payload {
         OutboxPayload::Monitor(event) => serde_json::to_string(&MonitorDto::try_from(event)?),
         OutboxPayload::Deployment(snapshot) => serde_json::to_string(&SnapshotDto::from(snapshot)),
+        OutboxPayload::BackupJob(job) => serde_json::to_string(&JobDto::from(job)),
     };
     json.map_err(|e| corrupt(PAYLOAD, e))
 }
@@ -387,6 +389,11 @@ fn decode(kind: OutboxKind, json: &str) -> Result<OutboxPayload, RepositoryError
         ),
         OutboxKind::Deployment => OutboxPayload::Deployment(
             serde_json::from_str::<SnapshotDto>(json)
+                .map_err(|e| corrupt(PAYLOAD, e))?
+                .try_into()?,
+        ),
+        OutboxKind::BackupJob => OutboxPayload::BackupJob(
+            serde_json::from_str::<JobDto>(json)
                 .map_err(|e| corrupt(PAYLOAD, e))?
                 .try_into()?,
         ),

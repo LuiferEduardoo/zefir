@@ -63,7 +63,8 @@ type InFlight = Arc<OnceCell<proto::Reply>>;
 /// sealed, so the node keeps running the latest definition while the Control
 /// Plane is away. `Remove` drops the service from the desired state once its
 /// containers are gone. A `Deploy`'s registry credential is never stored:
-/// it lives in memory for the deployment (the record keeps replies only).
+/// it lives in memory for the deployment (the record keeps replies only), and
+/// so does the credential of a backup's destination.
 pub struct CommandExecutor {
     ops: NodeOps,
     workloads: LocalWorkloads,
@@ -314,6 +315,23 @@ impl CommandExecutor {
             }
             CommandKind::UpdateAgent(version) => {
                 self.request_update(&version)?;
+                ReplyResult::Ok
+            }
+            CommandKind::RunBackup { run, definition } => {
+                ops.run_backup(self.definition(definition).await?, run)
+                    .await?;
+                ReplyResult::Ok
+            }
+            CommandKind::RestoreBackup {
+                restore,
+                definition,
+            } => {
+                ops.restore_backup(self.definition(definition).await?, restore)
+                    .await?;
+                ReplyResult::Ok
+            }
+            CommandKind::DeleteBackup(delete) => {
+                ops.delete_backup(delete).await?;
                 ReplyResult::Ok
             }
         })

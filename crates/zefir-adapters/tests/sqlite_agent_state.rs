@@ -14,18 +14,19 @@ use zefir_adapters::sqlite::{
     SqliteDesiredStateRepository, SqliteIdentityStore, SqliteOutboxRepository,
     SqliteReleaseRepository,
 };
+use zefir_domain::backup::{BackupJob, BackupKey, JobKind, JobPhase, SafetyBackup, StoredObject};
 use zefir_domain::monitor::{HealthState, HealthTransition, MonitorEvent, ServiceRef};
 use zefir_domain::ports::{
     AppliedCommandRepository, DeploymentRepository, DesiredStateRepository, ManualClock,
     OutboxRepository, ReleaseRepository, RepositoryError, SecretCipher,
 };
 use zefir_domain::{
-    AppliedCommand, CommandId, DeployStrategy, DeployTrigger, Deployment, DeploymentEvent,
-    DeploymentId, DeploymentSnapshot, DeploymentStatus, DesiredSecret, DesiredService,
-    DesiredSnapshot, DesiredSpec, DomainId, EnvKey, Exposure, Hostname, ImageRef, NodeId,
-    OutboxBound, OutboxKind, OutboxPayload, OutboxSeq, ProbeSpec, Project, ProjectId, ProjectName,
-    Release, ReleaseId, SecretRef, SecretScope, SecretValue, Service, ServiceDomain, ServiceId,
-    ServiceName, Timestamp,
+    AppliedCommand, BackupId, CommandId, DeployStrategy, DeployTrigger, Deployment,
+    DeploymentEvent, DeploymentId, DeploymentSnapshot, DeploymentStatus, DesiredSecret,
+    DesiredService, DesiredSnapshot, DesiredSpec, DomainId, EnvKey, Exposure, Hostname, ImageRef,
+    NodeId, OutboxBound, OutboxKind, OutboxPayload, OutboxSeq, ProbeSpec, Project, ProjectId,
+    ProjectName, Release, ReleaseId, SecretRef, SecretScope, SecretValue, Service, ServiceDomain,
+    ServiceId, ServiceName, Timestamp,
 };
 
 async fn agent_db() -> sqlx::SqlitePool {
@@ -443,6 +444,28 @@ fn deployment_snapshot() -> OutboxPayload {
     })
 }
 
+fn backup_job() -> OutboxPayload {
+    let object = |key: &str| StoredObject {
+        key: BackupKey::new(key).unwrap(),
+        size: 42,
+        sha256: "ab".repeat(32),
+    };
+    let mut job = BackupJob::queued(
+        BackupId::generate(),
+        ServiceId::generate(),
+        JobKind::Restore,
+        Timestamp::from_millis(1),
+    );
+    job.enter(JobPhase::Restoring, Timestamp::from_millis(2));
+    job.object = Some(object("a/b.gz"));
+    job.safety = Some(SafetyBackup {
+        id: BackupId::generate(),
+        object: object("a/safety.gz"),
+    });
+    job.fail("no space", Timestamp::from_millis(3));
+    OutboxPayload::BackupJob(job)
+}
+
 fn every_monitor_event() -> Vec<OutboxPayload> {
     let at = Timestamp::from_millis(3);
     vec![
@@ -479,7 +502,7 @@ fn every_monitor_event() -> Vec<OutboxPayload> {
     ]
     .into_iter()
     .map(OutboxPayload::Monitor)
-    .chain([monitor(4), deployment_snapshot()])
+    .chain([monitor(4), deployment_snapshot(), backup_job()])
     .collect()
 }
 

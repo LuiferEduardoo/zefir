@@ -60,6 +60,16 @@ these differences:
 A credential should be a read-only token (for `ghcr.io`, a token with
 `read:packages` only), so a leak cannot push images.
 
+## Database backups
+
+[Backups](backups.md) follow the same design: the dump tools get the database
+password from the service's sealed secret through the environment of the
+`docker exec`, never on a command line, and errors are redacted. The secret key of
+an S3 destination travels inside the backup command (over mTLS to a remote agent)
+and is held in memory for that job only: `agent.db` records jobs without it. The
+dumps themselves are **not encrypted by Zefir**: they are readable by root on the
+node and by whoever can read the bucket.
+
 ## Deploy webhook
 
 `POST /api/v1/hooks/deploy/{project}/{service}` deploys code, so it is authenticated

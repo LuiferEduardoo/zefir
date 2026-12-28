@@ -310,6 +310,9 @@ impl Session<'_> {
                             .await
                             .map_err(SessionEnd::Storage)?;
                     }
+                    OutboxPayload::BackupJob(job) => {
+                        debug!(node = %self.link.name(), job = %job.id, "ignoring a backup report");
+                    }
                 }
                 self.link.send(ControlMessage::Ack { up_to: seq });
             }

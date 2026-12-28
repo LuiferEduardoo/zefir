@@ -1,8 +1,9 @@
-//! Deployment snapshots into the outbox.
+//! Deployment snapshots and backup reports into the outbox.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use zefir_domain::backup::BackupJob;
 use zefir_domain::ports::{
     Clock, DeploymentRepository, OutboxRepository, ReleaseRepository, RepositoryError,
 };
@@ -10,6 +11,9 @@ use zefir_domain::{
     Deployment, DeploymentEvent, DeploymentId, DeploymentSnapshot, OutboxPayload, RolloutId,
     ServiceId,
 };
+
+use crate::AgentError;
+use crate::backup::BackupReporter;
 
 /// A [`DeploymentRepository`] that also appends a full [`DeploymentSnapshot`]
 /// (deployment, every event so far and its release) to the outbox after every
@@ -138,5 +142,38 @@ impl DeploymentRepository for OutboxDeploymentRepository {
 
     async fn events(&self, id: DeploymentId) -> Result<Vec<DeploymentEvent>, RepositoryError> {
         self.inner.events(id).await
+    }
+}
+
+/// Reports the backup jobs of a remote node through its outbox, so they reach
+/// the Control Plane even if it is away when they end.
+#[derive(Clone)]
+pub struct OutboxBackupReporter {
+    outbox: Arc<dyn OutboxRepository>,
+    clock: Arc<dyn Clock>,
+}
+
+impl std::fmt::Debug for OutboxBackupReporter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutboxBackupReporter")
+            .finish_non_exhaustive()
+    }
+}
+
+impl OutboxBackupReporter {
+    /// Appends to `outbox`, stamped with `clock`.
+    #[must_use]
+    pub fn new(outbox: Arc<dyn OutboxRepository>, clock: Arc<dyn Clock>) -> Self {
+        Self { outbox, clock }
+    }
+}
+
+#[async_trait]
+impl BackupReporter for OutboxBackupReporter {
+    async fn report(&self, job: &BackupJob) -> Result<(), AgentError> {
+        self.outbox
+            .append(&OutboxPayload::BackupJob(job.clone()), self.clock.now())
+            .await?;
+        Ok(())
     }
 }

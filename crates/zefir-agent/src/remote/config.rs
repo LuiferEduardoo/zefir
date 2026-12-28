@@ -275,6 +275,12 @@ impl AgentConfig {
         self.data_dir.join("agent.db")
     }
 
+    /// The database backups kept on this node: `<data_dir>/backups`.
+    #[must_use]
+    pub fn backups_dir(&self) -> PathBuf {
+        self.data_dir.join("backups")
+    }
+
     /// Path of the node key, which seals the cached secrets (mode `0600`,
     /// created on first start).
     #[must_use]

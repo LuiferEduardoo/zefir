@@ -12,9 +12,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tonic::Code;
 use zefir_agent::AgentError;
-use zefir_agent::wire::{ControlMessage, PlainDefinition};
+use zefir_agent::wire::{CommandKind, ControlMessage, PlainDefinition};
 use zefir_control::agent::NodeAgent as _;
 use zefir_control::fleet::DesiredSource;
+use zefir_domain::backup::{BACKUPS_CAPABILITY, BackupKey, DeleteBackup, StorageTarget};
 use zefir_domain::ports::{
     AlertQuery, Clock as _, DeploymentRepository as _, DesiredStateRepository as _,
     NodeRepository as _,
@@ -191,6 +192,48 @@ async fn queries_time_out_when_the_agent_does_not_answer() {
     assert_eq!(err.to_string(), "node `edge-1` did not answer within 100ms");
     // The query did reach the agent.
     assert!(matches!(agent.recv().await, ControlMessage::Query(_)));
+}
+
+#[tokio::test]
+async fn backup_commands_only_go_to_agents_that_know_them() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let network = Arc::new(support::Network::default());
+    let db = CpDb::open(&dir).await;
+    let node = db.node("edge-1").await;
+    let mut config = fleet_config();
+    config.command_timeout = Duration::from_millis(100);
+    let cp = Cp::start(&db, &network, config, None);
+    let remote = cp.fleet.agent(node.id, node.name.clone());
+    let delete = DeleteBackup {
+        key: BackupKey::new("shop/db/app/1.pgdump.gz").unwrap(),
+        target: StorageTarget::Local,
+    };
+    assert!(!remote.supports_backups());
+    let err = remote.delete_backup(delete.clone()).await.unwrap_err();
+    assert!(matches!(err, AgentError::Offline(_)), "{err:?}");
+
+    let mut old = ScriptedAgent::connect(&network, node.id, "1.0.0")
+        .await
+        .unwrap();
+    assert!(matches!(old.recv().await, ControlMessage::Welcome(_)));
+    assert!(!remote.supports_backups());
+    let err = remote.delete_backup(delete.clone()).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "the agent of node `edge-1` cannot back up databases: update it"
+    );
+
+    let mut new = ScriptedAgent::connect_with(&network, node.id, "1.0.0", &[BACKUPS_CAPABILITY])
+        .await
+        .unwrap();
+    assert!(matches!(new.recv().await, ControlMessage::Welcome(_)));
+    assert!(remote.supports_backups());
+    // Nobody answers, but the command arrives.
+    remote.delete_backup(delete.clone()).await.unwrap_err();
+    let ControlMessage::Command(command) = new.recv().await else {
+        panic!("a command");
+    };
+    assert_eq!(command.kind, CommandKind::DeleteBackup(delete));
 }
 
 #[tokio::test]
