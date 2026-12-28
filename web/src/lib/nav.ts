@@ -56,6 +56,7 @@ export const NAV_GROUPS: readonly NavGroupEntry[] = [
 		key: 'nav.groupOperations',
 		items: [
 			{ href: '/metrics', key: 'nav.metrics', icon: 'chart' },
+			{ href: '/backups', key: 'nav.backups', icon: 'archive' },
 			{ href: '/shedding', key: 'nav.shedding', icon: 'gauge' },
 			{ href: '/alerts', key: 'nav.alerts', icon: 'bell' }
 		]
@@ -75,6 +76,7 @@ export const SETTINGS_NAV: readonly NavEntry[] = [
 	{ href: '/settings/tokens', key: 'nav.tokens', scope: 'admin' },
 	{ href: '/settings/registries', key: 'nav.registries', scope: 'admin' },
 	{ href: '/settings/git-sources', key: 'nav.gitSources', scope: 'admin' },
+	{ href: '/settings/backup-destinations', key: 'nav.backupDestinations', scope: 'admin' },
 	{ href: '/settings/updates', key: 'nav.updates' },
 	{ href: '/settings/audit', key: 'nav.audit', scope: 'admin' }
 ];

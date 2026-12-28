@@ -77,6 +77,21 @@ export function describeEvent(event: LiveEvent, now: number = Date.now()): Activ
 				text: t(firing ? 'ops.event.alertFiring' : 'ops.event.alertResolved', { title: d.title })
 			};
 		}
+		case 'backup': {
+			const d = event.data;
+			// Only the end of a job: its steps are on the Backups page.
+			if (d.status !== 'succeeded' && d.status !== 'failed') return null;
+			const what = d.kind === 'restore' ? 'restore' : 'backup';
+			const service = `${d.project}/${d.service}`;
+			return {
+				at: d.finished_at ?? now,
+				tone: d.status === 'succeeded' ? 'success' : 'danger',
+				text:
+					d.status === 'succeeded'
+						? t(`backups.event.${what}Succeeded`, { service })
+						: t(`backups.event.${what}Failed`, { service, error: d.error ?? '?' })
+			};
+		}
 		case 'node_liveness':
 			return {
 				at: event.data.at,

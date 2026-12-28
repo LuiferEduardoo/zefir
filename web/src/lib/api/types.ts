@@ -661,7 +661,101 @@ export interface LaggedEvent {
 	skipped: number;
 }
 
+// --- Backups ---------------------------------------------------------------------
+
+export type BackupEngine = 'postgres' | 'mysql' | 'mariadb' | 'mongodb';
+
+/** A backup, or a restore (`kind: 'restore'`). */
+export interface Backup {
+	id: string;
+	kind: 'scheduled' | 'manual' | 'pre_restore' | 'restore';
+	policy_id: string | null;
+	project: string;
+	service: string;
+	service_id: string;
+	/** `null` once the node is gone. */
+	node: string | null;
+	engine: BackupEngine;
+	/** `null`: every database. */
+	database: string | null;
+	/** `local` (the node's disk) or a destination's id. */
+	destination: string;
+	/** Always `null` in live events. */
+	destination_name: string | null;
+	key: string;
+	status: 'queued' | 'running' | 'succeeded' | 'failed';
+	phase: string | null;
+	size: number | null;
+	sha256: string | null;
+	error: string | null;
+	source_id: string | null;
+	requested_by: string | null;
+	restorable: boolean;
+	created_at: number;
+	started_at: number | null;
+	finished_at: number | null;
+	deleting: boolean;
+	delete_error: string | null;
+}
+
+export interface BackupPolicyBody {
+	engine: BackupEngine;
+	database: string | null;
+	username: string;
+	/** Name of the secret with the password. */
+	password_key: string;
+	destination: string;
+	/** `manual`, `daily HH:MM` or `weekly <day> HH:MM`, UTC. */
+	schedule: string;
+	keep: number;
+}
+
+export interface BackupPolicy extends BackupPolicyBody {
+	id: string;
+	service_id: string;
+	next_run_at: number | null;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface BackupSuggestion {
+	engine: BackupEngine | null;
+	database: string | null;
+	username: string | null;
+	password_key: string | null;
+}
+
+export interface BackupDestinationFields {
+	name: string;
+	endpoint: string;
+	region: string;
+	bucket: string;
+	prefix: string | null;
+	access_key_id: string;
+	addressing: 'path' | 'virtual_host';
+}
+
+export interface BackupDestination extends BackupDestinationFields {
+	id: string;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface BackupDestinationBody extends BackupDestinationFields {
+	/** Write-only; the stored one stays without it. */
+	secret_access_key?: string;
+}
+
+export interface RestoreBody {
+	/** `project/service`. */
+	target: string;
+	/** The same as `target`, as typed by the user. */
+	confirm: string;
+	safety_backup: boolean;
+}
+
 export type LiveEvent =
+	| { type: 'backup'; data: Backup }
 	| { type: 'metrics'; data: MetricsEvent }
 	| { type: 'health_changed'; data: HealthChangedEvent }
 	| { type: 'crash_loop'; data: CrashLoopEvent }
@@ -682,6 +776,7 @@ export const LIVE_EVENT_TYPES: readonly LiveEventType[] = [
 	'crash_loop_recovered',
 	'disk_usage',
 	'auto_restarted',
+	'backup',
 	'shedding',
 	'alert',
 	'node_liveness',

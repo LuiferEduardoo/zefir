@@ -50,6 +50,7 @@ describe('parseLiveEvent', () => {
 			'crash_loop_recovered',
 			'disk_usage',
 			'auto_restarted',
+			'backup',
 			'shedding',
 			'alert',
 			'node_liveness',

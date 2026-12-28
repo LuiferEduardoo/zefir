@@ -32,9 +32,9 @@ describe('NAV_GROUPS', () => {
 	it('puts every page in one section, with an icon', () => {
 		const hrefs = NAV.map((item) => item.href);
 		expect(new Set(hrefs).size).toBe(hrefs.length);
-		expect(hrefs).toEqual(['/', '/fleet', '/projects', '/deployments', '/metrics', '/shedding', '/alerts', '/settings']);
+		expect(hrefs).toEqual(['/', '/fleet', '/projects', '/deployments', '/metrics', '/backups', '/shedding', '/alerts', '/settings']);
 		expect(NAV.every((item) => item.icon)).toBe(true);
-		expect(NAV_GROUPS.map((g) => g.items.length)).toEqual([2, 2, 3, 1]);
+		expect(NAV_GROUPS.map((g) => g.items.length)).toEqual([2, 2, 4, 1]);
 	});
 
 	it('keeps Projects current on the catalog it leads to', () => {
@@ -73,7 +73,7 @@ describe('visibleNav', () => {
 
 describe('requiredScope', () => {
 	it('needs admin for the catalog and the admin settings pages', () => {
-		for (const path of ['/catalog', '/catalog/redis', '/settings/users', '/settings/tokens', '/settings/registries', '/settings/git-sources', '/settings/audit'])
+		for (const path of ['/catalog', '/catalog/redis', '/settings/users', '/settings/tokens', '/settings/registries', '/settings/git-sources', '/settings/backup-destinations', '/settings/audit'])
 			expect(requiredScope(path), path).toBe('admin');
 		for (const path of ['/', '/projects/shop', '/catalogs', '/settings', '/settings/updates', '/alerts'])
 			expect(requiredScope(path), path).toBe('read');

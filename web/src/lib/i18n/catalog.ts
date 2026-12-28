@@ -2,6 +2,7 @@
 // from the area modules in `messages/`. Keys are `<area>.<name>`; plural
 // messages have `.one` and `.other` variants (see `tn`).
 
+import * as backups from './messages/backups.ts';
 import * as catalog from './messages/catalog.ts';
 import * as common from './messages/common.ts';
 import * as git from './messages/git.ts';
@@ -12,7 +13,7 @@ import * as workloads from './messages/workloads.ts';
 import type { Locale, Translation } from './types.ts';
 
 /** The area modules, for the catalog tests (duplicate keys). */
-export const AREAS = { common, shell, workloads, catalog, operations, updates, git } as const;
+export const AREAS = { common, shell, workloads, catalog, operations, updates, git, backups } as const;
 
 export const en = {
 	...common.en,
@@ -21,7 +22,8 @@ export const en = {
 	...catalog.en,
 	...operations.en,
 	...updates.en,
-	...git.en
+	...git.en,
+	...backups.en
 } as const;
 
 export type MessageKey = keyof typeof en;
@@ -33,7 +35,8 @@ export const es: Translation<typeof en> = {
 	...catalog.es,
 	...operations.es,
 	...updates.es,
-	...git.es
+	...git.es,
+	...backups.es
 };
 
 export const CATALOGS: Record<Locale, Translation<typeof en>> = { en, es };

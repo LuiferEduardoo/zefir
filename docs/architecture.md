@@ -79,6 +79,7 @@ All ports live in `zefir_domain::ports`.
 | `GithubRepository`, `GitSourceRepository`, `BuildRepository` | GitHub Apps (sealed key and secrets), installations, one-time `state` values and webhook delivery ids; the Git source of each service built on the server; builds and their stored log tails | `adapters::sqlite::Sqlite*Repository` (plan 0009) |
 | `ContainerExec` | Runs a program inside a managed container: binary-safe streamed output, optional streamed input, exit code and the tail of its errors | `adapters::docker::DockerRuntime` (plan 0011) |
 | `BackupJobRepository` | The node's record of its backup jobs, to clean up after a crash | `adapters::sqlite::SqliteBackupJobRepository` (plan 0011) |
+| `BackupDestinationRepository`, `BackupPolicyRepository`, `BackupRepository` | Where backups go, what is backed up when, and the history of backups and restores | `adapters::sqlite` (`cp.db`, plan 0011) |
 | `BackupStores`, `BackupStore`, `BackupUpload` | Stores, checks, reads and deletes database dumps (gzip and SHA-256 on the way); nothing is visible before it is complete | `adapters::backup::NodeBackupStores`: `LocalStore` (the node's disk) and `S3Store` (multipart uploads, `rusty-s3` signing over reqwest) (plan 0011) |
 | `NginxConfigSource` | Read-only `nginx -T` dump of the host's or a container's nginx, for the migration | `adapters::discovery::HostNginx`, `adapters::discovery::ContainerNginx` (`docker exec`), parsed by `adapters::discovery::nginx::parse` (M6e) |
 

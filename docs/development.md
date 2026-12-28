@@ -106,6 +106,8 @@ The backup tests (`crates/zefir-agent/tests/backup_e2e.rs`, run them with
 back up, change and restore a real database of each engine at its catalog
 version, break dumps and safety backups on purpose, and store one in a MinIO
 container over plain HTTP. They take about five minutes and pull about 3 GB.
+`crates/zefir-control/tests/backup_e2e.rs` does it once more through the HTTP API
+of an all-in-one server, with PostgreSQL.
 
 The build test (`crates/zefir-agent/tests/build_e2e.rs`, run it with
 `cargo test -p zefir-agent --test build_e2e -- --ignored`) builds a tiny

@@ -54,6 +54,11 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 - Domains assigned to services through the **Caddy Admin API**, with automatic Let's Encrypt certificates.
 - **Network isolation**: databases and internal services never get exposed to the internet.
 
+### Backups
+- **Database backups** of PostgreSQL, MySQL, MariaDB and MongoDB, by hand or on a schedule, kept on the node or in any **S3-compatible bucket**, with retention and alerts when one fails.
+- **Restores that check first**: size, checksum and gzip are verified and the current data is backed up before anything changes; PostgreSQL is swapped in only when the restore is complete. Restore into another service to test a backup.
+- Only databases: volumes, Redis, ClickHouse and Zefir's own `cp.db` are not covered, and backups are not encrypted. See [docs/backups.md](docs/backups.md).
+
 ### Multi-server
 - **Remote agents over gRPC with mutual TLS 1.3**: agents dial out to the Control Plane (only its gRPC port is open) and keep running their services while it is away.
 - **Built-in CA and one-time enrollment tokens**: a node trades a token for a certificate, renews it on its own, and can be revoked.
@@ -61,7 +66,7 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 - **Unified fleet view**: per-node metrics, health, shedding and logs, in the dashboard and the CLI (`--node`, `deploy --target`).
 
 ### Users
-- **Roles**: viewer, operator (deploys and restarts) or administrator, for every project; a user's API tokens never exceed their role. See [docs/dashboard.md](docs/dashboard.md#roles).
+- **Roles**: viewer, operator (deploys, restarts and backs up) or administrator, for every project; a user's API tokens never exceed their role. See [docs/dashboard.md](docs/dashboard.md#roles).
 
 ### Self-update
 - **Updates itself like Coolify**: the Control Plane watches the GitHub releases, shows the new version and its notes in the dashboard (`notify`, the default), or applies it inside a daily maintenance window (`automatic`).
@@ -96,7 +101,7 @@ The codebase is a hexagonal Cargo workspace. See [`docs/architecture.md`](docs/a
 | `zefir-proto` | Agent ↔ Control Plane gRPC protocol (`zefir.agent.v1`) |
 | `zefir-agent` | Per-server agent: blue-green deployer, service lifecycle, crash recovery, monitoring loops (metrics, health, crash loops, heartbeats), Priority Shedding; `zefir-agent enroll` and `zefir-agent run` for a remote node |
 | `zefir-control` | Control Plane: HTTP API, signed webhooks, tokens, deploy queue, alert routing, live events and shedding controls (`--with-agent` all-in-one mode), the mTLS gRPC listener of remote agents, the internal CA and node enrollment, placement and rollouts, and `GET /install.sh` |
-| `zefir-cli` | `zefir` command-line client: profiles, services, deploys and rollbacks (following the rollout on every node), logs, secrets, registry credentials, health, metrics, alerts, shedding, nodes and enrollment tokens; `zefir install` (installer TUI) and the Docker + nginx migration (`zefir migrate rollback`/`finalize`) |
+| `zefir-cli` | `zefir` command-line client: profiles, services, deploys and rollbacks (following the rollout on every node), logs, secrets, registry credentials, backups, health, metrics, alerts, shedding, nodes and enrollment tokens; `zefir install` (installer TUI) and the Docker + nginx migration (`zefir migrate rollback`/`finalize`) |
 | `web/` | SvelteKit dashboard, embedded in `zefir-control` |
 | `deploy/` | `install.sh` (node installer, POSIX `sh`) and the hardened `zefir-agent` and `zefir-control` systemd units |
 
@@ -212,6 +217,7 @@ See [`docs/development.md`](docs/development.md) for details.
 ## Documentation
 
 - [Installation](docs/installation.md) — `install.sh` and `zefir install`: all-in-one or agent, flags, systemd units, enrollment tokens, uninstall, known limitations
+- [Backups](docs/backups.md) — database backups and restores: what is saved, destinations, schedules and retention, restoring with and without Zefir
 - [Migration](docs/migration.md) — taking over a Docker + nginx server: what is migrated and what needs review, port hand-over to Caddy, per-service cutover, backups, `zefir migrate rollback`/`finalize`
 - [Architecture](docs/architecture.md) — crates, ports, dependency rule, ownership
 - [Deployments](docs/deployments.md) — sources, blue-green and stop-first pipelines, rollback, migrations, pruning, GitHub Actions

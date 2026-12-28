@@ -327,6 +327,8 @@
 				<a href="{base}/logs">{t('workloads.logs')}</a>
 				<span aria-hidden="true">·</span>
 				<a href="{base}/metrics">{t('workloads.metrics')}</a>
+				<span aria-hidden="true">·</span>
+				<a href="{base}/backups">{t('nav.backups')}</a>
 			</nav>
 		</Section>
 

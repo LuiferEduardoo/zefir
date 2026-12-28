@@ -1,6 +1,6 @@
 # 0011 — Database backups
 
-**Status: APPROVED (2026-12-28) by the owner, including destructive MySQL/MariaDB restores with a safety backup, unencrypted dumps, and backups outliving their service. Second of four plans: user roles (0010), backups, path-based routing (0012), Docker Compose import (0013).**
+**Status: APPROVED (2026-12-28) by the owner, including destructive MySQL/MariaDB restores with a safety backup, unencrypted dumps, and backups outliving their service. Second of four plans: user roles (0010), backups, path-based routing (0012), Docker Compose import (0013). Implemented (units 1 to 7).**
 
 ## Context
 
@@ -333,6 +333,13 @@ Unit 5:
   look like a success.
 - Lowering `keep` deletes nothing until the next successful backup.
 - Failed deletions are tried again every 15 minutes.
+
+Unit 7:
+
+- The backups of a service are a page linked next to its logs and metrics: the
+  service page has no tabs.
+- An extra Docker test (`crates/zefir-control/tests/backup_e2e.rs`) runs the whole
+  path of an all-in-one server through the HTTP API.
 
 ## Verification
 
