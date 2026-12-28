@@ -26,6 +26,7 @@
 
 pub mod agent;
 pub mod app;
+pub mod backups;
 pub mod config;
 pub mod edge;
 pub mod fleet;

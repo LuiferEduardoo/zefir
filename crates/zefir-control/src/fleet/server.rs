@@ -25,6 +25,7 @@ use super::{
     Authenticate, DesiredSource, Enrollment, EnrollmentRequest, FleetConfig, ProgressSink,
     RemoteAgent, major,
 };
+use crate::backups::BackupSink;
 use zefir_domain::update::Version;
 
 /// What a [`FleetServer`] needs.
@@ -39,6 +40,8 @@ pub struct FleetPorts {
     pub monitoring: Arc<dyn ControlLink>,
     /// Records deployment snapshots.
     pub progress: ProgressSink,
+    /// Records backup jobs; `None` drops their reports.
+    pub backups: Option<BackupSink>,
     /// The desired state sent after each `Welcome`; `None` sends none.
     pub desired: Option<Arc<dyn DesiredSource>>,
     /// Opens sealed secrets for the [`RemoteAgent`]s.
@@ -311,7 +314,12 @@ impl Session<'_> {
                             .map_err(SessionEnd::Storage)?;
                     }
                     OutboxPayload::BackupJob(job) => {
-                        debug!(node = %self.link.name(), job = %job.id, "ignoring a backup report");
+                        if let Some(backups) = &self.ports.backups {
+                            backups
+                                .apply(Some(self.link.node()), self.link.name(), &job)
+                                .await
+                                .map_err(SessionEnd::Storage)?;
+                        }
                     }
                 }
                 self.link.send(ControlMessage::Ack { up_to: seq });

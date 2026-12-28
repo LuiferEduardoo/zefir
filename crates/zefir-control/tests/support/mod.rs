@@ -37,9 +37,11 @@ use tonic::{Status, Streaming};
 use zefir_adapters::crypto::{MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository,
-    SqliteAppliedCommandRepository, SqliteDeploymentRepository, SqliteDesiredStateRepository,
-    SqliteInstanceRepository, SqliteNodeRepository, SqliteOutboxRepository, SqlitePool,
-    SqliteProjectRepository, SqliteReleaseRepository, SqliteServiceRepository,
+    SqliteAppliedCommandRepository, SqliteBackupDestinationRepository,
+    SqliteBackupPolicyRepository, SqliteBackupRepository, SqliteDeploymentRepository,
+    SqliteDesiredStateRepository, SqliteInstanceRepository, SqliteNodeRepository,
+    SqliteOutboxRepository, SqlitePool, SqliteProjectRepository, SqliteReleaseRepository,
+    SqliteServiceRepository,
 };
 use zefir_agent::node::NodeOps;
 use zefir_agent::remote::{
@@ -55,6 +57,7 @@ use zefir_agent::{
     ServiceManager,
 };
 use zefir_control::agent::{InProcessAgent, NodeAgent};
+use zefir_control::backups::{BackupPorts, BackupSink};
 use zefir_control::fleet::{
     Authenticate, DesiredSource, Enrollment, FleetConfig, FleetPorts, FleetServer, ProgressPorts,
     ProgressSink,
@@ -219,6 +222,15 @@ impl Notifier for NullNotifier {
         _alert: &zefir_domain::Alert,
     ) -> Result<(), NotifyError> {
         Ok(())
+    }
+}
+
+/// The backup repositories of `cp.db`.
+pub fn backup_ports(pool: &SqlitePool) -> BackupPorts {
+    BackupPorts {
+        destinations: Arc::new(SqliteBackupDestinationRepository::new(pool.clone())),
+        policies: Arc::new(SqliteBackupPolicyRepository::new(pool.clone())),
+        records: Arc::new(SqliteBackupRepository::new(pool.clone())),
     }
 }
 
@@ -470,6 +482,11 @@ impl Cp {
                 nodes: db.nodes.clone(),
                 monitoring: hub.clone(),
                 progress,
+                backups: Some(BackupSink::new(
+                    backup_ports(&db.pool),
+                    Some(hub.clone()),
+                    clock.clone(),
+                )),
                 desired,
                 cipher: db.cipher.clone(),
                 clock,

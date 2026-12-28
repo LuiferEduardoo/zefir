@@ -54,6 +54,9 @@ async fn control_schema_has_every_planned_table() {
         "service_git_sources",
         "builds",
         "build_logs",
+        "backup_destinations",
+        "backup_policies",
+        "backups",
     ];
     expected.sort_unstable();
     assert_eq!(tables(&pool).await, expected);
@@ -148,4 +151,51 @@ async fn only_one_active_deployment_per_service() {
         second_active.is_err(),
         "the deploy lock must reject a second active deployment"
     );
+}
+
+#[tokio::test]
+async fn rebuilding_the_alerts_table_keeps_the_history() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let mut files: Vec<_> = std::fs::read_dir("migrations/control")
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    files.sort();
+    let rebuild = files
+        .iter()
+        .position(|f| f.ends_with("0022_backup_alerts.sql"))
+        .unwrap();
+    let apply = async |path: &std::path::Path| {
+        let sql = std::fs::read_to_string(path).unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    for file in &files[..rebuild] {
+        apply(file).await;
+    }
+    let insert = |id: &str, kind: &str| {
+        sqlx::query(
+            "INSERT INTO alerts (id, kind, severity, fingerprint, title, created_at, suppressed) \
+             VALUES (?, ?, 'warning', 'f', 't', 7, 'cooldown')",
+        )
+        .bind(id.to_owned())
+        .bind(kind.to_owned())
+        .execute(&pool)
+    };
+    insert("a", "deploy_failed").await.unwrap();
+    insert("b", "backup_failed").await.unwrap_err();
+    apply(&files[rebuild]).await;
+    insert("b", "backup_failed").await.unwrap();
+    let kept: (String, i64, String) =
+        sqlx::query_as("SELECT kind, created_at, suppressed FROM alerts WHERE id = 'a'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, ("deploy_failed".into(), 7, "cooldown".into()));
 }

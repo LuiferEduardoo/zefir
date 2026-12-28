@@ -53,8 +53,8 @@ includes the ones before it:
 | Scope | Allows |
 |---|---|
 | `read` | Every `GET` except the admin listings below, including `/events`, logs and `/nodes` |
-| `deploy` | `read` + `POST …/deployments`, `…/builds`, `…/rollback`, `…/start`, `…/stop`, `…/restart` |
-| `admin` | Everything: catalog, secrets, registry credentials, webhook secrets, alert channels, shedding (of every node), nodes (tags, revocation, enrollment tokens), tokens, users, `GET /tokens`, `GET /users`, `GET /audit` |
+| `deploy` | `read` + `POST …/deployments`, `…/builds`, `…/rollback`, `…/start`, `…/stop`, `…/restart`, `/backup-policies/{id}/run` |
+| `admin` | Everything: catalog, secrets, registry credentials, webhook secrets, alert channels, backup policies and destinations, restoring and deleting backups, shedding (of every node), nodes (tags, revocation, enrollment tokens), tokens, users, `GET /tokens`, `GET /users`, `GET /audit` |
 
 A request whose token or user lacks the scope gets `403 {"error": "insufficient scope: <scope> required"}`.
 Tokens created before scopes existed were migrated to `admin`.
@@ -401,6 +401,69 @@ A credential: `{"host": "ghcr.io", "username": "acme-bot", "created_at",
 `400` for an invalid host, an empty username or one containing `:`, or an empty
 password. Changes apply at the next deployment (or rollback) of an image of
 that registry. Audited as `registry.set` and `registry.delete`.
+
+## Backups
+
+See [backups](backups.md) for what is saved and how a restore works.
+
+| Method | Path | Scope | Body | Response |
+|---|---|---|---|---|
+| `GET` | `/backup-destinations` | `read` | | `200` list by name, without secrets |
+| `POST` | `/backup-destinations` | `admin` | a destination | `201`; `409` when the name exists |
+| `PUT` | `/backup-destinations/{id}` | `admin` | a destination | `200`; without `secret_access_key` the stored one is kept, and `400` if the endpoint, bucket or access key id changed; `409` when backups are recorded there and the endpoint or bucket changed |
+| `DELETE` | `/backup-destinations/{id}` | `admin` | | `204`; `409` while a policy or a recorded backup uses it |
+| `GET` | `/projects/{p}/services/{s}/backup-policies` | `read` | | `200` list |
+| `GET` | `/projects/{p}/services/{s}/backup-suggestion` | `read` | | `200` `{"engine", "database", "username", "password_key"}` guessed from the image and variables, each possibly `null` |
+| `POST` | `/projects/{p}/services/{s}/backup-policies` | `admin` | a policy | `201` |
+| `PUT` | `/backup-policies/{id}` | `admin` | a policy | `200` |
+| `DELETE` | `/backup-policies/{id}` | `admin` | | `204`; its backups stay |
+| `POST` | `/backup-policies/{id}/run` | `deploy` | | `202` list of the backups started, one per node; `409` when one is running or the agent is too old; `503` when a node is offline |
+| `GET` | `/backups?project=&service=&limit=` | `read` | | `200` backups and restores, newest first (`limit` 1-500, default 100); names of deleted services work |
+| `GET` | `/backups/{id}` | `read` | | `200` |
+| `DELETE` | `/backups/{id}?forget=` | `admin` | | `204` once deleted; `202` with the backup when its file could not be deleted yet (it is tried again); `409` while it runs or is being restored. `forget=true` removes only the record |
+| `POST` | `/backups/{id}/restore` | `admin` | `{"target": "project/service", "confirm": "project/service", "safety_backup": true}` | `202` the restore; `400` unless `confirm` equals `target`; `409` for another engine, a node without the file or a running job; `503` when the node is offline |
+
+```json
+// a destination
+{
+  "name": "offsite",
+  "endpoint": "https://s3.eu-central-1.amazonaws.com", // https, no path
+  "region": "eu-central-1",                            // "auto" when the provider has none
+  "bucket": "my-backups",
+  "prefix": "zefir",                                   // optional
+  "access_key_id": "…",
+  "secret_access_key": "…",                            // never returned
+  "addressing": "path"                                 // or "virtual_host"
+}
+
+// a policy
+{
+  "engine": "postgres",               // postgres | mysql | mariadb | mongodb
+  "database": "app",                  // null: every database (mongodb only)
+  "username": "app",
+  "password_key": "POSTGRES_PASSWORD",
+  "destination": "local",             // or a destination's id
+  "schedule": "daily 03:00",          // UTC; manual | daily HH:MM | weekly sunday HH:MM
+  "keep": 7                           // scheduled backups kept per node, 1-365
+}
+
+// a backup (responses)
+{
+  "id": "…", "kind": "scheduled",     // scheduled | manual | pre_restore | restore
+  "policy_id": "…", "project": "shop", "service": "db", "service_id": "…", "node": "edge-1",
+  "engine": "postgres", "database": "app",
+  "destination": "local", "destination_name": null, "key": "shop/db/app/…pgdump.gz",
+  "status": "succeeded",              // queued | running | succeeded | failed
+  "phase": null, "size": 1048576, "sha256": "…", "error": null,
+  "source_id": null,                  // the backup a restore reads, or the restore a pre_restore belongs to
+  "requested_by": "admin", "restorable": true,
+  "created_at": 1767225600000, "started_at": 1767225601000, "finished_at": 1767225630000,
+  "deleting": false, "delete_error": null
+}
+```
+
+Audited as `backup.run`, `backup.restore`, `backup.delete`, `backup_policy.*` and
+`backup_destination.*`, without bodies.
 
 ## Service catalog
 
@@ -1008,6 +1071,7 @@ consumes it with `EventSource` and its session cookie; token clients send the
 | `auto_restarted` | `{"node", "at", "service": {…}, "attempt", "error"}` |
 | `shedding` | `{"node", "at", "active", "services": [{…}]}`: `active: true` when services were stopped (lists every shed service), `false` when shedding ended (lists the restored ones) |
 | `alert` | an alert (above); `status` is `firing` or `resolved` for this transition |
+| `backup` | a [backup](#backups) or restore that started or changed (`destination_name` is always `null` here) |
 | `node_liveness` | `{"node", "status": "lost"\|"online", "at"}` |
 | `lagged` | `{"skipped": n}`: the client fell behind and missed `n` events |
 

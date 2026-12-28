@@ -192,6 +192,7 @@ condition (for example `service-down:<node>:<service id>`).
 | `disk_usage` | warning | a mount exceeds `disk_threshold_percent` | it falls to `disk_clear_percent` |
 | `deploy_failed` | critical | a deployment fails with no previous release live | — (one-off) |
 | `deploy_rolled_back` | warning | a deployment fails and the previous release keeps serving | — (one-off) |
+| `backup_failed` | warning (critical for a restore) | a backup failed, was skipped or was lost, or a restore failed (see [backups](backups.md)) | — (one-off) |
 | `service_restarted` | warning (critical if the restart failed) | auto-restart attempted | — (one-off) |
 | `shedding` | warning | Priority Shedding stops services (the message lists every shed service; escalating to tier 2 while firing is deduplicated) | the controller is back to normal or an operator released everything (lists restored services) |
 | `test` | info | `POST /alert-channels/{id}/test` | — |

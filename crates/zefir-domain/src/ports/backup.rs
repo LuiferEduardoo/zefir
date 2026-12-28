@@ -7,9 +7,12 @@ use thiserror::Error;
 
 use super::{BoxStream, RepositoryError};
 use crate::backup::{
-    BackupJob, BackupKey, DatabaseAccess, DestinationRef, StorageTarget, StoredObject,
+    BackupDestination, BackupJob, BackupKey, BackupPolicy, BackupRecord, DatabaseAccess,
+    DestinationRef, JobStatus, StorageTarget, StoredObject,
 };
-use crate::{BackupId, Timestamp};
+use crate::{
+    BackupDestinationId, BackupId, BackupPolicyId, ProjectName, ServiceId, ServiceName, Timestamp,
+};
 
 /// Chunks of bytes, in order. An error ends the stream: what came before it is
 /// incomplete.
@@ -165,4 +168,114 @@ pub trait BackupJobRepository: Send + Sync {
     /// Forgets the jobs that ended before `before` and left nothing behind;
     /// returns how many.
     async fn prune(&self, before: Timestamp) -> Result<u64, RepositoryError>;
+}
+
+/// Stores the [`BackupDestination`]s (their secret keys sealed).
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait BackupDestinationRepository: Send + Sync {
+    /// Records a new destination.
+    async fn insert(&self, destination: &BackupDestination) -> Result<(), RepositoryError>;
+    /// Replaces a destination.
+    async fn update(&self, destination: &BackupDestination) -> Result<(), RepositoryError>;
+    /// Loads a destination.
+    async fn get(
+        &self,
+        id: BackupDestinationId,
+    ) -> Result<Option<BackupDestination>, RepositoryError>;
+    /// Every destination, by name.
+    async fn list(&self) -> Result<Vec<BackupDestination>, RepositoryError>;
+    /// Whether a recorded backup is (or is being) stored there.
+    async fn holds_backups(&self, id: BackupDestinationId) -> Result<bool, RepositoryError>;
+    /// Deletes a destination no policy writes to and that holds no recorded
+    /// backup; returns `false`, changing nothing, otherwise.
+    async fn delete_unused(&self, id: BackupDestinationId) -> Result<bool, RepositoryError>;
+}
+
+/// Stores the [`BackupPolicy`]s. They are deleted with their service.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait BackupPolicyRepository: Send + Sync {
+    /// Records a new policy.
+    async fn insert(&self, policy: &BackupPolicy) -> Result<(), RepositoryError>;
+    /// Replaces a policy.
+    async fn update(&self, policy: &BackupPolicy) -> Result<(), RepositoryError>;
+    /// Loads a policy.
+    async fn get(&self, id: BackupPolicyId) -> Result<Option<BackupPolicy>, RepositoryError>;
+    /// The policies of a service, oldest first.
+    async fn list_by_service(
+        &self,
+        service: ServiceId,
+    ) -> Result<Vec<BackupPolicy>, RepositoryError>;
+    /// The policies whose next run is at or before `now`, earliest first.
+    async fn due(&self, now: Timestamp) -> Result<Vec<BackupPolicy>, RepositoryError>;
+    /// Records the next run of a policy, unless it was changed since it was
+    /// read (`policy.next_run_at` is the value read).
+    async fn reschedule(
+        &self,
+        policy: &BackupPolicy,
+        next: Option<Timestamp>,
+    ) -> Result<(), RepositoryError>;
+    /// Deletes a policy; returns `false` if there was none.
+    async fn delete(&self, id: BackupPolicyId) -> Result<bool, RepositoryError>;
+}
+
+/// Which backups [`BackupRepository::list`] returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupQuery {
+    /// Only those of the services of this project.
+    pub project: Option<ProjectName>,
+    /// Only those of services with this name.
+    pub service: Option<ServiceName>,
+    /// At most this many.
+    pub limit: u32,
+}
+
+/// A job that is not over, and when the node last spoke of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveBackup {
+    /// The job.
+    pub record: BackupRecord,
+    /// The last report, or when the job was created.
+    pub last_report: Timestamp,
+}
+
+/// Stores the history of backups and restores ([`BackupRecord`]s). It outlives
+/// the services, policies and nodes it names.
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait BackupRepository: Send + Sync {
+    /// Records a new job. Returns `false`, changing nothing, when it is active
+    /// and another job of its service is active on the same node, or when its
+    /// id is already known.
+    async fn insert(&self, record: &BackupRecord) -> Result<bool, RepositoryError>;
+    /// Loads a job.
+    async fn get(&self, id: BackupId) -> Result<Option<BackupRecord>, RepositoryError>;
+    /// Jobs, newest first.
+    async fn list(&self, query: &BackupQuery) -> Result<Vec<BackupRecord>, RepositoryError>;
+    /// The jobs that are not over, oldest first.
+    async fn active(&self) -> Result<Vec<ActiveBackup>, RepositoryError>;
+    /// Records the progress of a job: status, phase, object, error and times.
+    /// Returns `false`, changing nothing, unless its stored status is
+    /// `expected`.
+    async fn progress(
+        &self,
+        record: &BackupRecord,
+        expected: JobStatus,
+        now: Timestamp,
+    ) -> Result<bool, RepositoryError>;
+    /// Records that the node accepted a job.
+    async fn mark_dispatched(&self, id: BackupId, now: Timestamp) -> Result<(), RepositoryError>;
+    /// The successful backups of a policy that are not being deleted, newest
+    /// first.
+    async fn successes(&self, policy: BackupPolicyId)
+    -> Result<Vec<BackupRecord>, RepositoryError>;
+    /// Asks for the deletion of a job and its object (kept if already asked).
+    async fn request_delete(&self, id: BackupId, now: Timestamp) -> Result<(), RepositoryError>;
+    /// The jobs whose deletion was asked for, oldest request first.
+    async fn pending_deletes(&self) -> Result<Vec<BackupRecord>, RepositoryError>;
+    /// Records why the last attempt to delete an object failed.
+    async fn set_delete_error(&self, id: BackupId, error: &str) -> Result<(), RepositoryError>;
+    /// Forgets a job; returns `false` if there was none.
+    async fn delete(&self, id: BackupId) -> Result<bool, RepositoryError>;
 }

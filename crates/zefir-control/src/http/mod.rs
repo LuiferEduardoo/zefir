@@ -24,10 +24,13 @@
 //! - Every other path serves the embedded [`dashboard`] (an SPA: unknown paths
 //!   get its `index.html`; unknown `/api/…` paths answer `404`).
 //!
+//! - Database backups ([`backups`], plan 0011).
+//!
 //! See `docs/api.md` for the full reference.
 
 pub mod admin;
 pub mod auth;
+pub mod backups;
 pub mod dashboard;
 pub mod dto;
 mod error;
@@ -94,7 +97,7 @@ type ApiResult<T> = Result<T, ApiError>;
 ///
 /// Every authenticated route requires a minimum [`Scope`]: `read` for reads and
 /// the caller's own session (`/auth/*`, `/users/me/password`), `deploy` for
-/// deployments, rollbacks and start/stop/restart, and `admin` for everything
+/// deployments, rollbacks, start/stop/restart and backing up now, and `admin` for everything
 /// else (catalog, secrets, registry credentials, webhook secrets, alert channels, shedding, users,
 /// tokens, node enrollment, tags and revocation, a node's shedding, the
 /// audit log, and checking for and applying updates). The update status is
@@ -118,6 +121,17 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route(&format!("{SVC}/releases"), get(list_releases))
         .route(&format!("{SVC}/logs"), get(logs::service_logs))
         .route(&format!("{SVC}/builds"), get(github::list))
+        .route(
+            &format!("{SVC}/backup-policies"),
+            get(backups::list_policies),
+        )
+        .route(
+            &format!("{SVC}/backup-suggestion"),
+            get(backups::suggestion),
+        )
+        .route("/backup-destinations", get(backups::list_destinations))
+        .route("/backups", get(backups::list))
+        .route("/backups/{id}", get(backups::get))
         .route("/builds", get(github::recent))
         .route("/builds/{id}", get(github::get))
         .route("/builds/{id}/logs", get(github::logs))
@@ -159,9 +173,10 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .route(&format!("{SVC}/stop"), post(stop_service))
         .route(&format!("{SVC}/restart"), post(restart_service))
         .route(&format!("{SVC}/builds"), post(github::trigger))
+        .route("/backup-policies/{id}/run", post(backups::run_policy))
         .route_layer(middleware::from_fn_with_state(Scope::Deploy, require_scope));
 
-    let admin = admin_routes(SVC);
+    let admin = admin_routes(SVC).merge(backup_admin_routes(SVC));
 
     let authenticated = read
         .merge(deploy)
@@ -190,6 +205,28 @@ pub fn router(app: Arc<ControlPlane>) -> Router {
         .nest("/api/v1", api)
         .fallback(move |request: Request| std::future::ready(dashboard.handle(&request)))
         .with_state(app)
+}
+
+/// The backup routes that need the `admin` scope: what is backed up, where to,
+/// and everything that destroys data.
+fn backup_admin_routes(svc: &str) -> Router<AppState> {
+    Router::new()
+        .route(
+            &format!("{svc}/backup-policies"),
+            post(backups::create_policy),
+        )
+        .route(
+            "/backup-policies/{id}",
+            put(backups::update_policy).delete(backups::delete_policy),
+        )
+        .route("/backup-destinations", post(backups::create_destination))
+        .route(
+            "/backup-destinations/{id}",
+            put(backups::update_destination).delete(backups::delete_destination),
+        )
+        .route("/backups/{id}", delete(backups::delete))
+        .route("/backups/{id}/restore", post(backups::restore))
+        .route_layer(middleware::from_fn_with_state(Scope::Admin, require_scope))
 }
 
 /// The routes that need the `admin` scope; `svc` is the service path.

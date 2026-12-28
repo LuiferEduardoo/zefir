@@ -342,10 +342,10 @@ async fn run(config: &AgentConfig) -> Result<()> {
             cipher,
             releases: releases.clone(),
             deployments: deployments.clone(),
-            backups: Some(NodeBackups {
+            backups: NodeBackups {
                 dir: config.backups_dir(),
                 reporter: Arc::new(OutboxBackupReporter::new(link.outbox(), Arc::clone(&clock))),
-            }),
+            },
         },
     )
     .await?;

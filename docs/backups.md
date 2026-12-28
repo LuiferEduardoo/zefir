@@ -10,6 +10,21 @@ master key yourself, somewhere else.
 > **A backup you never restored is a guess.** Restore one into another service
 > from time to time and look at the data.
 
+## Setting it up
+
+1. For copies that survive the server, add an S3-compatible **destination** (`https`
+   only): endpoint, region, bucket and an access key that can read, write and delete
+   objects in that bucket and nothing else. Its secret is stored sealed.
+2. Add a **policy** to the service: engine, database, user, the secret that holds the
+   password, destination, schedule and how many to keep. Zefir suggests values from
+   the image and its variables; check them. MySQL and MariaDB need `root`: other
+   users cannot dump routines.
+3. Run it once, and restore the result into another service.
+
+The endpoints are in the [API reference](api.md#backups). Viewers see policies and
+backups, operators can also back up now, and only administrators configure, restore
+and delete.
+
 ## What is saved
 
 One policy saves one database of one service (for MongoDB, one database or all of
@@ -58,6 +73,31 @@ says what they are, also without Zefir:
 node, reads the data. A key that only lived on the lost server would make the
 backups useless.
 
+## Schedule and retention
+
+A schedule is `manual`, `daily HH:MM` or `weekly <day> HH:MM`, in **UTC**.
+
+- A run missed while the Control Plane was down happens once, when it is back.
+- If the node is offline the backup waits for an hour and then fails.
+- Policies of one service that are due together run one after the other. If the
+  previous backup of the *same* policy is still running, the new one is skipped.
+- A service on several nodes holds independent databases: each run makes one backup
+  per node.
+
+`keep` counts the **successful scheduled** backups of a policy on each node. The
+older ones are deleted only when a new one succeeds, so the last good backup is
+never lost to retention, however many runs fail, and lowering `keep` deletes nothing
+by itself. Manual and safety backups stay until an administrator deletes them, and so
+do all the backups of a deleted policy, service or project.
+
+A file that cannot be deleted (node offline, access denied) is tried again every
+15 minutes and the reason is shown. *Forget* removes only the record: it is the
+only option for a file on a server you no longer have. A destination cannot be
+deleted, nor pointed at another endpoint or bucket, while recorded backups are in it.
+
+**Alerts**: `backup_failed` when a backup fails, is skipped or is lost (no news of it
+for 7 hours); critical when it is a restore. See [monitoring](monitoring.md).
+
 ## Jobs
 
 A node runs one backup or restore at a time, in order; one ends after 6 hours at
@@ -73,6 +113,12 @@ unfinished upload by the next job for the same bucket (the node never stores the
 bucket's credentials).
 
 ## Restoring
+
+A backup can be restored into its own service or into another one of the same engine,
+also when its service no longer exists. The user and password are those of the
+target: from its backup policy, else from its image's variables. The database keeps
+the name it has in the backup. A backup on a node's disk can only be restored on that
+node. A restore is never repeated by itself: if its node is offline it is refused.
 
 Before anything about the database changes, the dump is downloaded if needed (to
 `<data_dir>/backups/.restore`, so the node needs room for it) and its size, SHA-256

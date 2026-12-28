@@ -3,6 +3,7 @@
 mod accounts;
 mod audit;
 mod auth;
+mod backups;
 mod builds;
 mod catalog;
 mod deploys;
@@ -48,6 +49,9 @@ use crate::webhook::WebhookError;
 pub use accounts::{ClientInfo, SessionGrant, SetupTokenSink};
 pub use audit::{AuditEvent, anonymous};
 pub use auth::{Credentials, NewToken, Principal};
+pub use backups::{
+    BACKUP_TICK, BackupView, DestinationInput, MAX_BACKUPS_LISTED, PolicyInput, RestoreInput,
+};
 pub use builds::BuildLog;
 pub use catalog::{
     DisplayNameInput, GitSourceInput, PlacementInput, ProbeInput, ProjectInput, ProjectUpdate,
@@ -277,6 +281,8 @@ pub struct ControlPlane {
     updates: Option<updates::Updates>,
     /// GitHub sources and builds, if enabled ([`Self::with_builds`]).
     builds: Option<builds::Builds>,
+    /// Database backups, if enabled ([`Self::with_backups`]).
+    backups: Option<backups::Backups>,
 }
 
 impl std::fmt::Debug for ControlPlane {
@@ -324,6 +330,7 @@ impl ControlPlane {
             shutdown: CancellationToken::new(),
             updates: None,
             builds: None,
+            backups: None,
         }
     }
 

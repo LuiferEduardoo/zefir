@@ -98,8 +98,8 @@ pub struct NodeLinks {
     pub releases: Arc<dyn ReleaseRepository>,
     /// Deployment state and events.
     pub deployments: Arc<dyn DeploymentRepository>,
-    /// Database backups; `None` refuses them on this node.
-    pub backups: Option<NodeBackups>,
+    /// Database backups.
+    pub backups: NodeBackups,
 }
 
 /// A node's agent, wired: its [`NodeOps`] and the background parts that
@@ -110,7 +110,7 @@ pub struct NodeRuntime {
     monitor: Arc<Monitor>,
     shedder: Arc<Shedder>,
     routes: Arc<RouteKeeper>,
-    backups: Option<Arc<BackupRunner>>,
+    backups: Arc<BackupRunner>,
 }
 
 impl NodeRuntime {
@@ -186,28 +186,22 @@ impl NodeRuntime {
             .await
             .map_err(NodeError::Shedding)?,
         );
-        let backups = match links.backups {
-            Some(backups) => {
-                let runner = BackupRunner::new(
-                    manager.clone(),
-                    BackupPorts {
-                        exec: Arc::new(runtime),
-                        stores: Arc::new(NodeBackupStores::new(backups.dir)),
-                        jobs: Arc::new(SqliteBackupJobRepository::new(agent_db.clone())),
-                        reporter: backups.reporter,
-                        cipher: links.cipher,
-                        workloads: links.workloads.clone(),
-                        clock: Arc::new(SystemClock),
-                    },
-                );
-                let interrupted = runner.recover().await.map_err(NodeError::Backups)?;
-                if interrupted > 0 {
-                    info!(count = interrupted, "failed interrupted backup jobs");
-                }
-                Some(Arc::new(runner))
-            }
-            None => None,
-        };
+        let backups = Arc::new(BackupRunner::new(
+            manager.clone(),
+            BackupPorts {
+                exec: Arc::new(runtime),
+                stores: Arc::new(NodeBackupStores::new(links.backups.dir)),
+                jobs: Arc::new(SqliteBackupJobRepository::new(agent_db.clone())),
+                reporter: links.backups.reporter,
+                cipher: links.cipher,
+                workloads: links.workloads.clone(),
+                clock: Arc::new(SystemClock),
+            },
+        ));
+        let interrupted = backups.recover().await.map_err(NodeError::Backups)?;
+        if interrupted > 0 {
+            info!(count = interrupted, "failed interrupted backup jobs");
+        }
         // Shed services keep their maintenance route.
         let routes = Arc::new(RouteKeeper::new(
             manager.clone(),
@@ -230,12 +224,10 @@ impl NodeRuntime {
             },
             config.monitor_options()?,
         ));
-        let mut ops = NodeOps::new(deployer, manager)
+        let ops = NodeOps::new(deployer, manager)
             .with_monitor(Arc::clone(&monitor))
-            .with_shedder(Arc::clone(&shedder));
-        if let Some(backups) = &backups {
-            ops = ops.with_backups(Arc::clone(backups));
-        }
+            .with_shedder(Arc::clone(&shedder))
+            .with_backups(Arc::clone(&backups));
         Ok(Self {
             ops,
             monitor,
@@ -275,9 +267,7 @@ impl NodeRuntime {
         self.monitor.spawn(tasks, shutdown);
         tasks.spawn(Arc::clone(&self.routes).run(ROUTE_CHECK_INTERVAL, shutdown.clone()));
         tasks.spawn(Arc::clone(&self.shedder).run(self.monitor.samples(), shutdown.clone()));
-        if let Some(backups) = &self.backups {
-            tasks.spawn(Arc::clone(backups).run(shutdown.clone()));
-        }
+        tasks.spawn(Arc::clone(&self.backups).run(shutdown.clone()));
         info!(
             enabled = self.shedder.status().policy.enabled,
             "priority shedding started"

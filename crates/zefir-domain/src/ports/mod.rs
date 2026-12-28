@@ -36,8 +36,9 @@ use futures_core::Stream;
 
 pub use agent_state::{AppliedCommandRepository, DesiredStateRepository, OutboxRepository};
 pub use backup::{
-    BackupJobRecord, BackupJobRepository, BackupStore, BackupStores, BackupUpload, ByteStream,
-    StaleUpload, StoreError, VerifiedBackup,
+    ActiveBackup, BackupDestinationRepository, BackupJobRecord, BackupJobRepository,
+    BackupPolicyRepository, BackupQuery, BackupRepository, BackupStore, BackupStores, BackupUpload,
+    ByteStream, StaleUpload, StoreError, VerifiedBackup,
 };
 pub use clock::{Clock, ManualClock};
 pub use discovery::{
@@ -81,7 +82,10 @@ pub use update::{FeedError, ReleaseFeed, UpdateRepository};
 #[cfg(feature = "mocks")]
 pub use {
     agent_state::{MockAppliedCommandRepository, MockDesiredStateRepository, MockOutboxRepository},
-    backup::{MockBackupJobRepository, MockBackupStore, MockBackupStores},
+    backup::{
+        MockBackupDestinationRepository, MockBackupJobRepository, MockBackupPolicyRepository,
+        MockBackupRepository, MockBackupStore, MockBackupStores,
+    },
     clock::MockClock,
     discovery::{MockContainerDiscovery, MockHostInspector, MockNginxConfigSource},
     exec::MockContainerExec,

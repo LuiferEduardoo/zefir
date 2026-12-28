@@ -318,6 +318,22 @@ Unit 3:
 - The Docker test of the MySQL image uses a password without `"`: the image's own
   entrypoint cannot start with one.
 
+Unit 5:
+
+- Policies of one service that are due at the same time take turns instead of
+  failing the second one. Only a run whose *own* previous backup is still running
+  is skipped.
+- A job the Control Plane gave up on still accepts its late result.
+- A restore is sent once: if the node is offline it is refused and not recorded; if
+  the answer is lost it is not sent again, so it can never start by surprise later.
+- A policy whose engine contradicts the service's image is refused, and so is a
+  restore into a service of another or an unknown engine (unless a policy names it).
+- The endpoint and the bucket of a destination cannot change while backups are
+  recorded there: their keys would point to another place, and deleting them would
+  look like a success.
+- Lowering `keep` deletes nothing until the next successful backup.
+- Failed deletions are tried again every 15 minutes.
+
 ## Verification
 
 `cargo fmt`, `clippy` and `test` with the stable toolchain CI uses, the Docker

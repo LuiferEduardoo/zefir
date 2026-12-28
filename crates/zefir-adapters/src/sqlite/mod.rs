@@ -25,6 +25,7 @@ use thiserror::Error;
 mod alerts;
 mod auth;
 mod backup_jobs;
+mod backups;
 mod deploys;
 mod desired;
 mod enroll;
@@ -48,6 +49,9 @@ mod volumes;
 pub use alerts::{SqliteAlertChannelRepository, SqliteAlertRepository};
 pub use auth::{SqliteApiTokenRepository, SqliteWebhookRepository};
 pub use backup_jobs::SqliteBackupJobRepository;
+pub use backups::{
+    SqliteBackupDestinationRepository, SqliteBackupPolicyRepository, SqliteBackupRepository,
+};
 pub use deploys::{SqliteDeploymentRepository, SqliteReleaseRepository};
 pub use desired::SqliteDesiredStateRepository;
 pub use enroll::SqliteEnrollTokenRepository;

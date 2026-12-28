@@ -31,7 +31,8 @@ use zefir_adapters::notify::{HttpHeartbeatPinger, HttpNotifier};
 use zefir_adapters::pki::CertificateAuthority;
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository, SqliteApiTokenRepository,
-    SqliteAuditRepository, SqliteBuildRepository, SqliteDeploymentRepository,
+    SqliteAuditRepository, SqliteBackupDestinationRepository, SqliteBackupPolicyRepository,
+    SqliteBackupRepository, SqliteBuildRepository, SqliteDeploymentRepository,
     SqliteDomainRepository, SqliteEnrollTokenRepository, SqliteGitSourceRepository,
     SqliteGithubRepository, SqliteNodeRepository, SqlitePkiStore, SqlitePool,
     SqliteProjectRepository, SqliteRegistryCredentialRepository, SqliteReleaseRepository,
@@ -44,13 +45,14 @@ use zefir_adapters::tls::rustls::sign::{CertifiedKey, SingleCertAndKey};
 use zefir_adapters::tls::{load_certified_key, parse_certificates, read_certificates};
 use zefir_adapters::update::GithubReleases;
 use zefir_agent::monitor::ExternalHeartbeat;
-use zefir_agent::node::{NodeLinks, NodeRuntime};
+use zefir_agent::node::{NodeBackups, NodeLinks, NodeRuntime};
 use zefir_control::agent::{InProcessAgent, NodeAgent};
 use zefir_control::app::{
     AuditEvent, BuildOptions, BuildPorts, ControlOptions, ControlPlane, EnrollmentPorts,
     LocalAgent, NewEnrollToken, NewToken, Repositories, RepositoryWorkloads, UpdateFiles,
     UpdatePorts,
 };
+use zefir_control::backups::{BackupPorts, BackupSink, LocalBackupReporter};
 use zefir_control::config::{BuilderKind, Config, GrpcCertificate, GrpcSettings};
 use zefir_control::edge::{DASHBOARD_ROUTE_INTERVAL, DashboardRoute, dashboard_route};
 use zefir_control::fleet::{FleetConfig, FleetPorts, FleetServer, ProgressPorts, ProgressSink};
@@ -599,6 +601,24 @@ fn build_ports(config: &Config, pool: &SqlitePool, with_agent: bool) -> Result<B
     })
 }
 
+/// The backup repositories of `cp.db`.
+fn backup_ports(pool: &SqlitePool) -> BackupPorts {
+    BackupPorts {
+        destinations: Arc::new(SqliteBackupDestinationRepository::new(pool.clone())),
+        policies: Arc::new(SqliteBackupPolicyRepository::new(pool.clone())),
+        records: Arc::new(SqliteBackupRepository::new(pool.clone())),
+    }
+}
+
+/// Records backup jobs in `cp.db` and raises their alerts through `hub`.
+fn backup_sink(pool: &SqlitePool, hub: &Arc<MonitoringHub>) -> BackupSink {
+    BackupSink::new(
+        backup_ports(pool),
+        Some(Arc::clone(hub)),
+        Arc::new(SystemClock),
+    )
+}
+
 /// How often expired and idle sessions and expired enrollment tokens are
 /// deleted.
 const PURGE_INTERVAL: Duration = Duration::from_hours(1);
@@ -640,13 +660,17 @@ async fn embedded_agent(
     key: MasterKey,
     hub: Arc<MonitoringHub>,
 ) -> Result<NodeRuntime> {
+    let reporter = LocalBackupReporter::new(backup_sink(&control, &hub), config.node.name()?);
     let links = NodeLinks {
         workloads: Arc::new(RepositoryWorkloads::new(repositories(&control))),
         link: hub,
         cipher: Arc::new(XChaChaCipher::new(key)),
         releases: Arc::new(SqliteReleaseRepository::new(control.clone())),
         deployments: Arc::new(SqliteDeploymentRepository::new(control)),
-        backups: None,
+        backups: NodeBackups {
+            dir: config.data_dir.join("backups"),
+            reporter: Arc::new(reporter),
+        },
     };
     Ok(NodeRuntime::build(&config.node, &config.agent_db(), links).await?)
 }
@@ -664,6 +688,7 @@ fn fleet_server(pool: &SqlitePool, key: MasterKey, hub: Arc<MonitoringHub>) -> F
         },
         Some(Arc::clone(&hub)),
     );
+    let backups = backup_sink(pool, &hub);
     FleetServer::new(
         FleetPorts {
             authenticator: Arc::new(CertificateAuthenticator::new(
@@ -673,6 +698,7 @@ fn fleet_server(pool: &SqlitePool, key: MasterKey, hub: Arc<MonitoringHub>) -> F
             nodes,
             monitoring: hub,
             progress,
+            backups: Some(backups),
             desired: None,
             cipher: Arc::new(XChaChaCipher::new(key)),
             clock: Arc::new(SystemClock),
@@ -897,6 +923,7 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     let setup_token = SetupTokenFile::in_data_dir(&config.data_dir);
     let setup_token_path = setup_token.path().to_owned();
     let mut app = control_plane(config, &pool, key)?
+        .with_backups(backup_ports(&pool), backup_sink(&pool, &hub))
         .with_monitoring(hub)
         .with_shutdown(shutdown.clone())
         .with_setup_token_sink(Arc::new(setup_token))
@@ -930,9 +957,7 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
         );
         warn!("or create a user with `zefir-control user create --username <name>`");
     }
-    tasks.spawn(purge_expired(Arc::clone(&app), shutdown.clone()));
-    tasks.spawn(Arc::clone(&app).run_updates(shutdown.clone()));
-    tasks.spawn(Arc::clone(&app).run_builds(shutdown.clone()));
+    spawn_loops(&app, &mut tasks, &shutdown);
     publish_dashboard(config, &app, &mut tasks, &shutdown).await?;
 
     listen(config, tls, Arc::clone(&app), with_agent, shutdown.clone()).await?;
@@ -945,6 +970,14 @@ async fn serve(config: &Config, with_agent: bool) -> Result<()> {
     info!("waiting for running deployments to finish");
     app.shutdown().await;
     Ok(())
+}
+
+/// The periodic work of the Control Plane, on `tasks` until `shutdown`.
+fn spawn_loops(app: &Arc<ControlPlane>, tasks: &mut JoinSet<()>, shutdown: &CancellationToken) {
+    tasks.spawn(purge_expired(Arc::clone(app), shutdown.clone()));
+    tasks.spawn(Arc::clone(app).run_updates(shutdown.clone()));
+    tasks.spawn(Arc::clone(app).run_builds(shutdown.clone()));
+    tasks.spawn(Arc::clone(app).run_backups(shutdown.clone()));
 }
 
 /// Cleans up the deployments and builds a previous process left running.

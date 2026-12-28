@@ -147,7 +147,7 @@ SQLite through `sqlx`, one database per role:
 
 | Database | Migrations | Tables |
 |---|---|---|
-| `cp.db` | `crates/zefir-adapters/migrations/control` | `users`, `api_tokens`, `nodes`, `node_tags`, `projects`, `services`, `service_domains`, `service_probes`, `secrets`, `releases`, `deployments`, `deployment_events`, `shed_rules`, `alert_channels`, `alerts`, `metric_rollups`, `audit_log`, `webhook_nonces`, `enroll_tokens` (hashed enrollment tokens, M6b), `service_webhooks`, `pki` (the internal CA: certificate and sealed key, M6b), `github_apps`, `github_installations`, `github_states`, `github_deliveries`, `service_git_sources`, `builds`, `build_logs` (GitHub sources and server builds, plan 0009) |
+| `cp.db` | `crates/zefir-adapters/migrations/control` | `users`, `api_tokens`, `nodes`, `node_tags`, `projects`, `services`, `service_domains`, `service_probes`, `secrets`, `releases`, `deployments`, `deployment_events`, `shed_rules`, `alert_channels`, `alerts`, `metric_rollups`, `audit_log`, `webhook_nonces`, `enroll_tokens` (hashed enrollment tokens, M6b), `service_webhooks`, `pki` (the internal CA: certificate and sealed key, M6b), `github_apps`, `github_installations`, `github_states`, `github_deliveries`, `service_git_sources`, `builds`, `build_logs` (GitHub sources and server builds, plan 0009), `backup_destinations` (secret keys sealed), `backup_policies`, `backups` (history; no foreign keys, so it outlives services and nodes, plan 0011) |
 | `agent.db` | `crates/zefir-adapters/migrations/agent` | `desired_services`, `secrets_cache` (sealed with the node key, with its `key_id`), `shed_state` (Priority Shedding state and policy override, M4), `applied_commands`, `outbox_events` (bounded), `metric_rollups`, `service_instances`, `releases`/`deployments`/`deployment_events` (a remote node's deployment history, M6), `identity` (node id, Control Plane URL, pinned CA fingerprint, M6), `backup_jobs` (backups and restores of this node, without credentials, plan 0011) |
 
 On a remote node, `agent.db`'s `releases`, `deployments` and `deployment_events`
@@ -220,7 +220,8 @@ session.
    `offline` when the stream ends or stays silent past the idle timeout (30 s).
    A revoked node is never written back online. Heartbeats, metrics and monitor
    events are forwarded to the `MonitoringHub`.
-3. Every outbox entry is acknowledged once handled. Deployment snapshots go to
+3. Every outbox entry is acknowledged once handled. Backup jobs go to the
+   `BackupSink`, which the embedded agent uses too (`LocalBackupReporter`). Deployment snapshots go to
    the `ProgressSink`, which upserts them (an unknown deployment or release is
    inserted, a finished deployment never changes, events are appended once —
    a unique index makes that hold even when two sessions of a node upsert the

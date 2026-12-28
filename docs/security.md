@@ -66,7 +66,10 @@ A credential should be a read-only token (for `ghcr.io`, a token with
 password from the service's sealed secret through the environment of the
 `docker exec`, never on a command line, and errors are redacted. The secret key of
 an S3 destination travels inside the backup command (over mTLS to a remote agent)
-and is held in memory for that job only: `agent.db` records jobs without it. The
+and is held in memory for that job only: `agent.db` records jobs without it. In
+`cp.db` it is sealed with associated data naming the destination's id, endpoint,
+bucket and access key id, so it can only ever be sent to the server it was entered
+for: changing any of them asks for it again. No response returns it. The
 dumps themselves are **not encrypted by Zefir**: they are readable by root on the
 node and by whoever can read the bucket.
 
@@ -274,7 +277,7 @@ the dashboard would otherwise be unable to sign in. Set `auth.public_url` to the
 
 The dashboard signs users in with a password and a server-side session.
 
-- **Roles**: each user is a viewer (`read`), an operator (`deploy`: also deploys,
+- **Roles**: each user is a viewer (`read`), an operator (`deploy`: also backs up, deploys,
   builds, rolls back, starts, stops and restarts) or an administrator (`admin`).
   The role is the [scope](api.md#scopes) of their sessions, checked by the server
   on every request; the dashboard only hides what would be refused. It is global:

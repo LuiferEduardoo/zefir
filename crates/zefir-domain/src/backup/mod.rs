@@ -28,6 +28,8 @@ pub use key::{BackupKey, KeyParts, MAX_KEY_LEN, utc_stamp};
 pub use policy::{
     BackupPolicy, BackupSchedule, DEFAULT_KEEP, MAX_KEEP, Weekday, expired, validate_keep,
 };
+#[cfg(test)]
+pub(crate) use record::tests::record as test_record;
 pub use record::{BackupKind, BackupRecord};
 
 use std::time::Duration;

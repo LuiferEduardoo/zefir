@@ -973,13 +973,14 @@ async fn every_mutating_route_refuses_the_roles_below_its_scope() {
         "/healthz",
         "/install.sh",
     ];
-    const OPERATOR: [&str; 6] = [
+    const OPERATOR: [&str; 7] = [
         "/projects/x/services/x/deployments",
         "/projects/x/services/x/rollback",
         "/projects/x/services/x/start",
         "/projects/x/services/x/stop",
         "/projects/x/services/x/restart",
         "/projects/x/services/x/builds",
+        "/backup-policies/x/run",
     ];
     let h = harness().await;
     h.user("admin").await;
@@ -1021,7 +1022,7 @@ async fn every_mutating_route_refuses_the_roles_below_its_scope() {
     }
     assert_eq!(operator_too, OPERATOR.len());
     assert!(
-        admin_only >= 35,
+        admin_only >= 43,
         "only {admin_only} admin routes were found"
     );
 }
