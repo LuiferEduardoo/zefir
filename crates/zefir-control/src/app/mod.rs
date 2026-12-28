@@ -17,6 +17,7 @@ mod placement;
 mod registries;
 mod secrets;
 mod shedding;
+mod stack;
 mod templates;
 mod updates;
 
