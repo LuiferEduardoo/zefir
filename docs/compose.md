@@ -9,6 +9,8 @@ and the reason, instead of starting an application that quietly runs without its
 configuration or as another user. Many published files therefore need an edit:
 deleting a line is how you accept losing it.
 
+- From the dashboard: **Projects → Import Compose file**
+  (see [dashboard](dashboard.md#compose-import)).
 - From the CLI: `zefir compose preview compose.yml`, then
   `zefir compose import compose.yml shop --domain web=shop.example`
   (see [cli](cli.md#compose)).

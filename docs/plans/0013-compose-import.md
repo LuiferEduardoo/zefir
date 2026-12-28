@@ -1,6 +1,6 @@
 # 0013 — Docker Compose import
 
-**Status: APPROVED (2026-12-28) by the owner, scope and design, including host paths confirmed one by one and the coverage of the first version (see [Decided by the owner](#decided-by-the-owner)). Last of four plans: user roles (0010), database backups (0011), path routing (0012), Docker Compose import. Stacked on 0012 (`feat/path-routing`).**
+**Status: IMPLEMENTED (2026-12-28, units 1 to 6). APPROVED (2026-12-28) by the owner, scope and design, including host paths confirmed one by one and the coverage of the first version (see [Decided by the owner](#decided-by-the-owner)). Last of four plans: user roles (0010), database backups (0011), path routing (0012), Docker Compose import. Stacked on 0012 (`feat/path-routing`).**
 
 ## Context
 
@@ -487,6 +487,7 @@ Both on 2026-12-28:
   the PostgreSQL image waited for port 5432 until the deployment failed.
 - **`--with-profile`** in the CLI, where `--profile` already chooses the server. `--probe-port` and
   `--env-file` complete the flags.
+- **The dashboard page is `/compose`**: under `/projects` it would hide a project of that name.
 
 ## Not verified
 

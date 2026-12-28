@@ -65,7 +65,10 @@
 
 <PageHeader title={t('nav.projects')} subtitle={t('workloads.projectsSubtitle')}>
 	{#snippet actions()}
-		{#if admin}<Button onclick={() => goto('/catalog')}>{t('catalog.newFromCatalog')}</Button>{/if}
+		{#if admin}
+			<Button onclick={() => goto('/compose')}>{t('compose.title')}</Button>
+			<Button onclick={() => goto('/catalog')}>{t('catalog.newFromCatalog')}</Button>
+		{/if}
 	{/snippet}
 </PageHeader>
 

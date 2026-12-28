@@ -41,6 +41,7 @@ describe('NAV_GROUPS', () => {
 		const projects = NAV.find((item) => item.href === '/projects')!;
 		expect(isItemActive(projects, '/catalog')).toBe(true);
 		expect(isItemActive(projects, '/catalog/redis')).toBe(true);
+		expect(isItemActive(projects, '/compose')).toBe(true);
 		expect(isItemActive(projects, '/builds/b1')).toBe(true);
 		expect(isItemActive(projects, '/deployments')).toBe(false);
 	});
@@ -72,8 +73,8 @@ describe('visibleNav', () => {
 });
 
 describe('requiredScope', () => {
-	it('needs admin for the catalog and the admin settings pages', () => {
-		for (const path of ['/catalog', '/catalog/redis', '/settings/users', '/settings/tokens', '/settings/registries', '/settings/git-sources', '/settings/backup-destinations', '/settings/audit'])
+	it('needs admin for the catalog, the Compose import and the admin settings pages', () => {
+		for (const path of ['/catalog', '/catalog/redis', '/compose', '/settings/users', '/settings/tokens', '/settings/registries', '/settings/git-sources', '/settings/backup-destinations', '/settings/audit'])
 			expect(requiredScope(path), path).toBe('admin');
 		for (const path of ['/', '/projects/shop', '/catalogs', '/settings', '/settings/updates', '/alerts'])
 			expect(requiredScope(path), path).toBe('read');

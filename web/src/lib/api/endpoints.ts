@@ -22,6 +22,9 @@ import type {
 	DeploymentAccepted,
 	DeploymentEvent,
 	DeploymentTargets,
+	ComposeBody,
+	ComposeImported,
+	ComposePreview,
 	Instantiation,
 	InstantiateBody,
 	EnrollToken,
@@ -200,6 +203,12 @@ export function makeApi(client: ApiClient) {
 			/** Creates a new project from the template; the generated secrets appear only in this answer. */
 			instantiate: (id: string, body: InstantiateBody) =>
 				post<Instantiation>(`/templates/${seg(id)}/instantiate`, body)
+		},
+		compose: {
+			/** What a Compose file would become. Nothing is stored. */
+			preview: (body: ComposeBody) => post<ComposePreview>('/compose/preview', body),
+			/** Creates the new project of a previewed file; needs the preview's digest. */
+			import: (body: ComposeBody) => post<ComposeImported>('/compose/import', body)
 		},
 		update: {
 			status: () => get<UpdateStatus>('/update'),

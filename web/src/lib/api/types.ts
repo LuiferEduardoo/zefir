@@ -305,6 +305,102 @@ export interface Instantiation {
 	deploy_order: string[][];
 }
 
+/** Decisions about a service of a Compose file. */
+export interface ComposeServiceChoices {
+	domains?: string[];
+	port?: number;
+	/** `0` for no probe. */
+	probe_port?: number;
+	/** By variable, whether it is stored as a secret. */
+	secrets?: Record<string, boolean>;
+}
+
+/** Body of `POST /compose/preview` and, with its `digest`, of `POST /compose/import`. */
+export interface ComposeBody {
+	project: string;
+	display_name?: string;
+	node?: string;
+	file: string;
+	env?: string;
+	env_files?: Record<string, string>;
+	profiles?: string[];
+	services?: Record<string, ComposeServiceChoices>;
+	empty_volumes?: string[];
+	host_paths?: string[];
+	digest?: string;
+}
+
+export type ComposeLevel = 'blocker' | 'warning' | 'note';
+
+/** Something the import says about the file; `code` is stable, `message` English. */
+export interface ComposeFinding {
+	level: ComposeLevel;
+	code: string;
+	service: string | null;
+	line: number | null;
+	params: Record<string, string>;
+	message: string;
+}
+
+export interface ComposeVariable {
+	name: string;
+	secret: boolean;
+	/** Why it looks like a credential: by itself, or because one was put into it. */
+	detected: 'looks' | 'built' | null;
+	empty: boolean;
+	/** `null` for a secret or what looks like one. */
+	value: string | null;
+}
+
+/** A service an import would create. */
+export interface ComposeService {
+	name: string;
+	line: number;
+	image: string | null;
+	command: string[] | null;
+	command_hidden: boolean;
+	variables: ComposeVariable[];
+	volumes: Volume[];
+	/** The TCP ports the file mentions. */
+	ports: number[];
+	port: number | null;
+	domains: string[];
+	/** From its Traefik labels. */
+	suggested_domains: string[];
+	probe_port: number | null;
+	stop_grace_secs: number | null;
+	deploy_strategy: string;
+	depends_on: string[];
+	/** Those of `depends_on` the file does not state. */
+	inferred: string[];
+}
+
+/** Answer of `POST /compose/preview`. */
+export interface ComposePreview {
+	project: string;
+	suggested_name: string | null;
+	blocked: boolean;
+	/** Names this plan for the import; `null` with blockers or conflicts. */
+	digest: string | null;
+	/** What is in the way outside of the file (English). */
+	conflicts: string[];
+	findings: ComposeFinding[];
+	hidden_findings: number;
+	services: ComposeService[];
+	skipped: string[];
+	profiles: string[];
+	deploy_order: string[][];
+	internal_network: boolean;
+	env_files: { path: string; required: boolean; supplied: boolean }[];
+	/** Paths that can start as an empty volume, and whether they do. */
+	empty_volumes: Record<string, boolean>;
+	/** Paths of the server, and whether they are confirmed. */
+	host_paths: Record<string, boolean>;
+}
+
+/** `201` answer of `POST /compose/import`. */
+export type ComposeImported = Omit<Instantiation, 'secrets'>;
+
 export type DeploymentStatus =
 	| 'queued'
 	| 'pulling'

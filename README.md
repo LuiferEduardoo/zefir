@@ -28,6 +28,12 @@ For a single server, run both in one process (`zefir-control --with-agent`).
 - **Databases ready to use**: a copyable connection URL (password hidden) and the full URL as a project secret other services of the project can receive.
 - Templates never need the Docker socket, privileged containers or host paths. See [docs/catalog.md](docs/catalog.md).
 
+### Docker Compose import
+
+- **Paste a `docker-compose.yml`** in the dashboard, or `zefir compose import compose.yml shop --domain web=shop.example`: a preview shows every service, image, volume and variable it becomes, then a new project is created and deployed in dependency order.
+- **Nothing is dropped in silence**: what Zefir cannot do the same way (configuration files next to the file, `entrypoint`, `privileged`, …) stops the import with its line and the reason, so many published files need an edit first.
+- **Credentials are found and sealed**, also when `${…}` puts them into a URL; host paths need a confirmation each and no port is opened on the server. See [docs/compose.md](docs/compose.md).
+
 ### Deploys & CI/CD
 - **Build from GitHub, like Coolify**: connect GitHub once (a private GitHub App created for you), pick a repository and a branch, and every `git push` is built on the server with BuildKit (build arguments, build secrets) and deployed blue-green; live build logs with secrets redacted, "Deploy latest commit", rollback to any previous build. See [docs/github.md](docs/github.md).
 - **Secure deploy webhook** for GitHub Actions (HMAC-SHA256 signature + replay protection).
@@ -226,6 +232,7 @@ See [`docs/development.md`](docs/development.md) for details.
 - [Monitoring & alerts](docs/monitoring.md) — metrics, health checks, crash loops, heartbeats, Telegram/Discord/Slack, alert catalog
 - [Priority Shedding](docs/shedding.md) — tiers, hysteresis, defaults, interactions with deploys and health checks, tuning
 - [Service catalog](docs/catalog.md) — one-click templates: using them, generated secrets, networking between services, the template format and how to add one
+- [Docker Compose import](docs/compose.md) — what is accepted, how to solve each problem, secrets, volumes, names and order
 - [Updates](docs/updates.md) — self-update: detection, modes and maintenance window, the privileged updater and its rollback, fleet rollout, recovering by hand
 - [Dashboard](docs/dashboard.md) — pages, sign-in, write-only values, building and serving
 - [HTTP API](docs/api.md) — endpoints, authentication, webhook, live events

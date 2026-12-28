@@ -4,6 +4,7 @@
 
 import * as backups from './messages/backups.ts';
 import * as catalog from './messages/catalog.ts';
+import * as compose from './messages/compose.ts';
 import * as common from './messages/common.ts';
 import * as git from './messages/git.ts';
 import * as operations from './messages/operations.ts';
@@ -13,13 +14,14 @@ import * as workloads from './messages/workloads.ts';
 import type { Locale, Translation } from './types.ts';
 
 /** The area modules, for the catalog tests (duplicate keys). */
-export const AREAS = { common, shell, workloads, catalog, operations, updates, git, backups } as const;
+export const AREAS = { common, shell, workloads, catalog, compose, operations, updates, git, backups } as const;
 
 export const en = {
 	...common.en,
 	...shell.en,
 	...workloads.en,
 	...catalog.en,
+	...compose.en,
 	...operations.en,
 	...updates.en,
 	...git.en,
@@ -33,6 +35,7 @@ export const es: Translation<typeof en> = {
 	...shell.es,
 	...workloads.es,
 	...catalog.es,
+	...compose.es,
 	...operations.es,
 	...updates.es,
 	...git.es,

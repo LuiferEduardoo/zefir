@@ -47,8 +47,9 @@ export const NAV_GROUPS: readonly NavGroupEntry[] = [
 	{
 		key: 'nav.groupWorkloads',
 		items: [
-			// The catalog has no entry: it is reached from "New service".
-			{ href: '/projects', key: 'nav.projects', icon: 'folder', also: ['/catalog', '/builds'] },
+			// The catalog has no entry: it is reached from "New service"; the
+			// Compose import, from the list of projects.
+			{ href: '/projects', key: 'nav.projects', icon: 'folder', also: ['/catalog', '/compose', '/builds'] },
 			{ href: '/deployments', key: 'nav.deployments', icon: 'rocket' }
 		]
 	},
@@ -81,9 +82,9 @@ export const SETTINGS_NAV: readonly NavEntry[] = [
 	{ href: '/settings/audit', key: 'nav.audit', scope: 'admin' }
 ];
 
-/** The scope a page needs to be opened: its entry's, or the catalog's. */
+/** The scope a page needs to be opened: its entry's; the catalog and the Compose import create projects. */
 export function requiredScope(pathname: string): Scope {
-	if (isActive('/catalog', pathname)) return 'admin';
+	if (isActive('/catalog', pathname) || isActive('/compose', pathname)) return 'admin';
 	const matches = SETTINGS_NAV.filter((entry) => isActive(entry.href, pathname));
 	return matches.find((entry) => entry.scope)?.scope ?? 'read';
 }

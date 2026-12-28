@@ -13,7 +13,8 @@ does can be scripted with an [API token](api.md#api-tokens).
 | Overview | Nodes (from [`/nodes`](api.md#nodes): session status and heartbeats, updated live), service health, open alerts, recent deployments and a live activity feed from [`/events`](api.md#live-events-sse). |
 | Fleet | Every node: status, CPU, memory and fullest disk (updated live), agent version, certificate expiry, last contact. **Enroll a node** creates a one-time [enrollment token](multi-server.md#enrollment) and shows the install command once; unused tokens are listed and can be deleted. |
 | Node | One node: session, heartbeats, certificate, tags (edit), the services placed on it, its service health and host metric charts; revoke a remote node. |
-| Projects | Create and delete projects, list their services, manage project secrets. **Rename** on a project's page sets its display name (see below). **New service** offers **From image**, **From GitHub** (when [GitHub sources](#github-sources) are available), **Database** and **Catalog** (see [service catalog](#service-catalog)); **New from catalog** on the projects list opens the catalog. |
+| Projects | Create and delete projects, list their services, manage project secrets. **Rename** on a project's page sets its display name (see below). **New service** offers **From image**, **From GitHub** (when [GitHub sources](#github-sources) are available), **Database** and **Catalog** (see [service catalog](#service-catalog)); **New from catalog** on the projects list opens the catalog, and **Import Compose file** the [Compose import](#compose-import). |
+| Import Compose file | Paste a `docker-compose.yml`, read what it would become, solve what is in the way and create the project. See [Compose import](#compose-import). |
 | Catalog | One-click [templates](catalog.md) for databases and self-hosted apps, each with its logo: search, category filter, a template's services and the form that creates a new project from it, then its generated secrets (shown once) and the progress of its deployments. See [service catalog](#service-catalog). |
 | Service | For a service built from GitHub, a **Builds** section: its source (repository link, branch, Dockerfile, build context, deploy on push), the last commit, **Deploy latest commit** and the build history with **Redeploy this commit** (see [GitHub sources](#github-sources)). A **Connection** card for databases created from the catalog (see [service catalog](#service-catalog)). Start, stop, restart, deploy an image, roll back (to the previous or any release), optionally narrowed to some of its nodes or tags, edit the configuration (source: image or GitHub repository, tier, port, domains, environment, secret references, probe, migration command and container command (see [argument fields](#argument-fields)), volumes as `source:/target[:ro]` lines, [placement](multi-server.md#placement)), service secrets, rotate the webhook secret, delete. Shows its placement, each node's instance and its container command when set. Links to its logs, metrics and backups. |
 | Service backups | A database service's [backup](backups.md) policies (what, where, when in UTC and on your clock, how many are kept), filled in from its image and variables; **Back up now**; and its history with **Restore**, **Delete** and, for a file that cannot be deleted, **Forget**. Restoring asks for the target, offers the safety backup and needs the target's name typed. |
@@ -41,7 +42,7 @@ changed with the selector of **Settings → Users**, except one's own:
 | Operator | Also start, stop, restart, deploy, build, roll back and back up a service |
 | Administrator | Everything |
 
-What a role cannot do is not shown. The catalog and the settings pages for users,
+What a role cannot do is not shown. The catalog, the Compose import and the settings pages for users,
 API tokens, registries, Git sources, backup destinations and the audit log need an administrator: they
 leave the menus, and opening one by its URL says so without asking the server for
 anything. Everybody keeps **Account** (their own password and sessions) and can
@@ -127,6 +128,30 @@ holding the password, and the project secret (`<SERVICE>_URL`, for example
 `DB_URL`) holding the full URL, which any other service of the project receives
 by listing it in its secrets.
 
+### Compose import
+
+**Projects → Import Compose file** (`/compose`, administrators only) turns a
+[Docker Compose file](compose.md) into a new project:
+
+1. **File**: paste or choose the Compose file and, if it has one, its `.env`. After
+   the first preview a box appears for each env file it names, and its profiles.
+2. **Preview** asks the server; nothing is stored. What must be solved comes first,
+   with its line, and the text stays editable next to it. Below, one card per service
+   shows its image, command, volumes and warnings, and takes its domains, port and
+   probe port. The switch of each variable says whether it is stored as a **secret**;
+   the value of anything that looks like a credential is not shown.
+3. **Paths of the server** each need their own checkbox. **Folders next to the file**
+   can start as empty volumes.
+4. Any change makes the preview stale: **Create project** is disabled until it is
+   updated, because only what was previewed can be created. Decisions about something
+   that is no longer in the file can be forgotten with one button.
+5. Then the page follows the deployments, as for a [catalog template](#service-catalog).
+
+The file and its values live only in the page's memory: leaving it forgets them. The
+texts of the importer are translated by their `code`; one that this dashboard does not
+know appears in English. `compose.test.ts` compares its messages with those of
+`crates/zefir-domain/src/compose/finding.rs`.
+
 ### GitHub sources
 
 Services can be built on the server from a GitHub repository (see
@@ -169,7 +194,8 @@ back to English. Dates, relative times and numbers are formatted for the chosen
 language with the browser's `Intl` APIs, and `<html lang>` follows it.
 
 Messages written by the server (API error messages, deployment errors, audit
-details, alert texts) stay in English.
+details, alert texts) stay in English, except those about a
+[Compose file](#compose-import).
 
 For contributors: messages live in `web/src/lib/i18n/messages/<area>.ts`, one
 English object and its Spanish translation with exactly the same keys (a type
@@ -187,8 +213,8 @@ the sidebar switches between system, light and dark (remembered in the browser).
 The sidebar groups the pages in four sections, each item with an icon:
 **Overview** (Overview, Fleet), **Workloads** (Projects, Deployments),
 **Operations** (Metrics, Shedding, Alerts) and **Settings**. The current page is
-highlighted (`aria-current="page"`); catalog and build pages highlight Projects,
-since they are opened from **New service** and a service's builds.
+highlighted (`aria-current="page"`); the catalog, the Compose import and build pages
+highlight Projects, since they are opened from there.
 
 There is no separate top bar: the sidebar also holds the logo, the live
 connection status, the theme button, the signed-in user and **Sign out**. The
