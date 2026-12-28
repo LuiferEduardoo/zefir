@@ -74,6 +74,7 @@ fn public_api() -> ServiceDefinition {
         id: DomainId::generate(),
         service_id: service.id,
         hostname: Hostname::new("shop.example").unwrap(),
+        path: None,
         created_at: Timestamp::EPOCH,
     };
     let mut def = ServiceDefinition::new(project, service);

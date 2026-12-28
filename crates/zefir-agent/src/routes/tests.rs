@@ -99,6 +99,7 @@ fn public(project: &Project, name: &str) -> ServiceDefinition {
         id: DomainId::generate(),
         service_id: def.service.id,
         hostname: Hostname::new(format!("{name}.example.com")).unwrap(),
+        path: None,
         created_at: Timestamp::EPOCH,
     });
     def
@@ -390,4 +391,26 @@ async fn the_loop_heals_a_wiped_proxy_at_the_next_tick() {
 
     shutdown.cancel();
     task.await.unwrap();
+}
+
+#[tokio::test]
+async fn services_sharing_a_host_keep_their_own_paths() {
+    let h = harness();
+    let shop = project();
+    let mut web = public(&shop, "web");
+    let mut api = public(&shop, "api");
+    web.domains[0].hostname = Hostname::new("shop.example").unwrap();
+    api.domains[0].hostname = Hostname::new("shop.example").unwrap();
+    api.domains[0].path = Some("/api".parse().unwrap());
+    h.live(&web, "zefir-shop--web-1").await;
+    h.live(&api, "zefir-shop--api-1").await;
+    api.service.shed = true;
+    h.serve(&[web, api]);
+
+    h.keeper.check().await.unwrap();
+    assert_eq!(h.target("web"), Some(to("zefir-shop--web-1")));
+    assert_eq!(h.target("api"), Some(RouteTarget::Maintenance));
+    let matches = |name: &str| h.proxy.route(route_id(name).as_str()).unwrap().matches;
+    assert_eq!(matches("web"), ["shop.example".parse().unwrap()]);
+    assert_eq!(matches("api"), ["shop.example/api".parse().unwrap()]);
 }

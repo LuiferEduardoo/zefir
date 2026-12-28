@@ -92,8 +92,8 @@ mod tests {
 
     use super::v1::{
         AgentMessage, ControlMessage, Deploy, Deployment, DeploymentStatus, Empty, Exposure, Hello,
-        Project, Reply, Secret, Service, ServiceDefinition, agent_message, command,
-        control_message, exposure, reply, secret,
+        Project, Reply, Secret, Service, ServiceDefinition, ServicePathDomain, agent_message,
+        command, control_message, exposure, reply, secret,
     };
 
     fn definition() -> ServiceDefinition {
@@ -115,6 +115,11 @@ mod tests {
                 ..Service::default()
             }),
             domains: Vec::new(),
+            path_domains: vec![ServicePathDomain {
+                hostname: "shop.example".to_owned(),
+                path: "/api".to_owned(),
+                ..ServicePathDomain::default()
+            }],
             secrets: vec![Secret {
                 key: "TOKEN".to_owned(),
                 scope: Some(secret::Scope::ServiceId(

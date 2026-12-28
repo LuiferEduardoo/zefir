@@ -11,7 +11,7 @@ use zefir_domain::ports::{
 };
 use zefir_domain::{
     DeployStrategy, DesiredState, DisplayName, DomainId, EnvKey, EnvVars, Exposure, Hostname,
-    ImageRef, ProbeKind, ProbeSpec, Project, ProjectId, ProjectName, SecretRef, Service,
+    ImageRef, ProbeKind, ProbeSpec, Project, ProjectId, ProjectName, RoutePath, SecretRef, Service,
     ServiceConnection, ServiceDomain, ServiceId, ServiceName, Tier,
 };
 
@@ -484,17 +484,22 @@ impl SqliteDomainRepository {
 macro_rules! select_domains {
     ($tail:literal) => {
         concat!(
-            "SELECT id, service_id, hostname, created_at FROM service_domains ",
+            "SELECT id, service_id, hostname, path, created_at FROM service_domains ",
             $tail
         )
     };
 }
 
 fn domain_from_row(row: &SqliteRow) -> Result<ServiceDomain, RepositoryError> {
+    let path = match get::<String>(row, "path")?.as_str() {
+        "" => None,
+        _ => Some(parse(row, "path")?),
+    };
     Ok(ServiceDomain {
         id: parse::<DomainId>(row, "id")?,
         service_id: parse(row, "service_id")?,
         hostname: parse::<Hostname>(row, "hostname")?,
+        path,
         created_at: timestamp(row, "created_at")?,
     })
 }
@@ -503,11 +508,13 @@ fn domain_from_row(row: &SqliteRow) -> Result<ServiceDomain, RepositoryError> {
 impl DomainRepository for SqliteDomainRepository {
     async fn insert(&self, domain: &ServiceDomain) -> Result<(), RepositoryError> {
         sqlx::query(
-            "INSERT INTO service_domains (id, service_id, hostname, created_at) VALUES (?, ?, ?, ?)",
+            "INSERT INTO service_domains (id, service_id, hostname, path, created_at) \
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(domain.id.to_string())
         .bind(domain.service_id.to_string())
         .bind(domain.hostname.as_str())
+        .bind(domain.path.as_ref().map_or("", RoutePath::as_str))
         .bind(domain.created_at.as_millis())
         .execute(&self.pool)
         .await
@@ -519,28 +526,30 @@ impl DomainRepository for SqliteDomainRepository {
         &self,
         service: ServiceId,
     ) -> Result<Vec<ServiceDomain>, RepositoryError> {
-        sqlx::query(select_domains!("WHERE service_id = ? ORDER BY hostname"))
-            .bind(service.to_string())
+        sqlx::query(select_domains!(
+            "WHERE service_id = ? ORDER BY hostname, path"
+        ))
+        .bind(service.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_err)?
+        .iter()
+        .map(domain_from_row)
+        .collect()
+    }
+
+    async fn list_by_hostname(
+        &self,
+        hostname: &Hostname,
+    ) -> Result<Vec<ServiceDomain>, RepositoryError> {
+        sqlx::query(select_domains!("WHERE hostname = ? ORDER BY path"))
+            .bind(hostname.as_str())
             .fetch_all(&self.pool)
             .await
             .map_err(map_err)?
             .iter()
             .map(domain_from_row)
             .collect()
-    }
-
-    async fn find_by_hostname(
-        &self,
-        hostname: &Hostname,
-    ) -> Result<Option<ServiceDomain>, RepositoryError> {
-        sqlx::query(select_domains!("WHERE hostname = ?"))
-            .bind(hostname.as_str())
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(map_err)?
-            .as_ref()
-            .map(domain_from_row)
-            .transpose()
     }
 
     async fn delete(&self, id: DomainId) -> Result<(), RepositoryError> {

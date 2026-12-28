@@ -42,6 +42,7 @@ use zefir_agent::remote::{
     RenewalConfig, RenewerPorts, Session, SessionConfig, SessionPorts, StreamLink, TlsDial, enroll,
     recover_interrupted,
 };
+use zefir_domain::PATH_ROUTING_CAPABILITY;
 use zefir_domain::backup::BACKUPS_CAPABILITY;
 use zefir_domain::ports::Clock;
 use zefir_domain::update::{SELF_UPDATE_CAPABILITY, Version};
@@ -369,6 +370,7 @@ async fn run(config: &AgentConfig) -> Result<()> {
         },
     ))?;
     capabilities.push(BACKUPS_CAPABILITY.to_owned());
+    capabilities.push(PATH_ROUTING_CAPABILITY.to_owned());
     let executor = Arc::new(executor);
     if enrolled {
         let renewer = renewer(config, files, &dial, &clock)?;

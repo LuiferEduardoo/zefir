@@ -234,6 +234,7 @@ pub(super) fn plain(project: &Project, name: &str) -> PlainDefinition {
         id: DomainId::generate(),
         service_id: service.id,
         hostname: Hostname::new(format!("{name}.example")).unwrap(),
+        path: None,
         created_at: Timestamp::EPOCH,
     }];
     let secrets = vec![DesiredSecret {

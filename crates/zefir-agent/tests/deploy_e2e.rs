@@ -152,6 +152,7 @@ impl Stack {
                 id: DomainId::generate(),
                 service_id: def.service.id,
                 hostname: Hostname::new(HOST).unwrap(),
+                path: None,
                 created_at: Timestamp::EPOCH,
             });
         }
@@ -205,6 +206,10 @@ struct Load {
 
 impl Load {
     fn start(https_port: u16, workers: usize) -> Self {
+        Self::on(https_port, workers, "/")
+    }
+
+    fn on(https_port: u16, workers: usize, path: &'static str) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let ok = Arc::new(AtomicU64::new(0));
         let failures = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -219,7 +224,7 @@ impl Load {
                 );
                 tokio::spawn(async move {
                     let client = https_client(https_port, HOST, true).unwrap();
-                    let url = format!("https://{HOST}:{https_port}/");
+                    let url = format!("https://{HOST}:{https_port}{path}");
                     while !stop.load(Ordering::Relaxed) {
                         match client.get(&url).send().await {
                             Ok(response) if response.status().is_success() => {
@@ -522,6 +527,102 @@ async fn the_route_keeper_restores_routes_after_caddy_loses_its_configuration() 
             shutdown.cancel();
             task.await.unwrap();
             s.manager.remove_service(&api).await.unwrap();
+        })
+        .await;
+}
+
+/// Two services on one host: a cutover of one of them switches all its paths at
+/// once and touches nothing of the other, and the order survives a redeploy of a
+/// single service and a Caddy that lost its configuration.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn services_sharing_a_host_deploy_independently() {
+    TestScope::new()
+        .run(async |scope| {
+            let v1 = scope.tag_image(WHOAMI, "app", "v1").await;
+            let v2 = scope.tag_image(WHOAMI, "app", "v2").await;
+            let s = stack(scope, Duration::from_secs(30)).await;
+            let web = s.service("web", &v1, true).await;
+            let mut api = s.service("api", &v1, true).await;
+            let path = |id, path: &str| ServiceDomain {
+                id,
+                path: Some(path.parse().unwrap()),
+                ..api.domains[0].clone()
+            };
+            api.domains = vec![
+                path(DomainId::generate(), "/backend"),
+                path(DomainId::generate(), "/hooks/in"),
+            ];
+            for def in [&api, &web] {
+                let done = s.deploy(def, &v1).await;
+                assert_eq!(done.status, DeploymentStatus::Succeeded, "{:?}", done.error);
+            }
+            let port = s.caddy.https_port;
+            let client = https_client(port, HOST, false).unwrap();
+            let served = async || {
+                let mut seen = Vec::new();
+                for path in [
+                    "/",
+                    "/backendx",
+                    "/backend",
+                    "/backend/x",
+                    "/hooks/in/1",
+                    "/hooks",
+                ] {
+                    let url = format!("https://{HOST}:{port}{path}");
+                    let response = client.get(url).send().await.unwrap();
+                    let status = response.status().as_u16();
+                    let body = response.text().await.unwrap();
+                    let name = body.lines().find_map(|l| l.strip_prefix("Name: "));
+                    seen.push(name.map_or_else(|| status.to_string(), str::to_owned));
+                }
+                seen
+            };
+            let expected = ["web", "web", "api", "api", "api", "web"];
+            wait_for_https(port, HOST, |st, _| st == 200).await;
+            assert_eq!(served().await, expected);
+
+            let loads = [
+                Load::on(port, 3, "/backend/x"),
+                Load::on(port, 3, "/hooks/in"),
+                Load::on(port, 3, "/"),
+            ];
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let done = s.deploy(&api, &v2).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(done.status, DeploymentStatus::Succeeded, "{:?}", done.error);
+            let mut containers = Vec::new();
+            for load in loads {
+                let (ok, failures, hostnames) = load.finish().await;
+                assert!(failures.is_empty(), "{failures:?}");
+                assert!(ok > 20, "only {ok} requests completed");
+                containers.push(hostnames);
+            }
+            assert_eq!(containers, [2, 2, 1], "only the api moved");
+            assert_eq!(served().await, expected);
+
+            // Caddy forgets everything; the keeper brings it back in order.
+            let workloads = Arc::new(FakeWorkloads::default());
+            *workloads.0.lock().unwrap() = vec![web.clone(), api.clone()];
+            let keeper = RouteKeeper::new(s.manager.clone(), workloads.clone());
+            let check = keeper.check().await.unwrap();
+            assert!(check.repaired.is_empty(), "{check:?}");
+            s.caddy.reset_config().await;
+            assert_eq!(keeper.check().await.unwrap().repaired.len(), 2);
+            wait_for_https(port, HOST, |st, _| st == 200).await;
+            assert_eq!(served().await, expected);
+
+            // Each one in maintenance leaves the other alone.
+            s.manager.stop_service(&web).await.unwrap();
+            assert_eq!(served().await, ["503", "503", "api", "api", "api", "503"]);
+            s.manager.start_service(&web).await.unwrap();
+            s.manager.stop_service(&api).await.unwrap();
+            assert_eq!(served().await, ["web", "web", "503", "503", "503", "web"]);
+
+            s.manager.remove_service(&api).await.unwrap();
+            assert_eq!(served().await, ["web"; 6]);
+            s.manager.remove_service(&web).await.unwrap();
+            assert_eq!(s.gateway.list_route_ids().await.unwrap(), vec![]);
         })
         .await;
 }

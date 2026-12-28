@@ -180,9 +180,8 @@ shedder reporting to the link), recovery of interrupted deployments, the
 session.
 
 1. It sends `Hello` (agent version, desired-state revisions, outbox head, and
-   its capabilities: `backups`, and `self-update` when the node runs the updater
-   units) and
-   waits for `Welcome` (which carries the Control Plane's version, the ceiling
+   its capabilities: `backups`, `path-routing`, and `self-update` when the node
+   runs the updater units) and waits for `Welcome` (which carries the Control Plane's version, the ceiling
    of `UpdateAgent`); nothing else is sent before.
 2. It flushes the outbox from its oldest entry, then sends new entries as they
    are appended (every writer uses `StreamLink::outbox`, which wakes the

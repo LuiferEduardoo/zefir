@@ -205,6 +205,7 @@ async fn a_server_build_is_deployed_behind_caddy_without_a_pull() {
                 id: DomainId::generate(),
                 service_id: def.service.id,
                 hostname: Hostname::new(HOST).unwrap(),
+                path: None,
                 created_at: Timestamp::EPOCH,
             });
             let now = SystemClock.now();

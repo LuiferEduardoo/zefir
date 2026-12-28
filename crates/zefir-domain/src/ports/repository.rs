@@ -81,23 +81,24 @@ pub trait ServiceRepository: Send + Sync {
     async fn delete(&self, id: ServiceId) -> Result<(), RepositoryError>;
 }
 
-/// Stores [`ServiceDomain`]s. Hostnames are unique across the Control Plane.
+/// Stores [`ServiceDomain`]s. A hostname with its path (or without one) is unique
+/// across the Control Plane.
 #[cfg_attr(feature = "mocks", mockall::automock)]
 #[async_trait]
 pub trait DomainRepository: Send + Sync {
-    /// Attaches a hostname to a service.
+    /// Attaches a domain to a service.
     async fn insert(&self, domain: &ServiceDomain) -> Result<(), RepositoryError>;
-    /// Lists the domains of a service, ordered by hostname.
+    /// Lists the domains of a service, ordered by hostname and path.
     async fn list_by_service(
         &self,
         service: ServiceId,
     ) -> Result<Vec<ServiceDomain>, RepositoryError>;
-    /// Finds the domain record for a hostname.
-    async fn find_by_hostname(
+    /// Lists the domains on a hostname, with any path or none, ordered by path.
+    async fn list_by_hostname(
         &self,
         hostname: &Hostname,
-    ) -> Result<Option<ServiceDomain>, RepositoryError>;
-    /// Detaches a hostname.
+    ) -> Result<Vec<ServiceDomain>, RepositoryError>;
+    /// Detaches a domain.
     async fn delete(&self, id: DomainId) -> Result<(), RepositoryError>;
 }
 

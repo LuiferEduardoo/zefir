@@ -811,7 +811,8 @@ impl ControlPlane {
         let Some(host) = &self.options.dashboard_host else {
             return Ok(Vec::new());
         };
-        let Some(domain) = self.repos.domains.find_by_hostname(host).await? else {
+        let on_host = self.repos.domains.list_by_hostname(host).await?;
+        let Some(domain) = on_host.first() else {
             return Ok(Vec::new());
         };
         let Some(service) = self.repos.services.get(domain.service_id).await? else {
@@ -835,9 +836,8 @@ impl ControlPlane {
             )));
         }
         for hostname in hostnames {
-            if let Some(owner) = self.repos.domains.find_by_hostname(hostname).await?
-                && owner.service_id != service
-            {
+            let on_host = self.repos.domains.list_by_hostname(hostname).await?;
+            if on_host.iter().any(|owner| owner.service_id != service) {
                 return Err(AppError::Conflict(format!(
                     "hostname `{hostname}` is already routed to another service"
                 )));
@@ -867,6 +867,7 @@ impl ControlPlane {
                     id: DomainId::generate(),
                     service_id: service.id,
                     hostname,
+                    path: None,
                     created_at: self.clock.now(),
                 })
                 .await?;

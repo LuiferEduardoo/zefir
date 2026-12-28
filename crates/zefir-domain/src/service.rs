@@ -7,8 +7,8 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use crate::{
-    DomainId, EnvKey, Hostname, ImageRef, Placement, ProbeSpec, ProjectId, SecretRef,
-    ServiceConnection, ServiceId, ServiceName, Timestamp, ValidationError, Volume,
+    DomainId, EnvKey, Hostname, ImageRef, Placement, ProbeSpec, ProjectId, RouteMatch, RoutePath,
+    SecretRef, ServiceConnection, ServiceId, ServiceName, Timestamp, ValidationError, Volume,
 };
 
 /// Priority of a service when the node runs out of resources (Priority Shedding, M4).
@@ -405,7 +405,7 @@ impl Service {
         if let Some(foreign) = domains.iter().find(|d| d.service_id != self.id) {
             return Err(ValidationError::new(
                 "domain",
-                foreign.hostname.as_str(),
+                foreign.route_match().to_string(),
                 "belongs to another service",
             ));
         }
@@ -413,17 +413,31 @@ impl Service {
     }
 }
 
-/// A hostname routed to a service.
+/// A hostname, or a path of it, routed to a service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceDomain {
     /// Identifier.
     pub id: DomainId,
     /// Target service; must be [`Exposure::Public`].
     pub service_id: ServiceId,
-    /// The routed hostname, unique across the Control Plane.
+    /// The routed hostname, unique together with `path` across the Control
+    /// Plane.
     pub hostname: Hostname,
+    /// The path below the hostname; `None` routes the whole host.
+    pub path: Option<RoutePath>,
     /// Creation time.
     pub created_at: Timestamp,
+}
+
+impl ServiceDomain {
+    /// What the domain matches.
+    #[must_use]
+    pub fn route_match(&self) -> RouteMatch {
+        RouteMatch {
+            host: self.hostname.clone(),
+            path: self.path.clone(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -531,6 +545,7 @@ mod tests {
             id: DomainId::generate(),
             service_id: svc.id,
             hostname: Hostname::new("api.example.com").unwrap(),
+            path: None,
             created_at: Timestamp::EPOCH,
         };
         assert!(svc.validate_domains(std::slice::from_ref(&domain)).is_err());

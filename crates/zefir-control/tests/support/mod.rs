@@ -334,6 +334,7 @@ impl CpDb {
             id: DomainId::generate(),
             service_id: definition.service.id,
             hostname: Hostname::new(format!("{name}.example")).unwrap(),
+            path: None,
             created_at: Timestamp::EPOCH,
         }];
         definition.validate().unwrap();

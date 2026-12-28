@@ -21,7 +21,9 @@ use zefir_domain::ports::{
     NetworkSpec, ProxyGateway, ProxyRoute, RouteId, RouteTarget, RuntimeError, Upstream,
 };
 use zefir_domain::routing::{ExpectedRoute, RouteRepair};
-use zefir_domain::{Exposure, ProjectName, ServiceId, ServiceInstance, ValidationError};
+use zefir_domain::{
+    Exposure, ProjectName, ServiceDomain, ServiceId, ServiceInstance, ValidationError,
+};
 
 use crate::{AgentError, ServiceDefinition};
 
@@ -522,7 +524,7 @@ impl ServiceManager {
     ) -> Result<ProxyRoute, AgentError> {
         Ok(ProxyRoute::new(
             self.route_id(def)?,
-            def.domains.iter().map(|d| d.hostname.clone()),
+            def.domains.iter().map(ServiceDomain::route_match),
             target,
         ))
     }

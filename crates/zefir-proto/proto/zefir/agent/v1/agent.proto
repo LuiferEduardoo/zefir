@@ -196,10 +196,15 @@ message ServiceDefinition {
   Project project = 1;
   // The service.
   Service service = 2;
-  // Hostnames routed to the service (public services only).
+  // Whole hostnames routed to the service (public services only).
   repeated ServiceDomain domains = 3;
   // The resolved secret for every key the service references.
   repeated Secret secrets = 4;
+  // Paths of hostnames routed to the service. Apart from `domains` on purpose:
+  // an agent without the `path-routing` capability ignores this field, so it
+  // does not serve them; a path inside `ServiceDomain` would make it route the
+  // whole host.
+  repeated ServicePathDomain path_domains = 5;
 }
 
 // A project (`zefir_domain::Project`).
@@ -343,7 +348,8 @@ message ProbeSpec {
   uint32 unhealthy_threshold = 7;
 }
 
-// A hostname routed to a service (`zefir_domain::ServiceDomain`).
+// A whole hostname routed to a service (`zefir_domain::ServiceDomain` without a
+// path).
 message ServiceDomain {
   // Domain id.
   string id = 1;
@@ -353,6 +359,21 @@ message ServiceDomain {
   string hostname = 3;
   // Creation time.
   int64 created_at = 4;
+}
+
+// A path of a hostname routed to a service (`zefir_domain::ServiceDomain` with a
+// path).
+message ServicePathDomain {
+  // Domain id.
+  string id = 1;
+  // Service id.
+  string service_id = 2;
+  // Hostname.
+  string hostname = 3;
+  // Path, such as `/api`. Required.
+  string path = 4;
+  // Creation time.
+  int64 created_at = 5;
 }
 
 // A secret with its plaintext value (`zefir_domain::DesiredSecret`). Never

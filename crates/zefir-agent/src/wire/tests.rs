@@ -101,12 +101,22 @@ fn definition() -> PlainDefinition {
     let project = project();
     let service = service(&project);
     PlainDefinition {
-        domains: vec![ServiceDomain {
-            id: DomainId::generate(),
-            service_id: service.id,
-            hostname: Hostname::new("api.example.com").unwrap(),
-            created_at: ts(3),
-        }],
+        domains: vec![
+            ServiceDomain {
+                id: DomainId::generate(),
+                service_id: service.id,
+                hostname: Hostname::new("api.example.com").unwrap(),
+                path: None,
+                created_at: ts(3),
+            },
+            ServiceDomain {
+                id: DomainId::generate(),
+                service_id: service.id,
+                hostname: Hostname::new("example.com").unwrap(),
+                path: Some("/api".parse().unwrap()),
+                created_at: ts(4),
+            },
+        ],
         secrets: vec![
             DesiredSecret {
                 scope: SecretScope::Project(project.id),
@@ -455,6 +465,26 @@ where
 {
     let expected = format!("{value:?}");
     assert_eq!(format!("{:?}", through_the_wire(value)), expected);
+}
+
+/// What an agent older than path domains decodes: field 5 is unknown to it, so
+/// it must not find a path domain anywhere else.
+#[test]
+fn an_older_agent_sees_no_domain_for_a_path() {
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct OldDefinition {
+        #[prost(message, repeated, tag = "3")]
+        domains: Vec<OldDomain>,
+    }
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct OldDomain {
+        #[prost(string, tag = "3")]
+        hostname: String,
+    }
+    let bytes = definition().into_proto().encode_to_vec();
+    let old = OldDefinition::decode(bytes.as_slice()).unwrap();
+    let hosts: Vec<_> = old.domains.iter().map(|d| d.hostname.as_str()).collect();
+    assert_eq!(hosts, ["api.example.com"]);
 }
 
 #[test]
@@ -1176,7 +1206,7 @@ fn unspecified_and_unknown_enum_values_are_rejected() {
 #[test]
 fn invalid_identifiers_and_names_are_rejected() {
     type Corrupt = fn(&mut pb::ServiceDefinition);
-    let cases: [(&str, Corrupt); 6] = [
+    let cases: [(&str, Corrupt); 8] = [
         ("project.id", |p| {
             p.project.as_mut().unwrap().id = "not-a-uuid".to_owned();
         }),
@@ -1195,6 +1225,13 @@ fn invalid_identifiers_and_names_are_rejected() {
         }),
         ("domain.hostname", |p| {
             p.domains[0].hostname = "localhost".to_owned();
+        }),
+        ("path_domain.path", |p| {
+            p.path_domains[0].path = "/a*".to_owned();
+        }),
+        // Never the whole host.
+        ("path_domain.path", |p| {
+            p.path_domains[0].path.clear();
         }),
         ("secret.key", |p| p.secrets[0].key = "BAD-KEY".to_owned()),
     ];

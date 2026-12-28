@@ -6,6 +6,10 @@ use std::str::FromStr;
 
 use crate::{Hostname, ValidationError};
 
+/// The capability an agent advertises in its `Hello` when it can route domains
+/// with a path. An older agent ignores them: it would not serve them at all.
+pub const PATH_ROUTING_CAPABILITY: &str = "path-routing";
+
 /// The path prefix of a domain such as `shop.example/api`: `/api` stands for
 /// `/api` itself and everything below `/api/`, never for `/apix`.
 ///

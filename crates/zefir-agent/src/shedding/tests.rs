@@ -181,6 +181,7 @@ impl Harness {
             id: DomainId::generate(),
             service_id: def.service.id,
             hostname: Hostname::new(format!("{name}.example.com")).unwrap(),
+            path: None,
             created_at: Timestamp::EPOCH,
         });
         let container = format!("zefir-shop--{name}-1");

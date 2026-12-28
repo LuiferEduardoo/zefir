@@ -293,6 +293,14 @@ node the placement selects, all of the same release, running in parallel.
 A service published on several nodes needs DNS round-robin or a load balancer
 in front of them; ACME HTTP-01 only succeeds on the node its domain points to.
 
+### Domains with a path
+
+An agent that can route a domain with a path (`shop.example/api`) announces the
+`path-routing` capability. Those domains travel apart from the whole hostnames,
+in the protocol (`ServiceDefinition.path_domains`) and in the desired state the
+agent stores, so an older agent ignores them: it does not serve the path, and
+never routes the whole hostname instead.
+
 ## Per-node routes
 
 `GET /api/v1/nodes` lists the fleet (status, agent version, tags, certificate

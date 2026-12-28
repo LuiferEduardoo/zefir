@@ -99,11 +99,26 @@ struct DomainDto {
     created_at: i64,
 }
 
+/// A domain with a path.
+#[derive(Serialize, Deserialize)]
+struct PathDomainDto {
+    id: String,
+    hostname: String,
+    path: String,
+    created_at: i64,
+}
+
 #[derive(Serialize, Deserialize)]
 struct SpecDto {
     project: ProjectDto,
     service: ServiceDto,
+    /// Domains for whole hosts.
     domains: Vec<DomainDto>,
+    /// Domains with a path, apart so that an older agent reading this file (after
+    /// a downgrade) ignores them instead of routing the whole host. Absent in
+    /// specs stored before paths existed.
+    #[serde(default)]
+    path_domains: Vec<PathDomainDto>,
 }
 
 fn probe_dto(probe: &ProbeSpec) -> Result<ProbeDto, RepositoryError> {
@@ -180,10 +195,23 @@ fn spec_json(spec: &DesiredSpec) -> Result<String, RepositoryError> {
         domains: spec
             .domains
             .iter()
+            .filter(|d| d.path.is_none())
             .map(|d| DomainDto {
                 id: d.id.to_string(),
                 hostname: d.hostname.as_str().to_owned(),
                 created_at: d.created_at.as_millis(),
+            })
+            .collect(),
+        path_domains: spec
+            .domains
+            .iter()
+            .filter_map(|d| {
+                Some(PathDomainDto {
+                    id: d.id.to_string(),
+                    hostname: d.hostname.as_str().to_owned(),
+                    path: d.path.as_ref()?.to_string(),
+                    created_at: d.created_at.as_millis(),
+                })
             })
             .collect(),
     };
@@ -247,18 +275,25 @@ fn spec_from(json: &str, revision: i64) -> Result<DesiredSpec, RepositoryError> 
         created_at: Timestamp::from_millis(s.created_at),
         updated_at: Timestamp::from_millis(s.updated_at),
     };
-    let domains = dto
-        .domains
-        .into_iter()
-        .map(|d| {
-            Ok(ServiceDomain {
-                id: field(&d.id)?,
-                service_id: service.id,
-                hostname: field(&d.hostname)?,
-                created_at: Timestamp::from_millis(d.created_at),
-            })
+    let hosts = dto.domains.into_iter().map(|d| {
+        Ok(ServiceDomain {
+            id: field(&d.id)?,
+            service_id: service.id,
+            hostname: field(&d.hostname)?,
+            path: None,
+            created_at: Timestamp::from_millis(d.created_at),
         })
-        .collect::<Result<_, RepositoryError>>()?;
+    });
+    let paths = dto.path_domains.into_iter().map(|d| {
+        Ok(ServiceDomain {
+            id: field(&d.id)?,
+            service_id: service.id,
+            hostname: field(&d.hostname)?,
+            path: Some(field(&d.path)?),
+            created_at: Timestamp::from_millis(d.created_at),
+        })
+    });
+    let domains = hosts.chain(paths).collect::<Result<_, RepositoryError>>()?;
     Ok(DesiredSpec {
         project,
         service,
