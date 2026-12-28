@@ -193,11 +193,11 @@ async fn a_route_to_the_wrong_colour_or_hosts_is_replaced() {
 
     // Someone pointed it at the previous colour.
     h.proxy
-        .upsert_route(&ProxyRoute {
-            id: id.clone(),
-            hosts: vec![Hostname::new("api.example.com").unwrap()],
-            target: to("zefir-shop--api-blue"),
-        })
+        .upsert_route(&ProxyRoute::new(
+            id.clone(),
+            [Hostname::new("api.example.com").unwrap()],
+            to("zefir-shop--api-blue"),
+        ))
         .await
         .unwrap();
     let check = h.keeper.check().await.unwrap();
@@ -214,12 +214,12 @@ async fn a_route_to_the_wrong_colour_or_hosts_is_replaced() {
         .unwrap()
         .get_mut(&id)
         .unwrap()
-        .hosts
-        .push(Hostname::new("old.example.com").unwrap());
+        .matches
+        .push(Hostname::new("old.example.com").unwrap().into());
     h.keeper.check().await.unwrap();
     assert_eq!(
-        h.proxy.route(id.as_str()).unwrap().hosts,
-        [Hostname::new("api.example.com").unwrap()]
+        h.proxy.route(id.as_str()).unwrap().matches,
+        [Hostname::new("api.example.com").unwrap().into()]
     );
 }
 
@@ -241,16 +241,16 @@ async fn a_service_without_a_route_loses_a_stale_one() {
 #[tokio::test]
 async fn routes_of_unknown_services_are_left_alone() {
     let h = harness();
-    let orphan = ProxyRoute {
-        id: route_id("gone"),
-        hosts: vec![Hostname::new("gone.example.com").unwrap()],
-        target: to("zefir-shop--gone-1"),
-    };
-    let dashboard = ProxyRoute {
-        id: RouteId::new("zefir-dashboard").unwrap(),
-        hosts: vec![Hostname::new("zefir.example.com").unwrap()],
-        target: to("control"),
-    };
+    let orphan = ProxyRoute::new(
+        route_id("gone"),
+        [Hostname::new("gone.example.com").unwrap()],
+        to("zefir-shop--gone-1"),
+    );
+    let dashboard = ProxyRoute::new(
+        RouteId::new("zefir-dashboard").unwrap(),
+        [Hostname::new("zefir.example.com").unwrap()],
+        to("control"),
+    );
     h.proxy.upsert_route(&orphan).await.unwrap();
     h.proxy.upsert_route(&dashboard).await.unwrap();
     let api = public(&project(), "api");
@@ -336,11 +336,11 @@ async fn a_repair_is_dropped_when_a_deployment_starts_after_planning() {
     let api = public(&project(), "api");
     let epochs = h.manager.route_epochs();
     let _deploying = h.manager.begin_deploy(&api);
-    let repair = RouteRepair::Create(ProxyRoute {
-        id: route_id("api"),
-        hosts: vec![Hostname::new("api.example.com").unwrap()],
-        target: RouteTarget::Maintenance,
-    });
+    let repair = RouteRepair::Create(ProxyRoute::new(
+        route_id("api"),
+        [Hostname::new("api.example.com").unwrap()],
+        RouteTarget::Maintenance,
+    ));
     assert!(
         !h.manager
             .repair_route(api.service.id, &epochs, &repair)

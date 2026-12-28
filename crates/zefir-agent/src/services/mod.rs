@@ -522,7 +522,7 @@ impl ServiceManager {
     ) -> Result<ProxyRoute, AgentError> {
         Ok(ProxyRoute::new(
             self.route_id(def)?,
-            def.domains.iter().map(|d| d.hostname.clone()).collect(),
+            def.domains.iter().map(|d| d.hostname.clone()),
             target,
         ))
     }

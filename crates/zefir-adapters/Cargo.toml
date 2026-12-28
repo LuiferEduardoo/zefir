@@ -88,6 +88,7 @@ tokio = { workspace = true, optional = true, features = ["fs", "net"] }
 tokio-util = { workspace = true, optional = true, features = ["io"] }
 
 [dev-dependencies]
+proptest.workspace = true
 axum.workspace = true
 base64.workspace = true
 reqwest.workspace = true

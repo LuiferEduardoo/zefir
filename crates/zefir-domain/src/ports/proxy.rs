@@ -7,7 +7,7 @@ use std::num::NonZeroU16;
 use async_trait::async_trait;
 use thiserror::Error;
 
-use crate::{Hostname, ValidationError};
+use crate::{RouteMatch, ValidationError};
 
 /// The stable identifier of a route in the proxy (Caddy's `@id`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -85,32 +85,41 @@ pub enum RouteTarget {
     Maintenance,
 }
 
-/// A host-based route to a service.
+/// The route to a service: everything its domains match goes to its target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyRoute {
     /// Stable route id.
     pub id: RouteId,
-    /// Hostnames matched by the route (at least one), exact ones before
-    /// wildcards and then by name (see [`Self::new`]).
-    pub hosts: Vec<Hostname>,
+    /// What the route matches (at least one), most specific first (see
+    /// [`Self::new`]).
+    pub matches: Vec<RouteMatch>,
     /// What to do with matching requests.
     pub target: RouteTarget,
 }
 
 impl ProxyRoute {
-    /// A route with its hosts in the order they are compared and written, so
-    /// two routes for the same hosts are equal.
+    /// A route with its matches (or whole hosts) in the order they are compared
+    /// and written, so two routes that match the same are equal.
     #[must_use]
-    pub fn new(id: RouteId, mut hosts: Vec<Hostname>, target: RouteTarget) -> Self {
-        hosts.sort_by(|a, b| (a.is_wildcard(), a).cmp(&(b.is_wildcard(), b)));
-        Self { id, hosts, target }
+    pub fn new<M: Into<RouteMatch>>(
+        id: RouteId,
+        matches: impl IntoIterator<Item = M>,
+        target: RouteTarget,
+    ) -> Self {
+        let mut matches: Vec<RouteMatch> = matches.into_iter().map(Into::into).collect();
+        matches.sort();
+        Self {
+            id,
+            matches,
+            target,
+        }
     }
 
     /// Checks the route is routable.
     ///
     /// # Errors
     ///
-    /// Returns a [`ValidationError`] if there are no hosts, duplicate hosts, or an
+    /// Returns a [`ValidationError`] if there are no matches, repeated ones, or an
     /// empty upstream list.
     pub fn validate(&self) -> Result<(), ValidationError> {
         let err = |reason: &str| {
@@ -120,11 +129,11 @@ impl ProxyRoute {
                 reason,
             ))
         };
-        if self.hosts.is_empty() {
+        if self.matches.is_empty() {
             return err("must match at least one host");
         }
-        if self.hosts.iter().collect::<BTreeSet<_>>().len() != self.hosts.len() {
-            return err("hosts must be unique");
+        if self.matches.iter().collect::<BTreeSet<_>>().len() != self.matches.len() {
+            return err("hosts and paths must be unique");
         }
         if matches!(&self.target, RouteTarget::Upstreams(u) if u.is_empty()) {
             return err("must have at least one upstream");
@@ -238,12 +247,12 @@ pub trait ProxyGateway: Send + Sync {
 mod tests {
     use super::*;
 
-    fn route(hosts: &[&str], target: RouteTarget) -> ProxyRoute {
-        ProxyRoute {
-            id: RouteId::new("zefir-svc-shop--api").unwrap(),
-            hosts: hosts.iter().map(|h| Hostname::new(h).unwrap()).collect(),
+    fn route(matches: &[&str], target: RouteTarget) -> ProxyRoute {
+        ProxyRoute::new(
+            RouteId::new("zefir-svc-shop--api").unwrap(),
+            matches.iter().map(|m| m.parse::<RouteMatch>().unwrap()),
             target,
-        }
+        )
     }
 
     #[test]
@@ -255,14 +264,10 @@ mod tests {
     }
 
     #[test]
-    fn hosts_have_one_order() {
-        let host = |h: &str| Hostname::new(h).unwrap();
-        let route = ProxyRoute::new(
-            RouteId::new("zefir-svc-shop--api").unwrap(),
-            vec![host("*.a.com"), host("b.com"), host("a.com")],
-            RouteTarget::Maintenance,
-        );
-        assert_eq!(route.hosts, [host("a.com"), host("b.com"), host("*.a.com")]);
+    fn matches_have_one_order() {
+        let route = route(&["*.a.com", "a.com", "b.com/api"], RouteTarget::Maintenance);
+        let printed: Vec<String> = route.matches.iter().map(ToString::to_string).collect();
+        assert_eq!(printed, ["b.com/api", "a.com", "*.a.com"]);
     }
 
     #[test]
@@ -287,6 +292,14 @@ mod tests {
             )
             .validate()
             .is_err()
+        );
+        assert!(
+            route(
+                &["a.example.com", "a.example.com/api"],
+                RouteTarget::Maintenance
+            )
+            .validate()
+            .is_ok()
         );
         assert!(
             route(&["a.example.com"], RouteTarget::Upstreams(vec![]))

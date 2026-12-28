@@ -142,7 +142,24 @@ Each service with domains gets a route, identified by `@id`:
 }
 ```
 
-When a service is stopped (or shed, M4) its first handler becomes a maintenance
+A service that matches several paths, or both exact and wildcard hosts, gets one
+Caddy route for each of those groups, all with the same handler: they stand in
+different places of the [order](#order). The first keeps the `@id` above and the
+others add `:1`, `:2`…:
+
+```json
+{
+  "@id": "zefir-svc-shop--api:1",
+  "match": [{ "host": ["shop.example"], "path": ["/api", "/api/*"] }],
+  "handle": [{ "handler": "reverse_proxy", "upstreams": [{ "dial": "zefir-shop--api:8080" }] }],
+  "terminal": true
+}
+```
+
+All of them are written in the same request, so a cutover switches every path of
+a service at once.
+
+When a service is stopped (or shed, M4) the first handler of its routes becomes a maintenance
 response: `static_response` with status `503`, `Retry-After: 30`.
 
 | Operation | Admin API calls |
@@ -161,15 +178,14 @@ times), so nobody's change is lost.
 Caddy uses the first route that matches, so every write puts the whole list in
 this order, whatever service was deployed last:
 
-1. service routes for exact hostnames;
+1. service routes for exact hostnames, longer paths first and the whole host last;
 2. every route that is not a service's (the dashboard, a migration's fallback,
    your own), in the order they have;
-3. service routes for wildcard hostnames.
+3. service routes for wildcard hostnames, in the same way.
 
-So `api.example.com` wins over `*.example.com`, and a service on `*.example.com`
-never receives the traffic of the dashboard's host. A service with both kinds of
-hostname gets a second Caddy route, `zefir-svc-shop--api:1`, with the same
-handler. Routes whose `@id` does not start with the managed prefix are never
+So `/api/v2` wins over `/api`, `api.example.com` wins over `*.example.com`
+whatever their paths, and a service on `*.example.com` never receives the
+traffic of the dashboard's host. Routes whose `@id` does not start with the managed prefix are never
 listed, modified or removed, but one you add for a hostname of a service is only
 reached if that service has no route for it.
 

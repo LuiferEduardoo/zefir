@@ -11,8 +11,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use zefir_adapters::caddy::{AdminEndpoint, CaddyConfig, CaddyGateway, HostRoute, RouteChange};
-use zefir_domain::Hostname;
 use zefir_domain::ports::{ProxyError, ProxyGateway, ProxyRoute, RouteId, RouteTarget, Upstream};
+use zefir_domain::{Hostname, RouteMatch};
 
 const ROUTES: &str = "/config/apps/http/servers/zefir/routes";
 
@@ -113,7 +113,7 @@ fn up(container: &str) -> Vec<Upstream> {
 fn route(name: &str, hosts: &[&str]) -> ProxyRoute {
     ProxyRoute::new(
         id(name),
-        hosts.iter().map(|h| Hostname::new(h).unwrap()).collect(),
+        hosts.iter().map(|h| h.parse::<RouteMatch>().unwrap()),
         RouteTarget::Upstreams(up(name)),
     )
 }
@@ -157,7 +157,7 @@ async fn it_gives_up_when_others_win_every_time() {
 #[tokio::test]
 async fn nothing_is_sent_when_nothing_changes() {
     let (caddy, gateway) = Caddy::start(Some(vec![])).await;
-    let api = route("api", &["a.test", "*.b.test"]);
+    let api = route("api", &["a.test", "a.test/api"]);
     gateway.upsert_route(&api).await.unwrap();
     gateway.upsert_route(&api).await.unwrap();
     gateway
@@ -171,11 +171,12 @@ async fn nothing_is_sent_when_nothing_changes() {
 #[tokio::test]
 async fn every_part_of_a_service_switches_in_one_write() {
     let (caddy, gateway) = Caddy::start(Some(vec![])).await;
-    let mut api = route("api", &["a.test", "*.b.test"]);
+    let mut api = route("api", &["a.test", "a.test/api"]);
     gateway.upsert_route(&api).await.unwrap();
     assert_eq!(
         caddy.ids(),
-        ["zefir-svc-shop--api", "zefir-svc-shop--api:1"]
+        ["zefir-svc-shop--api:1", "zefir-svc-shop--api"],
+        "the path before the whole host"
     );
     gateway
         .switch_upstreams(&id("api"), &up("green"))
