@@ -33,7 +33,7 @@ webhook requires a principal, either:
 
 - a **session** (the dashboard): the `__Host-zefir_session` cookie (or
   `zefir_session` when `auth.cookie_secure = false`) set by `login`/`setup`;
-  sessions act with every scope. Mutating requests also need the
+  sessions act with the scope of their user's [role](#users). Mutating requests also need the
   [CSRF token](#csrf).
 - an **API token** (CLI, scripts):
 
@@ -47,15 +47,16 @@ webhook requires a principal, either:
 
 ### Scopes
 
-Tokens carry one or more scopes. Each scope includes the ones before it:
+Tokens carry one or more scopes, and a user's role is one of them. Each scope
+includes the ones before it:
 
 | Scope | Allows |
 |---|---|
 | `read` | Every `GET` except the admin listings below, including `/events`, logs and `/nodes` |
-| `deploy` | `read` + `POST …/deployments`, `…/rollback`, `…/start`, `…/stop`, `…/restart` |
+| `deploy` | `read` + `POST …/deployments`, `…/builds`, `…/rollback`, `…/start`, `…/stop`, `…/restart` |
 | `admin` | Everything: catalog, secrets, registry credentials, webhook secrets, alert channels, shedding (of every node), nodes (tags, revocation, enrollment tokens), tokens, users, `GET /tokens`, `GET /users`, `GET /audit` |
 
-A request whose token lacks the scope gets `403 {"error": "insufficient scope: <scope> required"}`.
+A request whose token or user lacks the scope gets `403 {"error": "insufficient scope: <scope> required"}`.
 Tokens created before scopes existed were migrated to `admin`.
 
 ### CSRF
@@ -88,7 +89,7 @@ A session response / principal:
 ```json
 {
   "kind": "user",                       // or "token"
-  "user": { "id": "…", "username": "admin", "created_at": 1767225600000 },
+  "user": { "id": "…", "username": "admin", "role": "admin", "created_at": 1767225600000 },
   "token": null,                        // {"id", "name"} for tokens
   "scopes": ["admin"],
   "csrf_token": "…",                    // sessions only
@@ -122,14 +123,21 @@ username's counter.
 
 ### Users
 
-Every user is an administrator (sessions have every scope).
+Each user has one **role**, the [scope](#scopes) their sessions hold: `read`
+(Viewer in the dashboard), `deploy` (Operator) or `admin` (Administrator). Roles
+are global: there are no per-project permissions.
 
 | Method | Path | Scope | Body | Response |
 |---|---|---|---|---|
-| `GET` | `/users` | `admin` | | `200` `[{"id", "username", "created_at", "updated_at"}]` |
-| `POST` | `/users` | `admin` | `{"username", "password"}` | `201` user |
-| `DELETE` | `/users/{id}` | `admin` | | `204`; `409` for yourself or the last user; revokes their sessions and tokens |
+| `GET` | `/users` | `admin` | | `200` `[{"id", "username", "role", "created_at", "updated_at"}]` |
+| `POST` | `/users` | `admin` | `{"username", "password", "role"?}` | `201` user; `role` defaults to `admin` |
+| `PATCH` | `/users/{id}` | `admin` | `{"role"}` | `200` user; `409` for yourself or the last administrator |
+| `DELETE` | `/users/{id}` | `admin` | | `204`; `409` for yourself or the last administrator; revokes their sessions and tokens |
 | `PUT` | `/users/me/password` | session | `{"current_password", "new_password"}` | `204`; revokes the user's other sessions |
+
+A role change applies from the user's next request, to the sessions already open
+and to the [API tokens](#api-tokens) they own. The first user is always an
+administrator.
 
 Usernames are 1-64 characters of `[A-Za-z0-9._-]`; passwords 12-1024 characters.
 Passwords are hashed with Argon2id. A wrong `current_password` is `400` and counts
@@ -148,6 +156,9 @@ A token: `{"id", "name", "scopes", "created_at", "expires_at", "last_used_at",
 `scopes` must not be empty and `ttl_days` is `1`-`3650` (no expiry when omitted). A
 token created with another token belongs to that token's user, so deleting the user
 revokes both.
+A token never exceeds its user's current role: with a user lowered to `read`, their
+`deploy` token can only read (its `scopes` still list what it was created with, and
+work again if the role is restored). Tokens without a user are not limited.
 Only the SHA-256 of a token is stored. On the server:
 
 ```bash

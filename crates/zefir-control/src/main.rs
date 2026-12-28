@@ -129,12 +129,15 @@ enum TokenCommand {
 
 #[derive(Debug, Subcommand)]
 enum UserCommand {
-    /// Creates a dashboard user (an administrator). The password is prompted for
-    /// on the terminal.
+    /// Creates a dashboard user. The password is prompted for on the terminal.
     Create {
         /// Login name (letters, digits, `.`, `_`, `-`).
         #[arg(long)]
         username: String,
+        /// What the user may do: `read` (viewer), `deploy` (operator) or `admin`.
+        /// The first user must be an `admin`.
+        #[arg(long, value_name = "ROLE", default_value = "admin", value_parser = parse_scope)]
+        role: Scope,
         /// Read the password from the first line of stdin instead of prompting.
         #[arg(long)]
         password_stdin: bool,
@@ -259,6 +262,7 @@ async fn main() -> Result<()> {
             command:
                 UserCommand::Create {
                     username,
+                    role,
                     password_stdin,
                 },
         } => {
@@ -269,11 +273,11 @@ async fn main() -> Result<()> {
             let app = control_plane(&config, &pool, master_key(&config)?)?
                 .with_setup_token_sink(Arc::new(SetupTokenFile::in_data_dir(&config.data_dir)));
             let user = app
-                .create_user(&username, SecretValue::new(password.as_bytes()))
+                .create_user(&username, SecretValue::new(password.as_bytes()), role)
                 .await?;
             app.record(cli_event(
                 "user.create",
-                json!({ "id": user.id.to_string(), "username": user.username.as_str() }),
+                json!({ "id": user.id.to_string(), "username": user.username.as_str(), "role": user.role.as_str() }),
             ))
             .await;
             info!(user = %user.username, id = %user.id, "user created");

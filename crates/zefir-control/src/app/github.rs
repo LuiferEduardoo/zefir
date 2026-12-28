@@ -20,7 +20,7 @@ use zefir_domain::ports::{
 };
 use zefir_domain::{
     AppSecretKind, BranchName, Build, BuildTrigger, CommitInfo, CommitSha, DELIVERY_TTL, GithubApp,
-    GithubAppId, GithubInstallation, GithubState, RepositoryName, STATE_TTL, StatePurpose,
+    GithubAppId, GithubInstallation, GithubState, RepositoryName, STATE_TTL, Scope, StatePurpose,
     github_app_name, validate_github_login,
 };
 
@@ -203,7 +203,7 @@ impl ControlPlane {
     }
 
     /// Consumes a state: it must exist, be for `purpose`, be unexpired, and
-    /// its session must still be active.
+    /// its session must still be active and its user an administrator.
     async fn take_state(
         &self,
         state: &str,
@@ -232,6 +232,16 @@ impl ControlPlane {
             });
         if !active {
             return Err(reject("the session that started it has ended"));
+        }
+        // The flows need an administrator, who may have been demoted since.
+        let admin = self
+            .repos
+            .users
+            .get(stored.user_id)
+            .await?
+            .is_some_and(|user| user.role == Scope::Admin);
+        if !admin {
+            return Err(reject("its user is no longer an administrator"));
         }
         Ok(stored)
     }

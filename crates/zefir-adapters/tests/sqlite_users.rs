@@ -23,6 +23,7 @@ fn user(name: &str) -> User {
         id: UserId::generate(),
         username: Username::new(name).unwrap(),
         password_hash: format!("$argon2id$hash-of-{name}"),
+        role: Scope::Admin,
         created_at: Timestamp::from_millis(1),
         updated_at: Timestamp::from_millis(1),
     }
@@ -86,7 +87,16 @@ async fn users_crud_and_username_conflicts() {
     repo.set_password(bob.id, "$argon2id$new", Timestamp::from_millis(9))
         .await
         .unwrap();
+    repo.set_role(bob.id, Scope::Deploy, Timestamp::from_millis(9))
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.set_role(UserId::generate(), Scope::Read, Timestamp::EPOCH)
+            .await,
+        Err(RepositoryError::NotFound { entity: "user", .. })
+    ));
     let updated = repo.get(bob.id).await.unwrap().unwrap();
+    assert_eq!(updated.role, Scope::Deploy);
     assert_eq!(updated.password_hash, "$argon2id$new");
     assert_eq!(updated.updated_at, Timestamp::from_millis(9));
     assert_eq!(updated.created_at, bob.created_at);
@@ -402,6 +412,34 @@ async fn migration_grants_admin_to_unscoped_tokens_and_keeps_audit_rows() {
     );
     let next = audit.record(&entry("later", 50)).await.unwrap();
     assert!(next > 7, "ids keep increasing after the rebuild");
+}
+
+#[tokio::test]
+async fn users_created_before_roles_stay_administrators() {
+    let pool = control_at(19).await;
+    let id = UserId::generate();
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, created_at, updated_at) \
+         VALUES (?, 'old', 'x', 1, 1)",
+    )
+    .bind(id.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::migrate!("./migrations/control")
+        .run(&pool)
+        .await
+        .unwrap();
+    let user = SqliteUserRepository::new(pool.clone())
+        .get(id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(user.role, Scope::Admin);
+    let unknown = sqlx::query("UPDATE users SET role = 'root'")
+        .execute(&pool)
+        .await;
+    assert!(unknown.is_err());
 }
 
 #[tokio::test]

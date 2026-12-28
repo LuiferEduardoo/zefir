@@ -158,6 +158,7 @@ fn user_json(user: &User) -> Value {
     json!({
         "id": user.id.to_string(),
         "username": user.username.as_str(),
+        "role": user.role.as_str(),
         "created_at": user.created_at.as_millis(),
     })
 }

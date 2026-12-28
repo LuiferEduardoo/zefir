@@ -75,10 +75,7 @@ pub(super) async fn create_enroll_token(
         |Json(body)| body,
     );
     // A token created by an API token belongs to that token's user (if any).
-    let created_by = match &principal {
-        Principal::Session { user, .. } => Some(user.id),
-        Principal::Token(token) => token.user_id,
-    };
+    let created_by = principal.user_id();
     let created = app
         .create_enroll_token(NewEnrollToken {
             node_name: body.name,

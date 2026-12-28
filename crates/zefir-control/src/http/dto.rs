@@ -783,6 +783,7 @@ impl From<&NodeDetail> for NodeDetailDto {
 pub struct UserDto {
     pub id: String,
     pub username: String,
+    pub role: &'static str,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -792,6 +793,7 @@ impl From<&User> for UserDto {
         Self {
             id: u.id.to_string(),
             username: u.username.to_string(),
+            role: u.role.as_str(),
             created_at: u.created_at.as_millis(),
             updated_at: u.updated_at.as_millis(),
         }

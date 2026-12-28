@@ -238,7 +238,10 @@ fn admin_routes(svc: &str) -> Router<AppState> {
         .route("/nodes/{node}/shedding/pause", post(shedding::node_pause))
         .route("/nodes/{node}/shedding/resume", post(shedding::node_resume))
         .route("/users", get(admin::list_users).post(admin::create_user))
-        .route("/users/{id}", delete(admin::delete_user))
+        .route(
+            "/users/{id}",
+            patch(admin::update_user).delete(admin::delete_user),
+        )
         .route("/tokens", get(admin::list_tokens).post(admin::create_token))
         .route("/tokens/{id}", delete(admin::delete_token))
         .route(

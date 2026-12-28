@@ -75,6 +75,7 @@ pub fn action_for(method: &Method, route: &str) -> String {
         ("POST", "/auth/logout", _) => "auth.logout",
         ("DELETE", "/auth/sessions/{id}", _) => "session.revoke",
         ("POST", "/users", _) => "user.create",
+        ("PATCH", "/users/{id}", _) => "user.update",
         ("DELETE", "/users/{id}", _) => "user.delete",
         ("PUT", "/users/me/password", _) => "user.password_change",
         ("POST", "/tokens", _) => "token.create",
@@ -155,6 +156,25 @@ pub(super) async fn audit_log(
 pub(super) struct UserBody {
     username: String,
     password: String,
+    /// `admin` when absent, as before roles existed.
+    role: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct UserPatch {
+    role: String,
+}
+
+fn parse_role(role: &str) -> Result<Scope, ApiError> {
+    role.parse().map_err(|_| {
+        AppError::from(ValidationError::new(
+            "role",
+            role,
+            "must be read, deploy or admin",
+        ))
+        .into()
+    })
 }
 
 #[derive(Deserialize)]
@@ -174,10 +194,24 @@ pub(super) async fn create_user(
     State(app): State<AppState>,
     Json(body): Json<UserBody>,
 ) -> ApiResult<(StatusCode, Json<UserDto>)> {
+    let role = body.role.as_deref().map_or(Ok(Scope::Admin), parse_role)?;
     let user = app
-        .create_user(&body.username, SecretValue::new(body.password))
+        .create_user(&body.username, SecretValue::new(body.password), role)
         .await?;
     Ok((StatusCode::CREATED, Json((&user).into())))
+}
+
+/// `PATCH /users/{id}`: changes the user's role.
+pub(super) async fn update_user(
+    State(app): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    Json(body): Json<UserPatch>,
+) -> ApiResult<Json<UserDto>> {
+    let user = app
+        .set_user_role(&principal, parse_id(&id)?, parse_role(&body.role)?)
+        .await?;
+    Ok(Json((&user).into()))
 }
 
 /// `DELETE /users/{id}`.
@@ -248,10 +282,7 @@ pub(super) async fn create_token(
         }
     };
     // A token created by another token belongs to the same user (if any).
-    let user_id = match &principal {
-        Principal::Session { user, .. } => Some(user.id),
-        Principal::Token(token) => token.user_id,
-    };
+    let user_id = principal.user_id();
     let (token, plaintext) = app
         .create_token(NewToken {
             name: body.name,
@@ -302,6 +333,7 @@ mod tests {
                 "/api/v1/projects/{project}/secrets/{key}",
                 "secret.set",
             ),
+            (Method::PATCH, "/api/v1/users/{id}", "user.update"),
             (Method::POST, "/api/v1/tokens", "token.create"),
             (Method::PUT, "/api/v1/registries/{host}", "registry.set"),
             (

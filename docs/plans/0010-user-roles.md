@@ -43,8 +43,9 @@ permission model: the router does not change.
 | `deploy` | Operator | Viewer, plus deploy, build, roll back, start, stop and restart |
 | `admin` | Administrator | Everything |
 
-Viewers read service logs, plain environment variables and the names of
-secrets, exactly like a `read` token. The documentation must say so.
+Viewers read service logs and the names of environment variables and secrets
+(the API returns neither's values), exactly like a `read` token. The
+documentation must say so.
 
 ### Storage
 
@@ -63,7 +64,12 @@ Control migration 0020 adds `users.role TEXT NOT NULL DEFAULT 'admin'` with a
   serialized, so two concurrent requests cannot each remove "the other" one.
 - **Oneself**: nobody changes their own role (`409`), as nobody deletes
   themselves.
-- The first-run setup always creates an administrator.
+- The first-run setup always creates an administrator, and `zefir-control user
+  create` refuses another role for the first user: setup would be over with
+  nobody able to promote anyone.
+- **GitHub callbacks** (`/github/callback`, `/github/setup`) carry no session,
+  only a state bound to one: they also require that its user is still an
+  administrator.
 
 ### API
 

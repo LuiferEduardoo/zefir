@@ -259,6 +259,9 @@ pub struct ControlPlane {
     setup_sink: Option<Arc<dyn SetupTokenSink>>,
     /// Serializes first-run setups.
     setup_lock: tokio::sync::Mutex<()>,
+    /// Serializes role changes and user deletions, so that concurrent ones
+    /// cannot together remove every administrator.
+    roles_lock: tokio::sync::Mutex<()>,
     /// Serializes desired-state pushes, so each node gets them in order.
     desired_push: tokio::sync::Mutex<()>,
     /// A hash verified when a login names an unknown user, so the response time
@@ -313,6 +316,7 @@ impl ControlPlane {
             setup_token: Mutex::new(None),
             setup_sink: None,
             setup_lock: tokio::sync::Mutex::new(()),
+            roles_lock: tokio::sync::Mutex::new(()),
             desired_push: tokio::sync::Mutex::new(()),
             dummy_hash: OnceCell::new(),
             password_slots: Semaphore::new(PASSWORD_SLOTS),

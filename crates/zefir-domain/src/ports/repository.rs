@@ -13,9 +13,9 @@ use crate::{
     Deployment, DeploymentEvent, DeploymentId, DomainId, EnrollToken, EnrollTokenId, EnvKey,
     GitSource, GithubApp, GithubAppId, GithubInstallation, GithubState, Hostname, ImageRef, Node,
     NodeCertificate, NodeId, NodeName, NodeRecord, NodeStatus, NodeTag, Project, ProjectId,
-    ProjectName, RegistryCredential, RegistryHost, Release, ReleaseId, RolloutId, SealedSecret,
-    Secret, SecretScope, Service, ServiceDomain, ServiceId, ServiceInstance, ServiceName, Session,
-    SessionId, Timestamp, User, UserId, Username,
+    ProjectName, RegistryCredential, RegistryHost, Release, ReleaseId, RolloutId, Scope,
+    SealedSecret, Secret, SecretScope, Service, ServiceDomain, ServiceId, ServiceInstance,
+    ServiceName, Session, SessionId, Timestamp, User, UserId, Username,
 };
 
 /// A persistence failure.
@@ -252,6 +252,9 @@ pub trait UserRepository: Send + Sync {
         password_hash: &str,
         at: Timestamp,
     ) -> Result<(), RepositoryError>;
+    /// Changes a user's role.
+    async fn set_role(&self, id: UserId, role: Scope, at: Timestamp)
+    -> Result<(), RepositoryError>;
     /// Loads a user.
     async fn get(&self, id: UserId) -> Result<Option<User>, RepositoryError>;
     /// Finds a user by login name.
