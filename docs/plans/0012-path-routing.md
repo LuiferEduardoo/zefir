@@ -279,14 +279,20 @@ paths are not served there. The embedded agent always supports paths.
 | Unit | Commit |
 |---|---|
 | 1 | `fix(adapters): keep Caddy routes ordered by specificity` (arranging, `If-Match`, exact and wildcard hosts apart, dashboard before wildcards) |
-| 2 | `feat(domain): model domains with a path` (`RoutePath`, `RouteMatch`, `ServiceDomain.path`; nothing creates one yet) |
-| 3 | `feat(adapters): route by path in Caddy` (several routes per service, parsing, Docker tests) |
-| 4 | `feat(agent): serve path domains on remote nodes` (messages, stored JSON, capability) |
-| 5 | `feat(control): accept host/path domains` (migration 0023, API, gate, placement rule) |
+| 2 | `feat(domain): model domains with a path` (`RoutePath`, `RouteMatch`) |
+| 3 | `feat(adapters): route by path in Caddy` (`ProxyRoute` with paths, several routes per service, parsing, Docker tests) |
+| 4 | `feat(agent): serve path domains on remote nodes` (`ServiceDomain.path`, messages, stored JSON, capability, migration 0023) |
+| 5 | `feat(control): accept host/path domains` (API, gate, placement rule) |
 | 6 | `feat(web): explain path domains in the service form` |
 
 Each unit builds, passes the tests and carries its own tests and docs. Unit 1 is
 useful alone. No unit can lose a path silently: until unit 5 nothing accepts one.
+
+### Deviations
+
+- `ServiceDomain.path` was planned for unit 2 and migration 0023 for unit 5. Both
+  are in unit 4: a field that the storage, the wire or the proxy ignored, even
+  for one commit, would widen a path to the whole host.
 
 ## Not verified
 

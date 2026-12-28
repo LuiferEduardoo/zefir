@@ -37,6 +37,7 @@ mod project;
 mod registry;
 mod release;
 mod rollout;
+mod route_match;
 mod secret;
 mod service;
 mod source;
@@ -93,6 +94,7 @@ pub use registry::{
 };
 pub use release::{DeployTrigger, Deployment, DeploymentEvent, DeploymentStatus, Release};
 pub use rollout::RolloutStatus;
+pub use route_match::{RouteMatch, RoutePath};
 pub use secret::{EnvKey, SealedSecret, Secret, SecretRef, SecretScope, SecretValue};
 pub use service::{DeployStrategy, DesiredState, EnvVars, Exposure, Service, ServiceDomain, Tier};
 pub use source::{
