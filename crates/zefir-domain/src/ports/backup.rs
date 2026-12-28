@@ -63,7 +63,11 @@ pub trait BackupUpload: Send {
     /// Nothing is stored after an error.
     async fn commit(self: Box<Self>) -> Result<StoredObject, StoreError>;
     /// Discards what was written.
-    async fn abort(self: Box<Self>);
+    ///
+    /// # Errors
+    ///
+    /// When it stays in the destination (see [`BackupStore::abort_upload`]).
+    async fn abort(self: Box<Self>) -> Result<(), StoreError>;
 }
 
 /// A stored backup whose size, digest and compression were checked.

@@ -64,6 +64,9 @@ rustls-pki-types = { version = "1.16", features = ["std"] }
 # Build contexts: GitHub's source archives (.tar.gz) repacked for the Docker builder.
 flate2 = "1.1"
 tar = { version = "0.4.47", default-features = false }
+# Backups in S3-compatible buckets: request signing and XML only, over our reqwest.
+rusty-s3 = { version = "0.12", default-features = false, features = ["aws-lc-rs", "xml"] }
+bytes = "1.10"
 # Internal CA of the fleet (certificate generation and CSR signing).
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 time = { version = "0.3.55", default-features = false }

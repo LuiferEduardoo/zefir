@@ -12,7 +12,10 @@ authors.workspace = true
 workspace = true
 
 [features]
-default = ["builder", "caddy", "crypto", "discovery", "docker", "github", "host", "migration", "notify", "pki", "probe", "sqlite", "tls", "update"]
+default = ["backup", "builder", "caddy", "crypto", "discovery", "docker", "github", "host", "migration", "notify", "pki", "probe", "sqlite", "tls", "update"]
+## Stores of database backups: the node's disk and S3-compatible buckets
+## (rusty-s3 over reqwest), with gzip and SHA-256.
+backup = ["dep:bytes", "dep:flate2", "dep:futures-util", "dep:hex", "dep:reqwest", "reqwest/rustls", "dep:rustix", "dep:rusty-s3", "dep:sha2", "dep:tokio", "tokio/rt", "tokio/sync", "tokio/time"]
 ## Caddy Admin API proxy gateway (reqwest).
 caddy = ["dep:reqwest", "dep:serde_json"]
 ## XChaCha20-Poly1305 secret cipher and master key handling.
@@ -25,7 +28,7 @@ discovery = ["docker", "tokio/process"]
 ## files, `nginx -t`, reloads and `systemctl` (bollard, tokio).
 migration = ["discovery", "dep:serde_json", "tokio/io-util", "tokio/time"]
 ## Docker container runtime (bollard).
-docker = ["dep:bollard", "dep:futures-util", "dep:tokio"]
+docker = ["dep:bollard", "dep:futures-util", "dep:tokio", "tokio/io-util", "tokio/time"]
 ## The image builder of GitHub sources (BuildKit through the Docker Engine
 ## API): source archives repacked into build contexts (flate2, tar).
 builder = ["docker", "dep:flate2", "dep:tar", "dep:tokio-util", "tokio/fs", "tokio/rt"]
@@ -51,7 +54,7 @@ tls = ["dep:rustls", "dep:x509-parser", "dep:sha2", "dep:hex", "dep:zeroize"]
 update = ["dep:reqwest", "reqwest/rustls", "dep:serde", "dep:serde_json", "dep:sha2", "dep:tokio", "tokio/fs"]
 ## Helpers for Docker-backed integration tests (test scopes, a Caddy harness and an
 ## HTTPS client). Never enable this in production builds.
-test-support = ["builder", "caddy", "docker", "probe", "reqwest/rustls", "reqwest/http2", "dep:tokio"]
+test-support = ["backup", "builder", "caddy", "docker", "probe", "reqwest/rustls", "reqwest/http2", "dep:tokio"]
 
 [dependencies]
 zefir-domain.workspace = true
@@ -59,7 +62,9 @@ async-trait.workspace = true
 thiserror.workspace = true
 argon2 = { workspace = true, optional = true }
 aws-lc-rs = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
+rusty-s3 = { workspace = true, optional = true }
 rustls-pki-types = { workspace = true, optional = true }
 tar = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
