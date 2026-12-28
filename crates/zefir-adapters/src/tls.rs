@@ -565,24 +565,20 @@ impl TlsFiles {
     /// [`TlsError::Read`] for an I/O failure.
     pub fn finish_pending(&self) -> Result<bool, TlsError> {
         let (cert_new, key_new) = (pending(&self.cert_file), pending(&self.key_file));
-        let installed = if cert_new.exists() {
-            if key_new.exists() {
-                if load_certified_key(&cert_new, &key_new).is_ok() {
-                    rename(&key_new, &self.key_file)?;
-                    rename(&cert_new, &self.cert_file)?;
-                    true
-                } else {
-                    false
-                }
-            } else if load_certified_key(&cert_new, &self.key_file).is_ok() {
-                rename(&cert_new, &self.cert_file)?;
-                true
-            } else {
-                false
-            }
+        // Without a pending key, the crash came after the key was renamed.
+        let key_pending = key_new.exists();
+        let key = if key_pending {
+            &key_new
         } else {
-            false
+            &self.key_file
         };
+        let installed = cert_new.exists() && load_certified_key(&cert_new, key).is_ok();
+        if installed {
+            if key_pending {
+                rename(&key_new, &self.key_file)?;
+            }
+            rename(&cert_new, &self.cert_file)?;
+        }
         for leftover in [cert_new, key_new, pending(&self.ca_file)] {
             match std::fs::remove_file(&leftover) {
                 Ok(()) => {}

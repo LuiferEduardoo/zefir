@@ -890,16 +890,13 @@ impl Run<'_> {
         let write = manager.route_write(self.def.service.id).await;
         if let Some(port) = ServiceManager::routing(&self.def) {
             let upstreams = vec![Upstream::new(name, port)];
-            let switched = if self.previous.is_some() {
-                match proxy.switch_upstreams(&route_id, &upstreams).await {
+            let switched = self.previous.is_some()
+                && match proxy.switch_upstreams(&route_id, &upstreams).await {
                     Ok(()) => true,
                     // No route yet, or in maintenance: replace the whole route.
                     Err(ProxyError::RouteNotFound(_) | ProxyError::Rejected { .. }) => false,
                     Err(err) => return Err(err.into()),
-                }
-            } else {
-                false
-            };
+                };
             if !switched {
                 proxy
                     .upsert_route(&manager.route_to(&self.def, RouteTarget::Upstreams(upstreams))?)
