@@ -1,6 +1,6 @@
 # 0011 — Database backups
 
-**Status: PROPOSED (2026-12-28). The scope was approved by the owner; the design below awaits review. Second of four plans: user roles (0010), backups, path-based routing (0012), Docker Compose import (0013).**
+**Status: APPROVED (2026-12-28) by the owner, including destructive MySQL/MariaDB restores with a safety backup, unencrypted dumps, and backups outliving their service. Second of four plans: user roles (0010), backups, path-based routing (0012), Docker Compose import (0013).**
 
 ## Context
 
