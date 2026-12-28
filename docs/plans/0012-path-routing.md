@@ -1,6 +1,6 @@
 # 0012 — Path routing
 
-**Status: PROPOSED (2026-12-28). The scope is approved by the owner; this design is not yet. Third of four plans: user roles (0010), database backups (0011), path routing, Docker Compose import (0013).**
+**Status: IN PROGRESS (2026-12-28). The owner approved the scope and asked for the implementation; the design was reviewed by the orchestrating session, not by the owner. In particular, the owner has not individually approved the rule that services sharing a host need the same placement. Third of four plans: user roles (0010), database backups (0011), path routing, Docker Compose import (0013).**
 
 ## Context
 
