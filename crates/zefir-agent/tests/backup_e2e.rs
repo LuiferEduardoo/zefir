@@ -46,7 +46,8 @@ use zefir_domain::{
 const PASSWORD: &str = "p\"a#$s w;%d";
 /// The entrypoint of the `MySQL` image itself fails with a `"`.
 const MYSQL_PASSWORD: &str = "pa#$s w;%d";
-const MINIO: &str = "minio/minio:RELEASE.2025-04-22T22-12-26Z";
+/// An S3 server that keeps each bucket as a directory and each object as a file.
+const S3_SERVER: &str = "ghcr.io/versity/versitygw:v1.12.0";
 const TIMEOUT: Duration = Duration::from_mins(4);
 
 /// How to run and to ask one engine.
@@ -820,36 +821,33 @@ async fn an_s3_server_keeps_and_returns_a_backup() {
     TestScope::new()
         .run(async |scope| {
             let (user, password) = ("zefir-test", "zefir-test-secret");
-            let minio = start(
+            let server = start(
                 scope,
                 "s3",
-                MINIO,
-                env(&[
-                    ("MINIO_ROOT_USER", user),
-                    ("MINIO_ROOT_PASSWORD", password),
-                ]),
+                S3_SERVER,
+                env(&[("ROOT_ACCESS_KEY", user), ("ROOT_SECRET_KEY", password)]),
                 &["/data"],
-                Some(vec!["server".into(), "/data".into()]),
+                Some(vec!["posix".into(), "/data".into()]),
                 vec![PublishedPort {
                     host_ip: [127, 0, 0, 1].into(),
                     host_port: 0,
-                    container_port: NonZeroU16::new(9000).unwrap(),
+                    container_port: NonZeroU16::new(7070).unwrap(),
                     protocol: PortProtocol::Tcp,
                 }],
             )
             .await;
-            let make_bucket = "mc alias set t http://127.0.0.1:9000 \"$MINIO_ROOT_USER\" \"$MINIO_ROOT_PASSWORD\" >/dev/null && mc mb --ignore-existing t/backups";
-            eventually(scope, &minio, make_bucket, "").await;
+            let make_bucket = "nc -z 127.0.0.1 7070 && mkdir -p /data/backups";
+            eventually(scope, &server, make_bucket, "").await;
             let ports = scope
                 .docker
-                .inspect_container(&minio, None::<InspectContainerOptions>)
+                .inspect_container(&server, None::<InspectContainerOptions>)
                 .await
                 .unwrap()
                 .network_settings
                 .unwrap()
                 .ports
                 .unwrap();
-            let port = ports["9000/tcp"].as_ref().unwrap()[0]
+            let port = ports["7070/tcp"].as_ref().unwrap()[0]
                 .host_port
                 .clone()
                 .unwrap();
@@ -873,9 +871,10 @@ async fn an_s3_server_keeps_and_returns_a_backup() {
             .await;
             round_trip(&node).await;
 
-            let list = "mc find t/backups; mc ls --incomplete --recursive t/backups";
-            let listed = shell(scope, &minio, list, "").await.unwrap();
-            assert_eq!(listed, "t/backups/a/first.gz\nt/backups/a/safety.gz");
+            // The parts of an unfinished upload would be files too.
+            let list = "cd /data/backups && find . -type f | sort";
+            let listed = shell(scope, &server, list, "").await.unwrap();
+            assert_eq!(listed, "./a/first.gz\n./a/safety.gz");
 
             // More than one part: random data does not compress.
             node.query("CREATE TABLE big AS SELECT string_agg(gen_random_uuid()::text || md5(random()::text) || random()::text, '') AS body FROM generate_series(1, 700000) GROUP BY generate_series % 100")
@@ -889,7 +888,7 @@ async fn an_s3_server_keeps_and_returns_a_backup() {
             assert_eq!(node.query(sum).await, before);
 
             // Someone replaced the object.
-            shell(scope, &minio, "echo other | mc pipe t/backups/a/big.gz", "")
+            shell(scope, &server, "echo other > /data/backups/a/big.gz", "")
                 .await
                 .unwrap();
             let job = node.restore(&backup, None).await;
@@ -904,8 +903,8 @@ async fn an_s3_server_keeps_and_returns_a_backup() {
                 })
                 .await
                 .unwrap();
-            let listed = shell(scope, &minio, list, "").await.unwrap();
-            assert_eq!(listed, "t/backups/a/first.gz\nt/backups/a/safety.gz");
+            let listed = shell(scope, &server, list, "").await.unwrap();
+            assert_eq!(listed, "./a/first.gz\n./a/safety.gz");
         })
         .await;
 }
