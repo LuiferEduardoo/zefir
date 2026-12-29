@@ -20,7 +20,7 @@
 	const apply = new Action();
 	const save = new Action();
 
-	const admin = $derived(session.principal?.scopes.includes('admin') ?? false);
+	const admin = $derived(session.can('admin'));
 
 	async function load() {
 		try {

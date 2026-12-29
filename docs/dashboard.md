@@ -13,19 +13,47 @@ does can be scripted with an [API token](api.md#api-tokens).
 | Overview | Nodes (from [`/nodes`](api.md#nodes): session status and heartbeats, updated live), service health, open alerts, recent deployments and a live activity feed from [`/events`](api.md#live-events-sse). |
 | Fleet | Every node: status, CPU, memory and fullest disk (updated live), agent version, certificate expiry, last contact. **Enroll a node** creates a one-time [enrollment token](multi-server.md#enrollment) and shows the install command once; unused tokens are listed and can be deleted. |
 | Node | One node: session, heartbeats, certificate, tags (edit), the services placed on it, its service health and host metric charts; revoke a remote node. |
-| Projects | Create and delete projects, list their services, manage project secrets. **Rename** on a project's page sets its display name (see below). **New service** offers **From image**, **From GitHub** (when [GitHub sources](#github-sources) are available), **Database** and **Catalog** (see [service catalog](#service-catalog)); **New from catalog** on the projects list opens the catalog. |
+| Projects | Create and delete projects, list their services, manage project secrets. **Rename** on a project's page sets its display name (see below). **New service** offers **From image**, **From GitHub** (when [GitHub sources](#github-sources) are available), **Database** and **Catalog** (see [service catalog](#service-catalog)); **New from catalog** on the projects list opens the catalog, and **Import Compose file** the [Compose import](#compose-import). |
+| Import Compose file | Paste a `docker-compose.yml`, read what it would become, solve what is in the way and create the project. See [Compose import](#compose-import). |
 | Catalog | One-click [templates](catalog.md) for databases and self-hosted apps, each with its logo: search, category filter, a template's services and the form that creates a new project from it, then its generated secrets (shown once) and the progress of its deployments. See [service catalog](#service-catalog). |
-| Service | For a service built from GitHub, a **Builds** section: its source (repository link, branch, Dockerfile, build context, deploy on push), the last commit, **Deploy latest commit** and the build history with **Redeploy this commit** (see [GitHub sources](#github-sources)). A **Connection** card for databases created from the catalog (see [service catalog](#service-catalog)). Start, stop, restart, deploy an image, roll back (to the previous or any release), optionally narrowed to some of its nodes or tags, edit the configuration (source: image or GitHub repository, tier, port, domains, environment, secret references, probe, migration command and container command (see [argument fields](#argument-fields)), volumes as `source:/target[:ro]` lines, [placement](multi-server.md#placement)), service secrets, rotate the webhook secret, delete. Shows its placement, each node's instance and its container command when set. Links to its logs and metrics. |
+| Service | For a service built from GitHub, a **Builds** section: its source (repository link, branch, Dockerfile, build context, deploy on push), the last commit, **Deploy latest commit** and the build history with **Redeploy this commit** (see [GitHub sources](#github-sources)). A **Connection** card for databases created from the catalog (see [service catalog](#service-catalog)). Start, stop, restart, deploy an image, roll back (to the previous or any release), optionally narrowed to some of its nodes or tags, edit the configuration (source: image or GitHub repository, tier, port, domains, environment, secret references, probe, migration command and container command (see [argument fields](#argument-fields)), volumes as `source:/target[:ro]` lines, [placement](multi-server.md#placement)), service secrets, rotate the webhook secret, delete. Shows its placement, each node's instance and its container command when set. Links to its logs, metrics and backups. |
+| Service backups | A database service's [backup](backups.md) policies (what, where, when in UTC and on your clock, how many are kept), filled in from its image and variables; **Back up now**; and its history with **Restore**, **Delete** and, for a file that cannot be deleted, **Forget**. Restoring asks for the target, offers the safety backup and needs the target's name typed. |
+| Backups | Recent backups and restores of every service, deleted ones included, updated live. |
 | Deployments | Recent deployments of every service with their node; a deployment's page follows its progress until it finishes and, for a rollout on several nodes, shows every node's deployment and the rollout's status. When a migration or a candidate fails, the last lines of its output (secrets shown as `***`) appear under the event as a monospace block ([details](deployments.md#output-of-a-failed-step)). |
 | Logs | Live output of a service's containers: every node merged (each line names its node) or one node, follow, last *n* lines, since, stream and text filters, truncated-line markers. |
 | Metrics | Host charts (CPU and CPU by mode, memory, memory and swap, load, network and each interface when there are several, disk I/O, processes, open files, disk usage) and service charts (CPU, memory and its share of the limit, network, block I/O, PIDs, restarts) for 15 minutes to 7 days; raw ranges keep updating live. The host charts are the [default node's](api.md#choosing-a-node); another node's are on its Fleet page. |
 | Shedding | [Priority Shedding](shedding.md) status, pause/resume, release all, and the policy override (or revert to the configuration file), on the [default node](api.md#choosing-a-node). |
 | Alerts | Alert history (paginated, firing only) and Telegram/Discord/Slack channels: add, enable/disable, minimum severity, replace credentials, send a test, delete. |
-| Settings | Your password and sessions (revoke the others), users, API tokens, registries, Git sources, updates and the audit log. |
+| Settings | Your password and sessions (revoke the others), users and their [roles](#roles), API tokens, registries, Git sources, backup destinations, updates and the audit log. |
 | Updates | Settings page for the [self-update](updates.md): the running and latest versions, the release notes (shown as plain text, never rendered as HTML), **Check now**, **Apply now** (with a confirmation; it also updates the nodes that lag), the last update of this server and its outcome, every node's agent (version and state), and the mode (`automatic`, `notify`, `off`) and maintenance window (UTC). Reading it needs `read`; the actions and the settings need `admin`. A banner on every page announces a newer release and links here. |
 | Registries | Settings page for private container registry credentials (for example a `ghcr.io` token with `read:packages`), shared by every project: list (host, username, last update), add or replace, remove. The agent uses the credential whose host matches the image's registry (`docker.io` for images without one); changes apply at the next deployment. |
 | Git sources | Settings page for [GitHub sources](github.md) (admin): **Connect GitHub** (personal account or an organization), the webhook URL, each connected App with its installations (account, type, repository selection, suspended) and **Install** / **Configure on GitHub**, **Sync** and **Remove**. See [GitHub sources](#github-sources). |
+| Backup destinations | Settings page for the S3-compatible buckets of [backups](backups.md) (admin): add, edit, remove. The secret key is write-only, and asked for again when the endpoint, the bucket or the key id changes. |
 | Build | One [build](github.md#4-push): status, branch, commit, trigger, duration, image and image id, its error, the live log (Server-Sent Events, followed until the build ends) and links to the deployments of the rollout it started. Reached from a service's build history. |
+
+### Roles
+
+Each user has a role, chosen when they are created (**Viewer** by default) and
+changed with the selector of **Settings → Users**, except one's own:
+
+| Role | Shown |
+|---|---|
+| Viewer | Every page except those that need an administrator, without the controls that change something |
+| Operator | Also start, stop, restart, deploy, build, roll back and back up a service |
+| Administrator | Everything |
+
+What a role cannot do is not shown. The catalog, the Compose import and the settings pages for users,
+API tokens, registries, Git sources, backup destinations and the audit log need an administrator: they
+leave the menus, and opening one by its URL says so without asking the server for
+anything. Everybody keeps **Account** (their own password and sessions) and can
+read **Updates**. Viewers see every project with its logs: read
+[what each role can see](security.md#users-and-sessions) before
+creating one.
+
+Hiding is a convenience: the server checks the role on every request. A changed
+role applies to the user's next request, and the dashboard shows or hides the
+matching controls once they reload it. The last administrator can be neither
+demoted nor deleted.
 
 ### Project display names
 
@@ -38,6 +66,13 @@ tables) the dashboard shows the display name with the slug muted next to it, or
 just the slug when there is none. Saving an empty display name removes it. Links
 keep using the slug, so bookmarks never break. See
 [`PATCH /projects/{project}`](api.md#projects) and `zefir projects rename`.
+
+### Domains of a service
+
+The **Domains** field takes hostnames (`shop.example`) and hostnames with a path
+(`shop.example/api`), which let services
+[share a hostname](networking.md#sharing-a-hostname-by-path). The path is not
+removed from the request.
 
 ### Service catalog
 
@@ -93,6 +128,30 @@ holding the password, and the project secret (`<SERVICE>_URL`, for example
 `DB_URL`) holding the full URL, which any other service of the project receives
 by listing it in its secrets.
 
+### Compose import
+
+**Projects → Import Compose file** (`/compose`, administrators only) turns a
+[Docker Compose file](compose.md) into a new project:
+
+1. **File**: paste or choose the Compose file and, if it has one, its `.env`. After
+   the first preview a box appears for each env file it names, and its profiles.
+2. **Preview** asks the server; nothing is stored. What must be solved comes first,
+   with its line, and the text stays editable next to it. Below, one card per service
+   shows its image, command, volumes and warnings, and takes its domains, port and
+   probe port. The switch of each variable says whether it is stored as a **secret**;
+   the value of anything that looks like a credential is not shown.
+3. **Paths of the server** each need their own checkbox. **Folders next to the file**
+   can start as empty volumes.
+4. Any change makes the preview stale: **Create project** is disabled until it is
+   updated, because only what was previewed can be created. Decisions about something
+   that is no longer in the file can be forgotten with one button.
+5. Then the page follows the deployments, as for a [catalog template](#service-catalog).
+
+The file and its values live only in the page's memory: leaving it forgets them. The
+texts of the importer are translated by their `code`; one that this dashboard does not
+know appears in English. `compose.test.ts` compares its messages with those of
+`crates/zefir-domain/src/compose/finding.rs`.
+
 ### GitHub sources
 
 Services can be built on the server from a GitHub repository (see
@@ -115,8 +174,7 @@ Services can be built on the server from a GitHub repository (see
   `KEY=value` per line), build secrets (secret keys) and **Deploy on push**
   (on by default). The image becomes optional. **From GitHub** and the source
   selector are shown only when `GET /api/v1/github` says GitHub sources are
-  enabled and this Control Plane can build (and are hidden when it fails, for
-  example for a non-admin). Choosing **Image** on a GitHub service switches it
+  enabled and this Control Plane can build (and are hidden when it fails). Choosing **Image** on a GitHub service switches it
   back to images.
 - **The service page** shows the source and the last commit, **Deploy latest
   commit** (builds the branch's head, then deploys it), and the build history
@@ -136,7 +194,8 @@ back to English. Dates, relative times and numbers are formatted for the chosen
 language with the browser's `Intl` APIs, and `<html lang>` follows it.
 
 Messages written by the server (API error messages, deployment errors, audit
-details, alert texts) stay in English.
+details, alert texts) stay in English, except those about a
+[Compose file](#compose-import).
 
 For contributors: messages live in `web/src/lib/i18n/messages/<area>.ts`, one
 English object and its Spanish translation with exactly the same keys (a type
@@ -154,8 +213,8 @@ the sidebar switches between system, light and dark (remembered in the browser).
 The sidebar groups the pages in four sections, each item with an icon:
 **Overview** (Overview, Fleet), **Workloads** (Projects, Deployments),
 **Operations** (Metrics, Shedding, Alerts) and **Settings**. The current page is
-highlighted (`aria-current="page"`); catalog and build pages highlight Projects,
-since they are opened from **New service** and a service's builds.
+highlighted (`aria-current="page"`); the catalog, the Compose import and build pages
+highlight Projects, since they are opened from there.
 
 There is no separate top bar: the sidebar also holds the logo, the live
 connection status, the theme button, the signed-in user and **Sign out**. The
@@ -219,8 +278,9 @@ publish = true
   back within one interval when Caddy lost its configuration (a container
   started without `--resume`, or a deleted `zefir-caddy-config` volume).
   Caddy unreachable is logged once and retried.
-- No service may use the dashboard's host as a domain: the API refuses it with
-  `409`, and the Control Plane refuses to start while an existing service has it.
+- No service may use the dashboard's host as a domain, not even a path of it:
+  the API refuses it with `409`, and the Control Plane refuses to start while an
+  existing service has one.
 - Live events and logs (Server-Sent Events) stream through Caddy unbuffered.
 - Everything else (sessions, CSRF, `Origin` check against `auth.public_url`) is
   unchanged. The public paths on the domain are those of the listener:

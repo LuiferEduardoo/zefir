@@ -3,7 +3,9 @@
 use async_trait::async_trait;
 use sqlx::sqlite::{SqlitePool, SqliteRow};
 use zefir_domain::ports::{AuditRepository, RepositoryError, SessionRepository, UserRepository};
-use zefir_domain::{Actor, AuditEntry, Session, SessionId, Timestamp, User, UserId, Username};
+use zefir_domain::{
+    Actor, AuditEntry, Scope, Session, SessionId, Timestamp, User, UserId, Username,
+};
 
 use super::rows::{corrupt, get, map_err, not_found, parse, timestamp};
 
@@ -24,7 +26,7 @@ impl SqliteUserRepository {
 macro_rules! select_users {
     ($tail:literal) => {
         concat!(
-            "SELECT id, username, password_hash, created_at, updated_at FROM users ",
+            "SELECT id, username, password_hash, role, created_at, updated_at FROM users ",
             $tail
         )
     };
@@ -36,6 +38,7 @@ fn user_from_row(row: &SqliteRow) -> Result<User, RepositoryError> {
         username: Username::new(get::<String>(row, "username")?)
             .map_err(|e| corrupt("users.username", e))?,
         password_hash: get(row, "password_hash")?,
+        role: parse(row, "role")?,
         created_at: timestamp(row, "created_at")?,
         updated_at: timestamp(row, "updated_at")?,
     })
@@ -45,12 +48,13 @@ fn user_from_row(row: &SqliteRow) -> Result<User, RepositoryError> {
 impl UserRepository for SqliteUserRepository {
     async fn insert(&self, user: &User) -> Result<(), RepositoryError> {
         sqlx::query(
-            "INSERT INTO users (id, username, password_hash, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO users (id, username, password_hash, role, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(user.id.to_string())
         .bind(user.username.as_str())
         .bind(&user.password_hash)
+        .bind(user.role.as_str())
         .bind(user.created_at.as_millis())
         .bind(user.updated_at.as_millis())
         .execute(&self.pool)
@@ -67,6 +71,25 @@ impl UserRepository for SqliteUserRepository {
     ) -> Result<(), RepositoryError> {
         let result = sqlx::query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
             .bind(password_hash)
+            .bind(at.as_millis())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(map_err)?;
+        if result.rows_affected() == 0 {
+            return Err(not_found("user", &id));
+        }
+        Ok(())
+    }
+
+    async fn set_role(
+        &self,
+        id: UserId,
+        role: Scope,
+        at: Timestamp,
+    ) -> Result<(), RepositoryError> {
+        let result = sqlx::query("UPDATE users SET role = ?, updated_at = ? WHERE id = ?")
+            .bind(role.as_str())
             .bind(at.as_millis())
             .bind(id.to_string())
             .execute(&self.pool)

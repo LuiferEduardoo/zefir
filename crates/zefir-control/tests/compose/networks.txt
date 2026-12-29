@@ -1,0 +1,9 @@
+blocker 20 mail [refused-key] `deploy.replicas` is not supported: Zefir runs one container of a service on each node
+warning 17 mail [ports-not-published] no port is opened on the server (25/tcp, 514/udp); give the service a domain to reach it over HTTP
+warning 12 db [name-lost] `mongo` (`networks.aliases`) is not a host name in Zefir; other services reach this one as `db`
+warning - - [networks-merged] the project has one network: services the file keeps apart will reach each other
+warning - - [no-domain] no service has a domain, so nothing will be reachable from outside
+order [["web", "db", "mail"]]
+service web acme/web:1 port=None probe=None blue-green command=None
+service db mongo:8 port=None probe=Some(27017) blue-green command=None
+service mail acme/mail:1 port=Some(25) probe=Some(25) blue-green command=None

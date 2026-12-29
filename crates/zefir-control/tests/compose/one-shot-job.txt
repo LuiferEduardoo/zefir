@@ -1,0 +1,11 @@
+blocker 19 - [refused-key] `secrets` is not supported: Zefir cannot mount these files; use variables instead
+blocker 4 migrate [command-syntax] the command is not a plain list of arguments; for `;`, `|`, `&&` or redirections use `sh -c '…'`
+blocker 12 api [depends-job] `migrate` must run to completion first, and Zefir only runs services; use a migration command instead
+blocker 18 db [refused-key] `secrets` is not supported: Zefir cannot mount these files; use variables instead
+warning 2 migrate [restart-changed] the service is always restarted, whatever `restart` says
+warning - - [no-domain] no service has a domain, so nothing will be reachable from outside
+order [["db"], ["migrate"], ["api"]]
+service migrate acme/api:1 port=None probe=None blue-green command=None
+service api acme/api:1 port=None probe=None blue-green command=None
+service db mariadb:12 port=None probe=Some(3306) blue-green command=None
+  MARIADB_ROOT_PASSWORD_FILE=/run/secrets/root

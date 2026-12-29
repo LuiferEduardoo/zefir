@@ -10,30 +10,24 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde::Deserialize;
-use tracing::{info, warn};
+use tracing::info;
 use zefir_domain::{
-    DeployTrigger, Hostname, NodeName, Project, ProjectName, RolloutStatus, SecretValue, Service,
-    ServiceConnection, ServiceDomain, ServiceName, ValidationError,
+    Hostname, NodeName, Project, ProjectName, SecretValue, Service, ServiceConnection,
+    ServiceDomain, ServiceName, ValidationError,
 };
 use zeroize::Zeroizing;
 
+use super::stack::{Stack, StackService};
 use super::{
-    AppError, ControlPlane, PlacementInput, ProbeInput, ProjectInput, SecretTarget, ServiceInput,
-    SourceInput, VolumeInput,
+    AppError, ControlPlane, PlacementInput, ProbeInput, ProjectInput, ServiceInput, SourceInput,
+    VolumeInput,
 };
 use crate::templates::{
     Catalog, Charset, Context, SecretSpec, ServiceTemplate, Template, check_input,
     embedded_catalog, render, url_secret_key,
 };
-
-/// How long the background deployment of one dependency level may take
-/// before the remaining levels are given up.
-const LEVEL_TIMEOUT: Duration = Duration::from_mins(30);
-/// Interval between two checks of a level's rollouts.
-const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Body of `POST /templates/{id}/instantiate`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -154,32 +148,23 @@ impl ControlPlane {
             return Err(AppError::NotFound(format!("node `{node}`")));
         }
         let secrets = generate_secrets(&template.secrets)?;
-        let project = self
-            .create_project(ProjectInput {
-                name: plan.project.to_string(),
-                display_name: Some(plan.display_name.clone()),
-                internal_network: false,
-            })
-            .await?;
-        let services = match self.create_template_services(&plan, &secrets).await {
-            Ok(services) => services,
-            Err(err) => {
-                if let Err(cleanup) = self.delete_project(plan.project.as_str()).await {
-                    warn!(project = %plan.project, error = %cleanup, "could not delete a half-created project");
-                }
-                return Err(err);
-            }
-        };
         let deploy_order: Vec<Vec<String>> = template
             .levels()
             .iter()
             .map(|level| level.iter().map(|s| s.name.clone()).collect())
             .collect();
+        let (project, services) = self
+            .create_stack(Stack {
+                project: ProjectInput {
+                    name: plan.project.to_string(),
+                    display_name: Some(plan.display_name.clone()),
+                    internal_network: false,
+                },
+                services: stack_services(&plan, &secrets)?,
+            })
+            .await?;
         info!(template = %template.id, project = %project.name, "template instantiated");
-        let app = Arc::clone(self);
-        let order = deploy_order.clone();
-        let name = project.name.to_string();
-        self.spawn(async move { app.deploy_levels(&name, order).await });
+        self.spawn_stack_deployment(&project, deploy_order.clone());
         Ok(Instantiation {
             project,
             services,
@@ -251,121 +236,51 @@ impl ControlPlane {
             inputs,
         })
     }
+}
 
-    /// Creates every service of the template, with its secrets and
-    /// connection details.
-    async fn create_template_services(
-        &self,
-        plan: &Plan<'_>,
-        secrets: &BTreeMap<String, String>,
-    ) -> Result<Vec<(Service, Vec<ServiceDomain>)>, AppError> {
-        let project = plan.project.as_str();
-        let domain = plan.domain.as_ref().map(ToString::to_string);
-        let render_err = |e: String| AppError::Internal(format!("template rendering: {e}"));
-        let plain_ctx = Context {
-            domain: domain.as_deref(),
-            project,
-            inputs: &plan.inputs,
-            secrets: &BTreeMap::new(),
-        };
-        let sealed = Context {
-            secrets,
-            ..plain_ctx
-        };
-        let mut created = Vec::new();
-        for spec in &plan.template.services {
-            let input = service_input(plan, spec, &plain_ctx).map_err(render_err)?;
-            let (mut service, domains) = self.create_service(project, input).await?;
-            for (key, value) in &spec.secret_env {
-                let value = render(value, &sealed).map_err(render_err)?;
-                self.set_secret(
-                    SecretTarget::Service(project, spec.name.as_str()),
-                    key,
-                    SecretValue::new(value.into_bytes()),
-                )
-                .await?;
-            }
-            if let Some(template) = &spec.connection {
+/// Every service of the template, with its secrets and connection details.
+fn stack_services(
+    plan: &Plan<'_>,
+    secrets: &BTreeMap<String, String>,
+) -> Result<Vec<StackService>, AppError> {
+    let project = plan.project.as_str();
+    let domain = plan.domain.as_ref().map(ToString::to_string);
+    let render_err = |e: String| AppError::Internal(format!("template rendering: {e}"));
+    let plain_ctx = Context {
+        domain: domain.as_deref(),
+        project,
+        inputs: &plan.inputs,
+        secrets: &BTreeMap::new(),
+    };
+    let sealed = Context {
+        secrets,
+        ..plain_ctx
+    };
+    let mut services = Vec::new();
+    for spec in &plan.template.services {
+        let input = service_input(plan, spec, &plain_ctx).map_err(render_err)?;
+        let mut sealed_env = Vec::new();
+        for (key, value) in &spec.secret_env {
+            let value = render(value, &sealed).map_err(render_err)?;
+            sealed_env.push((key.clone(), SecretValue::new(value.into_bytes())));
+        }
+        let connection = match &spec.connection {
+            Some(template) => {
                 let connection = connection(spec, template)?;
                 let password = template.password.as_ref().and_then(|p| secrets.get(p));
-                let url = connection.url(&service.name, password.map(String::as_str));
-                if let Some(key) = &connection.url_secret {
-                    self.set_secret(
-                        SecretTarget::Project(project),
-                        key.as_str(),
-                        SecretValue::new(url.into_bytes()),
-                    )
-                    .await?;
-                }
-                service.connection = Some(connection);
-                self.repos.services.update(&service).await?;
+                let name = ServiceName::new(spec.name.as_str())?;
+                let url = connection.url(&name, password.map(String::as_str));
+                Some((connection, SecretValue::new(url.into_bytes())))
             }
-            created.push((service, domains));
-        }
-        Ok(created)
+            None => None,
+        };
+        services.push(StackService {
+            input,
+            secrets: sealed_env,
+            connection,
+        });
     }
-
-    /// Deploys `levels` of services of `project` one level after the other.
-    async fn deploy_levels(&self, project: &str, levels: Vec<Vec<String>>) {
-        for level in levels {
-            let mut rollouts = Vec::new();
-            for service in &level {
-                let image = match self.service(project, service).await {
-                    Ok((service, _)) => service.image.to_string(),
-                    Err(err) => {
-                        warn!(project, service, error = %err, "catalog deployment stopped: service is gone");
-                        return;
-                    }
-                };
-                match self
-                    .deploy(project, service, &image, DeployTrigger::Manual)
-                    .await
-                {
-                    Ok(rollout) => rollouts.push((service.clone(), rollout.id)),
-                    Err(err) => {
-                        warn!(project, service, error = %err, "catalog deployment stopped: the deploy was refused");
-                        return;
-                    }
-                }
-            }
-            for (service, rollout) in rollouts {
-                match self.wait_rollout(rollout).await {
-                    Some(RolloutStatus::Succeeded) => {}
-                    Some(status) => {
-                        warn!(project, service, %status, "catalog deployment stopped: services depending on it stay undeployed");
-                        return;
-                    }
-                    None => {
-                        warn!(
-                            project,
-                            service, "catalog deployment stopped before the rollout finished"
-                        );
-                        return;
-                    }
-                }
-            }
-        }
-        info!(project, "every catalog service is deployed");
-    }
-
-    /// The final status of a rollout; `None` on timeout, shutdown or a
-    /// lookup failure.
-    async fn wait_rollout(&self, id: zefir_domain::RolloutId) -> Option<RolloutStatus> {
-        let deadline = tokio::time::Instant::now() + LEVEL_TIMEOUT;
-        loop {
-            let status = self.rollout(id).await.ok()?.0.status();
-            if status.is_finished() {
-                return Some(status);
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return None;
-            }
-            tokio::select! {
-                () = self.shutdown.cancelled() => return None,
-                () = tokio::time::sleep(POLL_INTERVAL) => {}
-            }
-        }
-    }
+    Ok(services)
 }
 
 /// The service body of a template service.

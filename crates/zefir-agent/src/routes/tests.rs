@@ -99,6 +99,7 @@ fn public(project: &Project, name: &str) -> ServiceDefinition {
         id: DomainId::generate(),
         service_id: def.service.id,
         hostname: Hostname::new(format!("{name}.example.com")).unwrap(),
+        path: None,
         created_at: Timestamp::EPOCH,
     });
     def
@@ -193,11 +194,11 @@ async fn a_route_to_the_wrong_colour_or_hosts_is_replaced() {
 
     // Someone pointed it at the previous colour.
     h.proxy
-        .upsert_route(&ProxyRoute {
-            id: id.clone(),
-            hosts: vec![Hostname::new("api.example.com").unwrap()],
-            target: to("zefir-shop--api-blue"),
-        })
+        .upsert_route(&ProxyRoute::new(
+            id.clone(),
+            [Hostname::new("api.example.com").unwrap()],
+            to("zefir-shop--api-blue"),
+        ))
         .await
         .unwrap();
     let check = h.keeper.check().await.unwrap();
@@ -214,12 +215,12 @@ async fn a_route_to_the_wrong_colour_or_hosts_is_replaced() {
         .unwrap()
         .get_mut(&id)
         .unwrap()
-        .hosts
-        .push(Hostname::new("old.example.com").unwrap());
+        .matches
+        .push(Hostname::new("old.example.com").unwrap().into());
     h.keeper.check().await.unwrap();
     assert_eq!(
-        h.proxy.route(id.as_str()).unwrap().hosts,
-        [Hostname::new("api.example.com").unwrap()]
+        h.proxy.route(id.as_str()).unwrap().matches,
+        [Hostname::new("api.example.com").unwrap().into()]
     );
 }
 
@@ -241,16 +242,16 @@ async fn a_service_without_a_route_loses_a_stale_one() {
 #[tokio::test]
 async fn routes_of_unknown_services_are_left_alone() {
     let h = harness();
-    let orphan = ProxyRoute {
-        id: route_id("gone"),
-        hosts: vec![Hostname::new("gone.example.com").unwrap()],
-        target: to("zefir-shop--gone-1"),
-    };
-    let dashboard = ProxyRoute {
-        id: RouteId::new("zefir-dashboard").unwrap(),
-        hosts: vec![Hostname::new("zefir.example.com").unwrap()],
-        target: to("control"),
-    };
+    let orphan = ProxyRoute::new(
+        route_id("gone"),
+        [Hostname::new("gone.example.com").unwrap()],
+        to("zefir-shop--gone-1"),
+    );
+    let dashboard = ProxyRoute::new(
+        RouteId::new("zefir-dashboard").unwrap(),
+        [Hostname::new("zefir.example.com").unwrap()],
+        to("control"),
+    );
     h.proxy.upsert_route(&orphan).await.unwrap();
     h.proxy.upsert_route(&dashboard).await.unwrap();
     let api = public(&project(), "api");
@@ -336,11 +337,11 @@ async fn a_repair_is_dropped_when_a_deployment_starts_after_planning() {
     let api = public(&project(), "api");
     let epochs = h.manager.route_epochs();
     let _deploying = h.manager.begin_deploy(&api);
-    let repair = RouteRepair::Create(ProxyRoute {
-        id: route_id("api"),
-        hosts: vec![Hostname::new("api.example.com").unwrap()],
-        target: RouteTarget::Maintenance,
-    });
+    let repair = RouteRepair::Create(ProxyRoute::new(
+        route_id("api"),
+        [Hostname::new("api.example.com").unwrap()],
+        RouteTarget::Maintenance,
+    ));
     assert!(
         !h.manager
             .repair_route(api.service.id, &epochs, &repair)
@@ -390,4 +391,26 @@ async fn the_loop_heals_a_wiped_proxy_at_the_next_tick() {
 
     shutdown.cancel();
     task.await.unwrap();
+}
+
+#[tokio::test]
+async fn services_sharing_a_host_keep_their_own_paths() {
+    let h = harness();
+    let shop = project();
+    let mut web = public(&shop, "web");
+    let mut api = public(&shop, "api");
+    web.domains[0].hostname = Hostname::new("shop.example").unwrap();
+    api.domains[0].hostname = Hostname::new("shop.example").unwrap();
+    api.domains[0].path = Some("/api".parse().unwrap());
+    h.live(&web, "zefir-shop--web-1").await;
+    h.live(&api, "zefir-shop--api-1").await;
+    api.service.shed = true;
+    h.serve(&[web, api]);
+
+    h.keeper.check().await.unwrap();
+    assert_eq!(h.target("web"), Some(to("zefir-shop--web-1")));
+    assert_eq!(h.target("api"), Some(RouteTarget::Maintenance));
+    let matches = |name: &str| h.proxy.route(route_id(name).as_str()).unwrap().matches;
+    assert_eq!(matches("web"), ["shop.example".parse().unwrap()]);
+    assert_eq!(matches("api"), ["shop.example/api".parse().unwrap()]);
 }

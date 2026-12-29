@@ -20,7 +20,7 @@
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { clock } from '#lib/stores/clock.svelte.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
-	import { api } from '#lib/stores/session.svelte.ts';
+	import { api, session } from '#lib/stores/session.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import { onMount, untrack } from 'svelte';
 
@@ -37,6 +37,7 @@
 	let tagsError = $state<string | null>(null);
 	const tagAction = new Action();
 	const revokeAction = new Action();
+	const admin = $derived(session.can('admin'));
 
 	const loader = new MetricsLoader((query) => api.nodes.metrics(name, query));
 	const charts = $derived(hostCharts(loader.series));
@@ -126,7 +127,7 @@
 
 <PageHeader title={name} breadcrumbs={[{ href: '/fleet', label: t('nav.fleet') }]}>
 	{#snippet actions()}
-		{#if node && !node.local && !revoked}
+		{#if admin && node && !node.local && !revoked}
 			<ConfirmButton
 				busy={revokeAction.busy}
 				question={t('ops.node.revokeQuestion', { name })}
@@ -149,7 +150,7 @@
 
 		<Section title={t('ops.tags')}>
 			{#snippet actions()}
-				{#if !editingTags && !revoked}<Button onclick={startEditingTags}>{t('common.edit')}</Button>{/if}
+				{#if admin && !editingTags && !revoked}<Button onclick={startEditingTags}>{t('common.edit')}</Button>{/if}
 			{/snippet}
 			{#if editingTags}
 				<form class="stack" onsubmit={saveTags} novalidate>

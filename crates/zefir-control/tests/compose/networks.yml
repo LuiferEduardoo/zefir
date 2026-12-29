@@ -1,0 +1,24 @@
+name: Acme Shop
+services:
+  web:
+    image: acme/web:1
+    restart: always
+    networks: [front, back]
+  db:
+    image: mongo:8
+    restart: always
+    networks:
+      back:
+        aliases: [mongo]
+    stop_grace_period: 1m30s
+  mail:
+    image: acme/mail:1
+    restart: always
+    ports: ["25:25", "514:514/udp"]
+    networks: [front]
+    deploy:
+      replicas: 2
+networks:
+  front:
+  back:
+    driver: bridge

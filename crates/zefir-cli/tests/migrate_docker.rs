@@ -207,11 +207,11 @@ impl ControlPlane for TestApi {
     async fn route_domains(&self, spec: &ImportSpec) -> Result<(), StepError> {
         let port = spec.exposure.port().unwrap_or(NonZeroU16::MIN);
         self.gateway
-            .upsert_route(&ProxyRoute {
-                id: self.route.clone(),
-                hosts: spec.domains.clone(),
-                target: RouteTarget::Upstreams(vec![Upstream::new(&self.new_container, port)]),
-            })
+            .upsert_route(&ProxyRoute::new(
+                self.route.clone(),
+                spec.domains.clone(),
+                RouteTarget::Upstreams(vec![Upstream::new(&self.new_container, port)]),
+            ))
             .await
             .map_err(|e| StepError::new(e.to_string()))
     }

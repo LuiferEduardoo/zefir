@@ -1,0 +1,4 @@
+warning - - [no-domain] no service has a domain, so nothing will be reachable from outside
+note 6 debug [service-skipped] not imported: its profiles are dev
+order [["api"]]
+service api acme/api port=Some(9000) probe=Some(9000) blue-green command=None

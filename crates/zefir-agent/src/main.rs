@@ -35,13 +35,15 @@ use zefir_adapters::sqlite::{
     SqliteReleaseRepository,
 };
 use zefir_adapters::tls::{TlsFiles, certificate_identity};
-use zefir_agent::node::{AGENT_DB_CONNECTIONS, NodeLinks, NodeRuntime};
+use zefir_agent::node::{AGENT_DB_CONNECTIONS, NodeBackups, NodeLinks, NodeRuntime};
 use zefir_agent::remote::{
     AgentConfig, CertificateRenewer, CommandExecutor, DEFAULT_AGENT_CONFIG_PATH, EnrollOptions,
-    ExecutorPorts, GrpcRenewal, LocalWorkloads, OutboxDeploymentRepository, RenewalConfig,
-    RenewerPorts, Session, SessionConfig, SessionPorts, StreamLink, TlsDial, enroll,
+    ExecutorPorts, GrpcRenewal, LocalWorkloads, OutboxBackupReporter, OutboxDeploymentRepository,
+    RenewalConfig, RenewerPorts, Session, SessionConfig, SessionPorts, StreamLink, TlsDial, enroll,
     recover_interrupted,
 };
+use zefir_domain::PATH_ROUTING_CAPABILITY;
+use zefir_domain::backup::BACKUPS_CAPABILITY;
 use zefir_domain::ports::Clock;
 use zefir_domain::update::{SELF_UPDATE_CAPABILITY, Version};
 use zefir_domain::{NodeName, NodeTag, OutboxBound};
@@ -341,6 +343,10 @@ async fn run(config: &AgentConfig) -> Result<()> {
             cipher,
             releases: releases.clone(),
             deployments: deployments.clone(),
+            backups: NodeBackups {
+                dir: config.backups_dir(),
+                reporter: Arc::new(OutboxBackupReporter::new(link.outbox(), Arc::clone(&clock))),
+            },
         },
     )
     .await?;
@@ -353,7 +359,7 @@ async fn run(config: &AgentConfig) -> Result<()> {
         info!(count = recovered, "recovered interrupted deployments");
     }
 
-    let (executor, capabilities) = with_self_update(CommandExecutor::new(
+    let (executor, mut capabilities) = with_self_update(CommandExecutor::new(
         node.ops().clone(),
         ExecutorPorts {
             desired: desired.clone(),
@@ -363,6 +369,8 @@ async fn run(config: &AgentConfig) -> Result<()> {
             clock: Arc::clone(&clock),
         },
     ))?;
+    capabilities.push(BACKUPS_CAPABILITY.to_owned());
+    capabilities.push(PATH_ROUTING_CAPABILITY.to_owned());
     let executor = Arc::new(executor);
     if enrolled {
         let renewer = renewer(config, files, &dial, &clock)?;

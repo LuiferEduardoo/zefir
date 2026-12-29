@@ -44,6 +44,8 @@ export const en = {
 	'nav.tokens': 'API tokens',
 	'nav.registries': 'Registries',
 	'nav.gitSources': 'Git sources',
+	'nav.backups': 'Backups',
+	'nav.backupDestinations': 'Backup destinations',
 	'nav.audit': 'Audit log',
 	'nav.updates': 'Updates',
 
@@ -90,6 +92,9 @@ export const en = {
 	'scope.read': 'read',
 	'scope.deploy': 'deploy',
 	'scope.admin': 'admin',
+	'role.read': 'Viewer',
+	'role.deploy': 'Operator',
+	'role.admin': 'Administrator',
 
 	'error.notFound': 'Page not found',
 	'error.generic': 'Something went wrong',
@@ -138,6 +143,8 @@ export const es: Translation<typeof en> = {
 	'nav.tokens': 'Tokens de API',
 	'nav.registries': 'Registros de contenedores',
 	'nav.gitSources': 'Orígenes Git',
+	'nav.backups': 'Copias de seguridad',
+	'nav.backupDestinations': 'Destinos de copias',
 	'nav.audit': 'Registro de auditoría',
 	'nav.updates': 'Actualizaciones',
 
@@ -183,6 +190,9 @@ export const es: Translation<typeof en> = {
 	'scope.read': 'lectura',
 	'scope.deploy': 'despliegue',
 	'scope.admin': 'administración',
+	'role.read': 'Lector',
+	'role.deploy': 'Operador',
+	'role.admin': 'Administrador',
 
 	'error.notFound': 'Página no encontrada',
 	'error.generic': 'Algo salió mal',

@@ -8,30 +8,37 @@ use std::time::Duration;
 
 use zefir_adapters::crypto::{MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
-    self, Schema, SqliteAppliedCommandRepository, SqliteDeploymentRepository,
-    SqliteDesiredStateRepository, SqliteInstanceRepository, SqliteOutboxRepository,
-    SqliteReleaseRepository,
+    self, Schema, SqliteAppliedCommandRepository, SqliteBackupJobRepository,
+    SqliteDeploymentRepository, SqliteDesiredStateRepository, SqliteInstanceRepository,
+    SqliteOutboxRepository, SqliteReleaseRepository,
+};
+use zefir_domain::backup::{
+    BackupKey, DatabaseAccess, DatabaseEngine, DatabaseIdent, RunBackup, S3Access, S3Addressing,
+    S3Location, StorageTarget,
 };
 use zefir_domain::naming::ResourceNaming;
 use zefir_domain::ports::{
-    AppliedCommandRepository, Clock as _, DeploymentRepository, DesiredStateRepository,
-    ManualClock, OutboxRepository, ReleaseRepository, SecretCipher,
+    AppliedCommandRepository, BackupJobRepository as _, Clock as _, DeploymentRepository,
+    DesiredStateRepository, ManualClock, MockBackupStores, MockContainerExec, OutboxRepository,
+    ReleaseRepository, SecretCipher,
 };
 use zefir_domain::ports::{
     ContainerSpec, ContainerState, Labels, NetworkAttachment, RestartPolicy,
 };
 use zefir_domain::{
-    AppliedCommand, CommandId, DeployTrigger, Deployment, DeploymentEvent, DeploymentId,
-    DeploymentSnapshot, DeploymentStatus, DesiredSecret, DesiredSnapshot, DomainId, EnvKey,
-    EnvVars, Exposure, Hostname, ImageRef, OutboxBound, OutboxPayload, OutboxSeq, Project,
-    ProjectId, ProjectName, RegistryAuth, RegistryHost, Release, ReleaseId, SecretRef, SecretScope,
-    SecretValue, Service, ServiceDomain, ServiceId, ServiceName, Timestamp,
+    AppliedCommand, BackupDestinationId, BackupId, CommandId, DeployTrigger, Deployment,
+    DeploymentEvent, DeploymentId, DeploymentSnapshot, DeploymentStatus, DesiredSecret,
+    DesiredSnapshot, DomainId, EnvKey, EnvVars, Exposure, Hostname, ImageRef, OutboxBound,
+    OutboxPayload, OutboxSeq, Project, ProjectId, ProjectName, RegistryAuth, RegistryHost, Release,
+    ReleaseId, SecretRef, SecretScope, SecretValue, Service, ServiceDomain, ServiceId, ServiceName,
+    Timestamp,
 };
 
 use super::{
-    CommandExecutor, ExecutorPorts, LocalWorkloads, OutboxDeploymentRepository, StreamLink,
-    recover_interrupted,
+    CommandExecutor, ExecutorPorts, LocalWorkloads, OutboxBackupReporter,
+    OutboxDeploymentRepository, StreamLink, recover_interrupted,
 };
+use crate::backup::{BackupPorts, BackupRunner};
 use crate::monitor::WorkloadSource as _;
 use crate::node::NodeOps;
 use crate::testing::{FakeProber, FakeProxy, FakeRuntime, OpLog};
@@ -59,6 +66,7 @@ pub(super) struct Node {
     pub(super) deployments: Arc<OutboxDeploymentRepository>,
     pub(super) link: StreamLink,
     pub(super) ops: NodeOps,
+    manager: ServiceManager,
     pub(super) executor: CommandExecutor,
 }
 
@@ -122,7 +130,7 @@ pub(super) fn node_on(db: sqlx::SqlitePool) -> Node {
         },
         options(),
     );
-    let ops = NodeOps::new(deployer, manager);
+    let ops = NodeOps::new(deployer, manager.clone());
     let executor = CommandExecutor::new(
         ops.clone(),
         ExecutorPorts {
@@ -145,6 +153,7 @@ pub(super) fn node_on(db: sqlx::SqlitePool) -> Node {
         deployments,
         link,
         ops,
+        manager,
         executor,
     }
 }
@@ -181,7 +190,7 @@ impl Node {
             .into_iter()
             .filter_map(|entry| match entry.payload {
                 OutboxPayload::Deployment(snapshot) => Some(snapshot),
-                OutboxPayload::Monitor(_) => None,
+                OutboxPayload::Monitor(_) | OutboxPayload::BackupJob(_) => None,
             })
             .collect()
     }
@@ -225,6 +234,7 @@ pub(super) fn plain(project: &Project, name: &str) -> PlainDefinition {
         id: DomainId::generate(),
         service_id: service.id,
         hostname: Hostname::new(format!("{name}.example")).unwrap(),
+        path: None,
         created_at: Timestamp::EPOCH,
     }];
     let secrets = vec![DesiredSecret {
@@ -879,6 +889,96 @@ async fn startup_recovery_with_nothing_interrupted_does_nothing() {
     assert_eq!(recovered, 0);
     assert_eq!(n.take_ops(), Vec::<String>::new());
     assert_eq!(n.outbox.count().await.unwrap(), 0);
+}
+
+// --- Backups -------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_backup_command_starts_one_job_and_its_credential_is_never_stored() {
+    let db = sqlite::open_in_memory(Schema::Agent).await.unwrap();
+    let n = node_on(db.clone());
+    let jobs = Arc::new(SqliteBackupJobRepository::new(db.clone()));
+    let backups = BackupRunner::new(
+        n.manager.clone(),
+        BackupPorts {
+            exec: Arc::new(MockContainerExec::new()),
+            stores: Arc::new(MockBackupStores::new()),
+            jobs: jobs.clone(),
+            reporter: Arc::new(OutboxBackupReporter::new(n.link.outbox(), n.clock.clone())),
+            cipher: n.cipher.clone(),
+            workloads: Arc::new(n.workloads()),
+            clock: n.clock.clone(),
+        },
+    );
+    let executor = CommandExecutor::new(
+        n.ops.clone().with_backups(Arc::new(backups)),
+        ExecutorPorts {
+            desired: n.desired.clone(),
+            applied: n.applied.clone(),
+            deployments: n.deployments.clone(),
+            releases: n.releases.clone(),
+            clock: n.clock.clone(),
+        },
+    );
+    let run = RunBackup {
+        id: BackupId::generate(),
+        access: DatabaseAccess {
+            engine: DatabaseEngine::Postgres,
+            database: Some(DatabaseIdent::new("app").unwrap()),
+            username: DatabaseIdent::new("app").unwrap(),
+            password_key: EnvKey::new("DATABASE_URL").unwrap(),
+        },
+        key: BackupKey::new("shop/db/app/1.pgdump.gz").unwrap(),
+        target: StorageTarget::S3(S3Access {
+            id: BackupDestinationId::generate(),
+            location: S3Location {
+                endpoint: "https://s3.example.com".into(),
+                region: "auto".into(),
+                bucket: "backups".into(),
+                prefix: None,
+                access_key_id: "AKID".into(),
+                addressing: S3Addressing::Path,
+            },
+            secret_key: SecretValue::new("s3-canary"),
+        }),
+        previous_size: None,
+    };
+    let definition = plain(&project("shop"), "db");
+    let kind = CommandKind::RunBackup {
+        run: run.clone(),
+        definition,
+    };
+    // The same job in two commands, as after a lost reply.
+    for _ in 0..2 {
+        let reply = decode(executor.execute(command(kind.clone())).await);
+        assert!(matches!(reply, ReplyResult::Ok), "{reply:?}");
+    }
+    let stored = jobs.unfinished().await.unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].job.id, run.id);
+    let reported = n.outbox.pending(OutboxSeq::ZERO, 10).await.unwrap();
+    assert_eq!(reported.len(), 1);
+    assert_eq!(
+        reported[0].payload,
+        OutboxPayload::BackupJob(stored[0].job.clone())
+    );
+
+    for table in ["backup_jobs", "applied_commands", "outbox_events"] {
+        let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
+            .bind(table)
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        for column in columns {
+            let leaked: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM {table} WHERE instr(CAST({column} AS TEXT), 's3-canary')"
+            )))
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            assert_eq!(leaked, 0, "{table}.{column}");
+        }
+    }
 }
 
 // --- Self-update ---------------------------------------------------------------

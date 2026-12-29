@@ -383,7 +383,10 @@ impl ServiceDto {
             command: s.command.clone(),
             desired_state: s.desired_state.as_str(),
             shed: s.shed,
-            domains: domains.iter().map(|d| d.hostname.to_string()).collect(),
+            domains: domains
+                .iter()
+                .map(|d| d.route_match().to_string())
+                .collect(),
             placement: s.placement.as_ref().map(ToString::to_string),
             volumes: s.volumes.iter().map(VolumeDto::from).collect(),
             deploy_strategy: s.deploy_strategy.as_str(),
@@ -783,6 +786,7 @@ impl From<&NodeDetail> for NodeDetailDto {
 pub struct UserDto {
     pub id: String,
     pub username: String,
+    pub role: &'static str,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -792,6 +796,7 @@ impl From<&User> for UserDto {
         Self {
             id: u.id.to_string(),
             username: u.username.to_string(),
+            role: u.role.as_str(),
             created_at: u.created_at.as_millis(),
             updated_at: u.updated_at.as_millis(),
         }

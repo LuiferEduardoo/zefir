@@ -37,12 +37,15 @@ mod project;
 mod registry;
 mod release;
 mod rollout;
+mod route_match;
 mod secret;
 mod service;
 mod source;
 mod time;
 mod volume;
 
+pub mod backup;
+pub mod compose;
 pub mod migration;
 pub mod monitor;
 pub mod ports;
@@ -72,9 +75,9 @@ pub use github::{
 };
 pub use hostname::Hostname;
 pub use id::{
-    AlertChannelId, AlertId, ApiTokenId, BuildId, CommandId, DeploymentId, DomainId, EnrollTokenId,
-    GithubAppId, NodeId, ProjectId, RegistryCredentialId, ReleaseId, RolloutId, SecretId,
-    ServiceId, SessionId, UserId,
+    AlertChannelId, AlertId, ApiTokenId, BackupDestinationId, BackupId, BackupPolicyId, BuildId,
+    CommandId, DeploymentId, DomainId, EnrollTokenId, GithubAppId, NodeId, ProjectId,
+    RegistryCredentialId, ReleaseId, RolloutId, SecretId, ServiceId, SessionId, UserId,
 };
 pub use image::ImageRef;
 pub use instance::ServiceInstance;
@@ -92,6 +95,7 @@ pub use registry::{
 };
 pub use release::{DeployTrigger, Deployment, DeploymentEvent, DeploymentStatus, Release};
 pub use rollout::RolloutStatus;
+pub use route_match::{PATH_ROUTING_CAPABILITY, RouteMatch, RoutePath};
 pub use secret::{EnvKey, SealedSecret, Secret, SecretRef, SecretScope, SecretValue};
 pub use service::{DeployStrategy, DesiredState, EnvVars, Exposure, Service, ServiceDomain, Tier};
 pub use source::{

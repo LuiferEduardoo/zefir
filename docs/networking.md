@@ -44,6 +44,9 @@ Caddy. Status: implemented in milestone M1 (`zefir-adapters::docker`,
   have no internet access at all; its public services still have egress through
   `zefir-edge`.
 - Domains can only be attached to public services (validated in the domain).
+- An [imported Compose file](compose.md#names-and-networks) follows the same model: its
+  `ports` are not published and its networks become the one of the project. If all of
+  them are `internal`, the project gets `internal_network = true`.
 
 ## Names and labels
 
@@ -55,7 +58,7 @@ production; tests use `zefir-test-<random>`):
 | Edge network | `zefir-edge` |
 | Project network | `zefir-p-<project>` |
 | Service container | `zefir-<project>--<service>` (blue-green candidates add `-<instance>` in M2) |
-| Caddy route `@id` | `zefir-svc-<project>--<service>` |
+| Caddy route `@id` | `zefir-svc-<project>--<service>`, and `…:1`, `…:2` when the service needs several |
 
 Project and service names are slugs of at most 20 characters without `--`, so the
 double hyphen is an unambiguous separator and every container name stays a valid
@@ -131,7 +134,7 @@ issuer can be `{"module": "internal"}` (Caddy's local CA).
 
 ### Routes
 
-Each service with domains gets one route, identified by `@id`:
+Each service with domains gets a route, identified by `@id`:
 
 ```json
 {
@@ -142,20 +145,52 @@ Each service with domains gets one route, identified by `@id`:
 }
 ```
 
-When a service is stopped (or shed, M4) its first handler becomes a maintenance
+A service that matches several paths, or both exact and wildcard hosts, gets one
+Caddy route for each of those groups, all with the same handler: they stand in
+different places of the [order](#order). The first keeps the `@id` above and the
+others add `:1`, `:2`…:
+
+```json
+{
+  "@id": "zefir-svc-shop--api:1",
+  "match": [{ "host": ["shop.example"], "path": ["/api", "/api/*"] }],
+  "handle": [{ "handler": "reverse_proxy", "upstreams": [{ "dial": "zefir-shop--api:8080" }] }],
+  "terminal": true
+}
+```
+
+All of them are written in the same request, so a cutover switches every path of
+a service at once.
+
+When a service is stopped (or shed, M4) the first handler of its routes becomes a maintenance
 response: `static_response` with status `503`, `Retry-After: 30`.
 
 | Operation | Admin API calls |
 |---|---|
 | Bootstrap | `GET /config/`, then `POST /load` only if something changed |
-| Upsert route | `GET /id/<id>`; `PATCH /id/<id>` if it exists, else `PUT …/routes/0` (wildcard hosts: `POST …/routes`, appended) |
-| Remove route | `DELETE /id/<id>` (missing route = success) |
-| Switch upstreams | `GET /id/<id>/handle/0` (must be `reverse_proxy`), then `PATCH /id/<id>/handle/0/upstreams` |
+| Upsert or remove a service's routes, switch its upstreams | `GET …/servers/zefir/routes`, then `PATCH …/routes` with the whole new list, only if it changed |
 | List routes (ids, or ids and contents) | `GET /config/apps/http/servers/zefir/routes`, filtered by the `zefir-svc-` prefix |
 
-Specific hostnames are inserted at the head of the route list and wildcard hostnames
-at the tail, so `api.example.com` wins over `*.example.com`. Routes whose `@id` does
-not start with the managed prefix are never listed, modified or removed.
+A change of a route sends the `Etag` it read back as `If-Match`: if the Control
+Plane, the agent, a migration or a person changed the list in between, Caddy
+answers `412` and Zefir computes the change again on the new list (up to 5
+times), so nobody's change is lost.
+
+#### Order
+
+Caddy uses the first route that matches, so every write puts the whole list in
+this order, whatever service was deployed last:
+
+1. service routes for exact hostnames, longer paths first and the whole host last;
+2. every route that is not a service's (the dashboard, a migration's fallback,
+   your own), in the order they have;
+3. service routes for wildcard hostnames, in the same way.
+
+So `/api/v2` wins over `/api`, `api.example.com` wins over `*.example.com`
+whatever their paths, and a service on `*.example.com` never receives the
+traffic of the dashboard's host. Routes whose `@id` does not start with the managed prefix are never
+listed, modified or removed, but one you add for a hostname of a service is only
+reached if that service has no route for it.
 
 ### Route keeper
 
@@ -169,7 +204,7 @@ seconds:
 
 1. One `GET …/servers/zefir/routes` (`ProxyGateway::list_routes`): the managed
    routes and their contents. A route whose JSON is not exactly what Zefir
-   writes (a hand edit) counts as different.
+   writes (a hand edit), or that is out of [order](#order), counts as different.
 2. For every service of the node, the route it should have, exactly as a route
    sync would write it: to its live container (the current blue/green colour),
    the `503` maintenance response when it is stopped, shed or never deployed,
@@ -192,8 +227,7 @@ a service the agent does not know is left alone. The Docker integration test
 the proxying, maintenance and shed routes come back.
 
 Two routes of Zefir's own live outside that prefix (`CaddyGateway::upsert_host_route`:
-`GET /id/<id>`, nothing sent when it is already as wanted, otherwise `PATCH` or
-appended with `POST …/routes`):
+nothing is sent when it is already as wanted and in [order](#order)):
 
 - `zefir-dashboard`: the Control Plane's dashboard and API on the host of
   `auth.public_url` (`[dashboard] publish`, see
@@ -217,7 +251,8 @@ image of the tests (`zefir_adapters::test_support::CADDY`).
 
 ### Atomic upstream switching
 
-`PATCH /id/<id>/handle/0/upstreams` replaces the upstream list in a single config
+A cutover replaces the upstreams of every route of the service with one `PATCH`
+of the route list, a single config
 change. Caddy builds the new config and swaps it in; requests already in flight
 finish on the previous upstream. This is the cut-over primitive of the blue-green
 deploys in M2 (start candidate → probe → switch → drain old). It is covered by the
@@ -233,8 +268,32 @@ traffic between two live containers over HTTPS.
    the certificate on its own.
 
 Hostnames are validated and normalized (lowercase, no trailing dot, no IP addresses
-or single-label names); a hostname can belong to only one service (unique in
-`service_domains`).
+or single-label names). A domain, which is a hostname with or without a path, can
+belong to only one service (unique in `service_domains`).
+
+### Sharing a hostname by path
+
+A domain can be written `host/path`, so an API and its frontend can share a
+hostname: `shop.example` on the service `web` and `shop.example/api` on `api`.
+
+- `/api` and everything below it goes to `api`; the rest, `/apix` included, to
+  `web`. A longer path wins: `/api/v2` on a third service takes its part.
+- The hostname is chosen before the path: a service on `a.example.com` wins over
+  one on `*.example.com/api`.
+- **The path is not removed.** `api` receives `/api/users`, not `/users`:
+  configure the application's base path.
+- A path is lowercase letters, digits, `.`, `_`, `~` and `-` between slashes, up
+  to 200 characters. Uppercase is lowered and one trailing slash dropped: Caddy
+  ignores the case of paths, so `/API` and `/api` are the same.
+- A service that is stopped, shed or not deployed yet answers `503` on its own
+  paths only. When it is deleted, its paths go back to the service of the bare
+  hostname.
+- One certificate serves the hostname, however many services share it.
+- Services that share a hostname must have the same
+  [placement](multi-server.md#sharing-a-hostname).
+- Choosing a service by its path is not access control, and services on one
+  hostname share cookies and storage: see
+  [security](security.md#services-that-share-a-hostname).
 
 ## Admin API exposure
 
@@ -287,4 +346,7 @@ The Docker socket is likewise only ever accessed by the agent.
 - Siblings reach a service by its project-network alias (its service name). During
   a deployment the live container and the candidate both carry the alias, so
   siblings may already reach the candidate while it is being probed.
-- Routes serve every path of a hostname; path-based routing is not supported.
+- The prefix of a [domain with a path](#sharing-a-hostname-by-path) is never
+  removed: the application must serve it.
+- A request for a hostname that no service has whole, under none of its paths,
+  gets Caddy's empty `200`: attach a service to the bare hostname.

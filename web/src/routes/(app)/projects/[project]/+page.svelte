@@ -19,7 +19,7 @@
 	import { t, tv } from '#lib/i18n/i18n.svelte.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { projectNames } from '#lib/stores/projects.svelte.ts';
-	import { api } from '#lib/stores/session.svelte.ts';
+	import { api, session } from '#lib/stores/session.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import { onMount } from 'svelte';
 
@@ -41,9 +41,13 @@
 	const remove = new Action();
 	const rename = new Action();
 	let renaming = $state(false);
-	/** GitHub sources, when the server has them (admin only: hidden otherwise). */
+	/** Everything this page changes needs an administrator. */
+	const admin = $derived(session.can('admin'));
+	/** GitHub sources, when the server has them (only an administrator may ask). */
 	const github = new GithubPicker(api.github);
-	onMount(() => void github.load());
+	onMount(() => {
+		if (admin) void github.load();
+	});
 
 	function startCreating(kind: SourceKind) {
 		choosing = false;
@@ -134,13 +138,15 @@
 	breadcrumbs={[{ href: '/projects', label: t('nav.projects') }]}
 >
 	{#snippet actions()}
-		{#if project && !renaming}<Button onclick={() => (renaming = true)}>{t('workloads.rename')}</Button>{/if}
-		<ConfirmButton
-			question={t('workloads.deleteProjectQuestion', { name })}
-			confirmLabel={t('workloads.deleteProject')}
-			busy={remove.busy}
-			onConfirm={deleteProject}>{t('workloads.deleteProject')}</ConfirmButton
-		>
+		{#if admin}
+			{#if project && !renaming}<Button onclick={() => (renaming = true)}>{t('workloads.rename')}</Button>{/if}
+			<ConfirmButton
+				question={t('workloads.deleteProjectQuestion', { name })}
+				confirmLabel={t('workloads.deleteProject')}
+				busy={remove.busy}
+				onConfirm={deleteProject}>{t('workloads.deleteProject')}</ConfirmButton
+			>
+		{/if}
 	{/snippet}
 </PageHeader>
 {#if remove.error}<Notice tone="danger">{remove.error}</Notice>{/if}
@@ -166,7 +172,7 @@
 
 	<Section title={t('workloads.services')}>
 		{#snippet actions()}
-			{#if !creating && !choosing}<Button variant="primary" onclick={() => (choosing = true)}>{t('workloads.newService')}</Button>{/if}
+			{#if admin && !creating && !choosing}<Button variant="primary" onclick={() => (choosing = true)}>{t('workloads.newService')}</Button>{/if}
 		{/snippet}
 		{#if choosing}
 			<ServicePathChooser
@@ -225,8 +231,8 @@
 			scope="project"
 			busy={secretAction.busy}
 			error={secretAction.error}
-			onSet={setSecret}
-			onDelete={deleteSecret}
+			onSet={admin ? setSecret : undefined}
+			onDelete={admin ? deleteSecret : undefined}
 		/>
 	</Section>
 </AsyncState>

@@ -13,6 +13,7 @@ use zefir_agent::wire::{
     Command, CommandKind, ControlMessage, PlainDefinition, Query, QueryKind, ReplyResult, RequestId,
 };
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
+use zefir_domain::backup::{DeleteBackup, RestoreBackup, RunBackup};
 use zefir_domain::monitor::{MetricSeries, MetricsQuery};
 use zefir_domain::ports::{Clock, LogLine, LogOptions, LogStream, SecretCipher};
 use zefir_domain::shedding::ShedPolicy;
@@ -240,6 +241,17 @@ impl RemoteAgent {
         }
     }
 
+    /// Sends a backup command, which an older agent would silently skip.
+    async fn backup_command(&self, kind: CommandKind) -> Result<(), AgentError> {
+        if !self.link()?.agent().can_back_up() {
+            return Err(AgentError::Unavailable(format!(
+                "the agent of node `{}` cannot back up databases: update it",
+                self.name
+            )));
+        }
+        self.unit(kind).await
+    }
+
     async fn shed_command(&self, kind: CommandKind) -> Result<ShedStatus, AgentError> {
         match self.command(kind).await? {
             ReplyResult::ShedStatus(status) => Ok(status),
@@ -272,6 +284,41 @@ fn unexpected(result: ReplyResult) -> AgentError {
 impl NodeAgent for RemoteAgent {
     fn is_connected(&self) -> bool {
         Self::is_connected(self)
+    }
+
+    fn supports_backups(&self) -> bool {
+        self.link().is_ok_and(|link| link.agent().can_back_up())
+    }
+
+    fn supports_path_routing(&self) -> bool {
+        self.link().is_ok_and(|link| link.agent().can_route_paths())
+    }
+
+    async fn run_backup(
+        &self,
+        definition: ServiceDefinition,
+        run: RunBackup,
+    ) -> Result<(), AgentError> {
+        let definition = self.plain(definition)?;
+        self.backup_command(CommandKind::RunBackup { run, definition })
+            .await
+    }
+
+    async fn restore_backup(
+        &self,
+        definition: ServiceDefinition,
+        restore: RestoreBackup,
+    ) -> Result<(), AgentError> {
+        let definition = self.plain(definition)?;
+        self.backup_command(CommandKind::RestoreBackup {
+            restore,
+            definition,
+        })
+        .await
+    }
+
+    async fn delete_backup(&self, delete: DeleteBackup) -> Result<(), AgentError> {
+        self.backup_command(CommandKind::DeleteBackup(delete)).await
     }
 
     async fn deploy(&self, request: DeployRequest) -> Result<Deployment, AgentError> {

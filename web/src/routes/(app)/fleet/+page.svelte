@@ -17,7 +17,7 @@
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { clock } from '#lib/stores/clock.svelte.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
-	import { api } from '#lib/stores/session.svelte.ts';
+	import { api, session } from '#lib/stores/session.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import { onMount } from 'svelte';
 
@@ -26,6 +26,8 @@
 	let loading = $state(true);
 	let loadError = $state<unknown>(null);
 
+	/** Enrolling nodes, and even listing the tokens, needs an administrator. */
+	const admin = $derived(session.can('admin'));
 	let tokens = $state<EnrollToken[]>([]);
 	/**
 	 * Why tokens cannot be listed: `403` without admin, `503` without `[grpc]`
@@ -81,7 +83,7 @@
 
 	onMount(() => {
 		void loadNodes().then(loadUsage);
-		void loadTokens();
+		if (admin) void loadTokens();
 		const stopPoll = poll(async () => {
 			await loadNodes();
 			await loadUsage();
@@ -148,7 +150,7 @@
 	subtitle={loading ? t('ops.fleet.subtitleLoading') : t('ops.fleet.subtitle', { online, active })}
 >
 	{#snippet actions()}
-		<Button variant="primary" onclick={openEnroll}>{t('ops.fleet.enrollNode')}</Button>
+		{#if admin}<Button variant="primary" onclick={openEnroll}>{t('ops.fleet.enrollNode')}</Button>{/if}
 	{/snippet}
 </PageHeader>
 
@@ -158,22 +160,24 @@
 	</Section>
 </AsyncState>
 
-<Section title={t('ops.fleet.enrollmentTokens')}>
-	{#if tokensError}
-		<Notice>{tokensErrorText(tokensError)}</Notice>
-	{:else}
-		{#if tokenAction.error}<Notice tone="danger">{tokenAction.error}</Notice>{/if}
-		<EnrollTokenList {tokens} now={clock.now} busy={tokenAction.busy} onDelete={deleteToken} />
-	{/if}
-</Section>
+{#if admin}
+	<Section title={t('ops.fleet.enrollmentTokens')}>
+		{#if tokensError}
+			<Notice>{tokensErrorText(tokensError)}</Notice>
+		{:else}
+			{#if tokenAction.error}<Notice tone="danger">{tokenAction.error}</Notice>{/if}
+			<EnrollTokenList {tokens} now={clock.now} busy={tokenAction.busy} onDelete={deleteToken} />
+		{/if}
+	</Section>
 
-<EnrollDialog
-	open={enrolling}
-	bind:draft
-	{errors}
-	busy={enroll.busy}
-	error={enroll.error}
-	{created}
-	onSubmit={createToken}
-	onClose={closeEnroll}
-/>
+	<EnrollDialog
+		open={enrolling}
+		bind:draft
+		{errors}
+		busy={enroll.busy}
+		error={enroll.error}
+		{created}
+		onSubmit={createToken}
+		onClose={closeEnroll}
+	/>
+{/if}

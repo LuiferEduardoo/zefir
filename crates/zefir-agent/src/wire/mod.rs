@@ -46,6 +46,7 @@ use std::time::Duration;
 use thiserror::Error;
 use zefir_domain::{Timestamp, ValidationError};
 
+mod backup;
 mod deploy;
 mod monitor;
 mod service;

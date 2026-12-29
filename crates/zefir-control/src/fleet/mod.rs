@@ -69,7 +69,9 @@ pub struct AgentSession {
     /// Its version.
     pub version: String,
     /// What it can do beyond the base protocol
-    /// ([`zefir_domain::update::SELF_UPDATE_CAPABILITY`]).
+    /// ([`zefir_domain::update::SELF_UPDATE_CAPABILITY`],
+    /// [`zefir_domain::backup::BACKUPS_CAPABILITY`],
+    /// [`zefir_domain::PATH_ROUTING_CAPABILITY`]).
     pub capabilities: Vec<String>,
 }
 
@@ -77,9 +79,23 @@ impl AgentSession {
     /// Whether the agent accepts `UpdateAgent`.
     #[must_use]
     pub fn can_self_update(&self) -> bool {
-        self.capabilities
-            .iter()
-            .any(|c| c == zefir_domain::update::SELF_UPDATE_CAPABILITY)
+        self.has(zefir_domain::update::SELF_UPDATE_CAPABILITY)
+    }
+
+    /// Whether the agent accepts the backup commands.
+    #[must_use]
+    pub fn can_back_up(&self) -> bool {
+        self.has(zefir_domain::backup::BACKUPS_CAPABILITY)
+    }
+
+    /// Whether the agent serves domains with a path.
+    #[must_use]
+    pub fn can_route_paths(&self) -> bool {
+        self.has(zefir_domain::PATH_ROUTING_CAPABILITY)
+    }
+
+    fn has(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|c| c == capability)
     }
 }
 

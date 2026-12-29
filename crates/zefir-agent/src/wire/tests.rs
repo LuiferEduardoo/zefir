@@ -6,6 +6,11 @@ use std::num::{NonZeroU16, NonZeroU32};
 use std::time::Duration;
 
 use prost::Message as _;
+use zefir_domain::backup::{
+    BackupJob, BackupKey, DatabaseAccess, DatabaseEngine, DatabaseIdent, DeleteBackup, JobKind,
+    JobPhase, JobStatus, RestoreBackup, RunBackup, S3Access, S3Addressing, S3Location,
+    SafetyBackup, SafetyTarget, StorageTarget, StoredObject,
+};
 use zefir_domain::monitor::{
     Aggregate, HealthState, HealthTransition, MetricSeries, MetricSubject, MetricsQuery,
     MonitorEvent, Resolution, Sample, SeriesPoint, ServiceRef,
@@ -15,12 +20,13 @@ use zefir_domain::shedding::{
     ShedAction, ShedActionKind, ShedEntry, ShedPhase, ShedPolicy, ShedSnapshot,
 };
 use zefir_domain::{
-    CommandId, DeployStrategy, DeployTrigger, Deployment, DeploymentEvent, DeploymentId,
-    DeploymentSnapshot, DeploymentStatus, DesiredSecret, DesiredService, DesiredSnapshot,
-    DesiredState, DomainId, EnvKey, EnvVars, Exposure, Hostname, ImageRef, NodeId, NodeName,
-    OutboxEntry, OutboxPayload, OutboxSeq, ProbeSpec, Project, ProjectId, ProjectName,
-    RegistryAuth, RegistryHost, Release, ReleaseId, SecretRef, SecretScope, SecretValue, Service,
-    ServiceDomain, ServiceId, ServiceName, Tier, Timestamp, ValidationError, Volume,
+    BackupDestinationId, BackupId, CommandId, DeployStrategy, DeployTrigger, Deployment,
+    DeploymentEvent, DeploymentId, DeploymentSnapshot, DeploymentStatus, DesiredSecret,
+    DesiredService, DesiredSnapshot, DesiredState, DomainId, EnvKey, EnvVars, Exposure, Hostname,
+    ImageRef, NodeId, NodeName, OutboxEntry, OutboxPayload, OutboxSeq, ProbeSpec, Project,
+    ProjectId, ProjectName, RegistryAuth, RegistryHost, Release, ReleaseId, SecretRef, SecretScope,
+    SecretValue, Service, ServiceDomain, ServiceId, ServiceName, Tier, Timestamp, ValidationError,
+    Volume,
 };
 
 use super::proto as pb;
@@ -95,12 +101,22 @@ fn definition() -> PlainDefinition {
     let project = project();
     let service = service(&project);
     PlainDefinition {
-        domains: vec![ServiceDomain {
-            id: DomainId::generate(),
-            service_id: service.id,
-            hostname: Hostname::new("api.example.com").unwrap(),
-            created_at: ts(3),
-        }],
+        domains: vec![
+            ServiceDomain {
+                id: DomainId::generate(),
+                service_id: service.id,
+                hostname: Hostname::new("api.example.com").unwrap(),
+                path: None,
+                created_at: ts(3),
+            },
+            ServiceDomain {
+                id: DomainId::generate(),
+                service_id: service.id,
+                hostname: Hostname::new("example.com").unwrap(),
+                path: Some("/api".parse().unwrap()),
+                created_at: ts(4),
+            },
+        ],
         secrets: vec![
             DesiredSecret {
                 scope: SecretScope::Project(project.id),
@@ -311,6 +327,27 @@ fn commands() -> Vec<Command> {
         CommandKind::ReleaseAllShed,
         CommandKind::PauseShedding(true),
         CommandKind::UpdateAgent(zefir_domain::update::Version::new(0, 3, 0)),
+        CommandKind::RunBackup {
+            run: run_backup(),
+            definition: definition_for_auth.clone(),
+        },
+        CommandKind::RestoreBackup {
+            restore: RestoreBackup {
+                id: BackupId::generate(),
+                access: run_backup().access,
+                object: stored_object("a/b.gz"),
+                source: s3_target(),
+                safety: Some(SafetyTarget {
+                    id: BackupId::generate(),
+                    key: BackupKey::new("a/safety.gz").unwrap(),
+                }),
+            },
+            definition: definition_for_auth.clone(),
+        },
+        CommandKind::DeleteBackup(DeleteBackup {
+            key: BackupKey::new("a/b.gz").unwrap(),
+            target: StorageTarget::Local,
+        }),
         CommandKind::Deploy {
             deployment: deployment(),
             release: release(),
@@ -330,6 +367,75 @@ fn commands() -> Vec<Command> {
             kind,
         })
         .collect()
+}
+
+fn s3_target() -> StorageTarget {
+    StorageTarget::S3(S3Access {
+        id: BackupDestinationId::generate(),
+        location: S3Location {
+            endpoint: "https://s3.example.com:9000".to_owned(),
+            region: "auto".to_owned(),
+            bucket: "backups".to_owned(),
+            prefix: Some("zefir/prod".to_owned()),
+            access_key_id: "AKID".to_owned(),
+            addressing: S3Addressing::VirtualHost,
+        },
+        secret_key: SecretValue::new(CANARY),
+    })
+}
+
+fn stored_object(key: &str) -> StoredObject {
+    StoredObject {
+        key: BackupKey::new(key).unwrap(),
+        size: 42,
+        sha256: "0f".repeat(32),
+    }
+}
+
+fn run_backup() -> RunBackup {
+    RunBackup {
+        id: BackupId::generate(),
+        access: DatabaseAccess {
+            engine: DatabaseEngine::Mongodb,
+            database: None,
+            username: DatabaseIdent::new("admin").unwrap(),
+            password_key: EnvKey::new("TOKEN").unwrap(),
+        },
+        key: BackupKey::new("a/b.gz").unwrap(),
+        target: s3_target(),
+        previous_size: Some(7),
+    }
+}
+
+/// A job in every state, with and without the optional fields.
+fn backup_jobs() -> Vec<BackupJob> {
+    let queued = BackupJob::queued(
+        BackupId::generate(),
+        ServiceId::generate(),
+        JobKind::Backup,
+        ts(1),
+    );
+    let mut jobs = vec![queued.clone()];
+    for phase in JobPhase::ALL {
+        let mut running = queued.clone();
+        running.kind = JobKind::Restore;
+        running.enter(phase, ts(2));
+        jobs.push(running);
+    }
+    let mut succeeded = queued.clone();
+    succeeded.enter(JobPhase::Dumping, ts(2));
+    succeeded.object = Some(stored_object("a/b.gz"));
+    succeeded.succeed(ts(3));
+    jobs.push(succeeded);
+    let mut failed = queued;
+    failed.safety = Some(SafetyBackup {
+        id: BackupId::generate(),
+        object: stored_object("a/safety.gz"),
+    });
+    failed.fail("no space", ts(3));
+    assert_eq!(failed.status, JobStatus::Failed);
+    jobs.push(failed);
+    jobs
 }
 
 /// Encodes `value`, serializes and parses the bytes, and decodes it again.
@@ -359,6 +465,26 @@ where
 {
     let expected = format!("{value:?}");
     assert_eq!(format!("{:?}", through_the_wire(value)), expected);
+}
+
+/// What an agent older than path domains decodes: field 5 is unknown to it, so
+/// it must not find a path domain anywhere else.
+#[test]
+fn an_older_agent_sees_no_domain_for_a_path() {
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct OldDefinition {
+        #[prost(message, repeated, tag = "3")]
+        domains: Vec<OldDomain>,
+    }
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct OldDomain {
+        #[prost(string, tag = "3")]
+        hostname: String,
+    }
+    let bytes = definition().into_proto().encode_to_vec();
+    let old = OldDefinition::decode(bytes.as_slice()).unwrap();
+    let hosts: Vec<_> = old.domains.iter().map(|d| d.hostname.as_str()).collect();
+    assert_eq!(hosts, ["api.example.com"]);
 }
 
 #[test]
@@ -475,7 +601,7 @@ fn health_and_shedding_round_trip() {
 fn commands_round_trip() {
     let commands = commands();
     // Every kind, plus a deploy carrying a registry credential.
-    assert_eq!(commands.len(), 13, "every command kind is covered");
+    assert_eq!(commands.len(), 16, "every command kind is covered");
     for command in commands {
         assert_round_trip::<_, pb::Command>(command.clone());
         let back = Command::try_from(pb::Command::from(command.clone())).unwrap();
@@ -603,6 +729,7 @@ fn outbox_entries_round_trip() {
         .map(OutboxPayload::Monitor)
         .collect();
     payloads.push(OutboxPayload::Deployment(snapshot()));
+    payloads.extend(backup_jobs().into_iter().map(OutboxPayload::BackupJob));
     for (seq, payload) in (1..).zip(payloads) {
         assert_round_trip::<_, pb::Outbox>(OutboxEntry {
             seq: OutboxSeq::new(seq),
@@ -758,6 +885,9 @@ fn command_kinds_have_stable_names() {
             "release_all_shed",
             "pause_shedding",
             "update_agent",
+            "run_backup",
+            "restore_backup",
+            "delete_backup",
             "deploy",
         ]
     );
@@ -806,6 +936,74 @@ fn registry_credentials_round_trip_and_are_validated() {
     ] {
         let err = with_auth(bad).unwrap_err().to_string();
         assert!(err.contains("registry_auth"), "{err}");
+        assert!(!err.contains(CANARY), "{err}");
+    }
+}
+
+#[test]
+fn backup_commands_are_validated_on_decode() {
+    let command = |kind| Command {
+        id: CommandId::generate(),
+        deadline: ts(1),
+        kind,
+    };
+    let encoded = || -> pb::RunBackup {
+        let proto: pb::Command = command(CommandKind::RunBackup {
+            run: run_backup(),
+            definition: definition(),
+        })
+        .into_proto();
+        let Some(pb::command::Kind::RunBackup(run)) = proto.kind else {
+            unreachable!()
+        };
+        run
+    };
+    let decode = |run: pb::RunBackup| {
+        Command::from_proto(pb::Command {
+            command_id: CommandId::generate().to_string(),
+            deadline: 1,
+            kind: Some(pb::command::Kind::RunBackup(run)),
+        })
+    };
+    decode(encoded()).unwrap();
+    let access = |change: fn(&mut pb::S3Access)| {
+        let mut run = encoded();
+        let target = run.target.as_mut().unwrap();
+        let Some(pb::storage_target::Kind::S3(access)) = &mut target.kind else {
+            unreachable!()
+        };
+        change(access);
+        run
+    };
+    let changed = |change: fn(&mut pb::RunBackup)| {
+        let mut run = encoded();
+        change(&mut run);
+        run
+    };
+    for (bad, field) in [
+        (
+            access(|a| a.endpoint = "http://s3.example.com".into()),
+            "s3_access",
+        ),
+        (access(|a| a.secret_key.clear()), "s3_access.secret_key"),
+        (access(|a| a.addressing = 0), "s3_access.addressing"),
+        (
+            changed(|r| r.key = "../etc/passwd".into()),
+            "run_backup.key",
+        ),
+        (changed(|r| r.definition = None), "run_backup.definition"),
+        (changed(|r| r.target = None), "run_backup.target"),
+        (
+            changed(|r| r.access.as_mut().unwrap().database = Some("--all".into())),
+            "database_access.database",
+        ),
+        (
+            changed(|r| r.access.as_mut().unwrap().engine = 99),
+            "database_access.engine",
+        ),
+    ] {
+        let err = decode(bad).unwrap_err().to_string();
+        assert!(err.contains(field), "{field}: {err}");
         assert!(!err.contains(CANARY), "{err}");
     }
 }
@@ -1008,7 +1206,7 @@ fn unspecified_and_unknown_enum_values_are_rejected() {
 #[test]
 fn invalid_identifiers_and_names_are_rejected() {
     type Corrupt = fn(&mut pb::ServiceDefinition);
-    let cases: [(&str, Corrupt); 6] = [
+    let cases: [(&str, Corrupt); 8] = [
         ("project.id", |p| {
             p.project.as_mut().unwrap().id = "not-a-uuid".to_owned();
         }),
@@ -1027,6 +1225,13 @@ fn invalid_identifiers_and_names_are_rejected() {
         }),
         ("domain.hostname", |p| {
             p.domains[0].hostname = "localhost".to_owned();
+        }),
+        ("path_domain.path", |p| {
+            p.path_domains[0].path = "/a*".to_owned();
+        }),
+        // Never the whole host.
+        ("path_domain.path", |p| {
+            p.path_domains[0].path.clear();
         }),
         ("secret.key", |p| p.secrets[0].key = "BAD-KEY".to_owned()),
     ];

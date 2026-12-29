@@ -6,6 +6,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
+use crate::backup::{BackupRecord, JobKind};
 use crate::monitor::{HealthState, MonitorEvent, ServiceRef};
 use crate::{
     AlertChannelId, AlertId, DeploymentId, NodeName, SealedSecret, Timestamp, ValidationError,
@@ -76,13 +77,15 @@ pub enum AlertKind {
     ServiceRestarted,
     /// Priority Shedding paused services (M4).
     Shedding,
+    /// A backup failed, was skipped or was lost, or a restore failed.
+    BackupFailed,
     /// A test notification.
     Test,
 }
 
 impl AlertKind {
     /// Every kind.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::ServiceDown,
         Self::CrashLoop,
         Self::HeartbeatLost,
@@ -91,6 +94,7 @@ impl AlertKind {
         Self::DeployRolledBack,
         Self::ServiceRestarted,
         Self::Shedding,
+        Self::BackupFailed,
         Self::Test,
     ];
 
@@ -106,17 +110,22 @@ impl AlertKind {
             Self::DeployRolledBack => "deploy_rolled_back",
             Self::ServiceRestarted => "service_restarted",
             Self::Shedding => "shedding",
+            Self::BackupFailed => "backup_failed",
             Self::Test => "test",
         }
     }
 
     /// `true` for one-off events that never resolve (deploy failures, restarts,
-    /// tests); `false` for conditions that fire and later resolve.
+    /// failed backups, tests); `false` for conditions that fire and later resolve.
     #[must_use]
     pub const fn is_oneshot(self) -> bool {
         matches!(
             self,
-            Self::DeployFailed | Self::DeployRolledBack | Self::ServiceRestarted | Self::Test
+            Self::DeployFailed
+                | Self::DeployRolledBack
+                | Self::ServiceRestarted
+                | Self::BackupFailed
+                | Self::Test
         )
     }
 }
@@ -365,6 +374,41 @@ impl Alert {
                 .message
                 .push_str(" The previous release keeps serving.");
         }
+        alert
+    }
+
+    /// A backup of a service failed, was skipped or was lost, or a restore
+    /// into it failed (critical: its database may be incomplete).
+    #[must_use]
+    pub fn backup_failed(node: Option<&NodeName>, record: &BackupRecord, at: Timestamp) -> Self {
+        let service = ServiceRef {
+            id: record.service_id,
+            project: record.project.clone(),
+            name: record.service.clone(),
+        };
+        let (what, severity) = match record.kind.job() {
+            JobKind::Backup => ("Backup", Severity::Warning),
+            JobKind::Restore => ("Restore", Severity::Critical),
+        };
+        let database = record.access.database_label();
+        let on = node.map(|node| format!(" on {node}")).unwrap_or_default();
+        let mut alert = Self::new(
+            AlertKind::BackupFailed,
+            severity,
+            format!(
+                "{}:{}:{}:{database}",
+                record.kind.job().as_str(),
+                record.node_id,
+                record.service_id
+            ),
+            at,
+        )
+        .text(
+            format!("{what} of {service} ({database}){on} failed"),
+            record.error.as_deref().unwrap_or("unknown error"),
+        );
+        alert.node = node.cloned();
+        alert.service = Some(service);
         alert
     }
 
@@ -1146,5 +1190,31 @@ mod tests {
         let unknown = Alert::deploy_failed(None, &s, id, "boom", false, at(1));
         assert_eq!(unknown.title, format!("Deployment of {s} failed"));
         assert_eq!(unknown.fingerprint, format!("deploy:{}", s.id));
+    }
+
+    #[test]
+    fn a_failed_restore_is_more_urgent_than_a_failed_backup() {
+        use crate::backup::{BackupKind, JobStatus, test_record};
+        let mut backup = test_record(BackupKind::Scheduled, JobStatus::Queued);
+        backup.fail("pg_dump: no space left", at(1));
+        let alert = Alert::backup_failed(Some(&node()), &backup, at(1));
+        assert_eq!(
+            (alert.kind, alert.severity),
+            (AlertKind::BackupFailed, Severity::Warning)
+        );
+        assert_eq!(
+            alert.title,
+            format!("Backup of shop/db (app) on {} failed", node())
+        );
+        assert_eq!(alert.message, "pg_dump: no space left");
+        let mut restore = test_record(BackupKind::Restore, JobStatus::Queued);
+        restore.service_id = backup.service_id;
+        restore.node_id = backup.node_id;
+        restore.fail("boom", at(1));
+        let critical = Alert::backup_failed(None, &restore, at(1));
+        assert_eq!(critical.severity, Severity::Critical);
+        assert_eq!(critical.title, "Restore of shop/db (app) failed");
+        assert_ne!(critical.fingerprint, alert.fingerprint);
+        assert!(AlertKind::BackupFailed.is_oneshot());
     }
 }

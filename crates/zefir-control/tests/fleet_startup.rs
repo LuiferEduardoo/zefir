@@ -500,6 +500,7 @@ impl Harness {
                     },
                     None,
                 ),
+                backups: None,
                 desired: None,
                 cipher: Arc::new(XChaChaCipher::new(MasterKey::generate().unwrap())),
                 clock: Arc::new(ManualClock::new(Timestamp::from_millis(NOW))),

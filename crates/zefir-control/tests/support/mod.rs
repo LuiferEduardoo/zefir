@@ -37,9 +37,11 @@ use tonic::{Status, Streaming};
 use zefir_adapters::crypto::{MasterKey, XChaChaCipher};
 use zefir_adapters::sqlite::{
     self, Schema, SqliteAlertChannelRepository, SqliteAlertRepository,
-    SqliteAppliedCommandRepository, SqliteDeploymentRepository, SqliteDesiredStateRepository,
-    SqliteInstanceRepository, SqliteNodeRepository, SqliteOutboxRepository, SqlitePool,
-    SqliteProjectRepository, SqliteReleaseRepository, SqliteServiceRepository,
+    SqliteAppliedCommandRepository, SqliteBackupDestinationRepository,
+    SqliteBackupPolicyRepository, SqliteBackupRepository, SqliteDeploymentRepository,
+    SqliteDesiredStateRepository, SqliteInstanceRepository, SqliteNodeRepository,
+    SqliteOutboxRepository, SqlitePool, SqliteProjectRepository, SqliteReleaseRepository,
+    SqliteServiceRepository,
 };
 use zefir_agent::node::NodeOps;
 use zefir_agent::remote::{
@@ -55,6 +57,7 @@ use zefir_agent::{
     ServiceManager,
 };
 use zefir_control::agent::{InProcessAgent, NodeAgent};
+use zefir_control::backups::{BackupPorts, BackupSink};
 use zefir_control::fleet::{
     Authenticate, DesiredSource, Enrollment, FleetConfig, FleetPorts, FleetServer, ProgressPorts,
     ProgressSink,
@@ -222,6 +225,15 @@ impl Notifier for NullNotifier {
     }
 }
 
+/// The backup repositories of `cp.db`.
+pub fn backup_ports(pool: &SqlitePool) -> BackupPorts {
+    BackupPorts {
+        destinations: Arc::new(SqliteBackupDestinationRepository::new(pool.clone())),
+        policies: Arc::new(SqliteBackupPolicyRepository::new(pool.clone())),
+        records: Arc::new(SqliteBackupRepository::new(pool.clone())),
+    }
+}
+
 /// Fleet tunables for tests: short timeouts, agents of version 1.x.
 pub fn fleet_config() -> FleetConfig {
     FleetConfig {
@@ -322,6 +334,7 @@ impl CpDb {
             id: DomainId::generate(),
             service_id: definition.service.id,
             hostname: Hostname::new(format!("{name}.example")).unwrap(),
+            path: None,
             created_at: Timestamp::EPOCH,
         }];
         definition.validate().unwrap();
@@ -470,6 +483,11 @@ impl Cp {
                 nodes: db.nodes.clone(),
                 monitoring: hub.clone(),
                 progress,
+                backups: Some(BackupSink::new(
+                    backup_ports(&db.pool),
+                    Some(hub.clone()),
+                    clock.clone(),
+                )),
                 desired,
                 cipher: db.cipher.clone(),
                 clock,
@@ -765,7 +783,7 @@ impl RemoteNode {
             },
             SessionConfig {
                 agent_version: "1.2.3".to_owned(),
-                capabilities: Vec::new(),
+                capabilities: vec![zefir_domain::PATH_ROUTING_CAPABILITY.to_owned()],
                 heartbeat_interval: Duration::from_millis(50),
                 reconnect_initial: Duration::from_millis(1),
                 reconnect_max: Duration::from_millis(5),

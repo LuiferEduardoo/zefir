@@ -47,7 +47,7 @@ pub use dial::{
 };
 pub use enroll::{EnrollError, EnrollOptions, Enrollment, enroll};
 pub use executor::{CommandExecutor, ExecutorPorts};
-pub use outbox::OutboxDeploymentRepository;
+pub use outbox::{OutboxBackupReporter, OutboxDeploymentRepository};
 pub use recovery::recover_interrupted;
 pub use renewal::{
     CertificateRenewal, CertificateRenewer, GrpcRenewal, RenewError, RenewalConfig, RenewerPorts,

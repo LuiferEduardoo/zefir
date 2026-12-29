@@ -6,6 +6,7 @@ export const en = {
 	// Projects list.
 	'workloads.projectsSubtitle': 'Projects group services that share secrets and, optionally, a private network.',
 	'workloads.noProjects': 'No projects yet. Create one below, then add services to it.',
+	'workloads.noProjectsReadOnly': 'No projects yet. An administrator can create one.',
 	'workloads.project': 'Project',
 	'workloads.services': 'Services',
 	'workloads.internalNetwork': 'Internal network',
@@ -121,7 +122,7 @@ export const en = {
 	'workloads.stopGracePeriod': 'Stop grace period (s)',
 	'workloads.stopGraceHint': 'Between SIGTERM and SIGKILL.',
 	'workloads.addDomain': 'Add domain',
-	'workloads.domainsHint': 'Served with automatic HTTPS. Requires a public port.',
+	'workloads.domainsHint': 'Served with automatic HTTPS. Requires a public port. Add a path (example.com/api) to share a hostname between services: the service receives the full path, prefix included.',
 	'workloads.secrets': 'Secrets',
 	'workloads.addSecretReference': 'Add secret reference',
 	'workloads.secretsHint':
@@ -276,6 +277,7 @@ export const es: Translation<typeof en> = {
 	'workloads.projectsSubtitle':
 		'Los proyectos agrupan servicios que comparten secretos y, opcionalmente, una red privada.',
 	'workloads.noProjects': 'Aún no hay proyectos. Crear uno abajo y luego añadirle servicios.',
+	'workloads.noProjectsReadOnly': 'Aún no hay proyectos. Un administrador puede crear uno.',
 	'workloads.project': 'Proyecto',
 	'workloads.services': 'Servicios',
 	'workloads.internalNetwork': 'Red interna',
@@ -386,7 +388,7 @@ export const es: Translation<typeof en> = {
 	'workloads.stopGracePeriod': 'Periodo de gracia de detención (s)',
 	'workloads.stopGraceHint': 'Entre SIGTERM y SIGKILL.',
 	'workloads.addDomain': 'Añadir dominio',
-	'workloads.domainsHint': 'Se sirven con HTTPS automático. Se requiere un puerto público.',
+	'workloads.domainsHint': 'Se sirven con HTTPS automático. Se requiere un puerto público. Añade una ruta (example.com/api) para compartir un nombre de host entre servicios: el servicio recibe la ruta completa, con el prefijo.',
 	'workloads.secrets': 'Secretos',
 	'workloads.addSecretReference': 'Añadir referencia a secreto',
 	'workloads.secretsHint':

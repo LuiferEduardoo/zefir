@@ -294,7 +294,7 @@ go to stderr.
 ```bash
 zefir-control keygen --out /etc/zefir/master.key     # once; back it up
 zefir-control token create --name ci --scope deploy  # prints the token once
-zefir-control user create --username admin           # prompts for the password
+zefir-control user create --username admin [--role read|deploy|admin]  # prompts for the password
 zefir-control node token create [--name edge-1] [--tag prod] [--ttl-mins 15]  # enroll a node
 zefir-control node revoke --name edge-1               # refuse a node from now on
 zefir-control node add --name edge-1 --cert edge-1.pem [--tag prod]  # a remote node (manual PKI)

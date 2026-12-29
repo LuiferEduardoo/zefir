@@ -67,7 +67,8 @@ pub struct PlainDefinition {
     pub project: Project,
     /// The service.
     pub service: Service,
-    /// Hostnames routed to the service (public services only).
+    /// Domains routed to the service (public services only). On the wire the ones
+    /// with a path go after the others.
     pub domains: Vec<ServiceDomain>,
     /// The secrets the service references, from its project and itself.
     pub secrets: Vec<DesiredSecret>,
@@ -106,7 +107,7 @@ impl FromProto<pb::ServiceDefinition> for PlainDefinition {
         Ok(Self {
             project: Project::from_proto(required("definition.project", proto.project)?)?,
             service: Service::from_proto(required("definition.service", proto.service)?)?,
-            domains: decode_all(proto.domains)?,
+            domains: decode_domains(proto.domains, proto.path_domains)?,
             secrets: decode_all(proto.secrets)?,
         })
     }
@@ -114,10 +115,12 @@ impl FromProto<pb::ServiceDefinition> for PlainDefinition {
 
 impl IntoProto<pb::ServiceDefinition> for PlainDefinition {
     fn into_proto(self) -> pb::ServiceDefinition {
+        let (domains, path_domains) = encode_domains(self.domains);
         pb::ServiceDefinition {
             project: Some(self.project.into_proto()),
             service: Some(self.service.into_proto()),
-            domains: encode_all(self.domains),
+            domains,
+            path_domains,
             secrets: encode_all(self.secrets),
         }
     }
@@ -326,26 +329,61 @@ impl IntoProto<pb::ProbeSpec> for ProbeSpec {
     }
 }
 
-impl FromProto<pb::ServiceDomain> for ServiceDomain {
-    fn from_proto(proto: pb::ServiceDomain) -> Result<Self, WireError> {
-        Ok(Self {
+/// Joins the domains of a definition: whole hosts, then the ones with a path.
+fn decode_domains(
+    hosts: Vec<pb::ServiceDomain>,
+    paths: Vec<pb::ServicePathDomain>,
+) -> Result<Vec<ServiceDomain>, WireError> {
+    let hosts = hosts.into_iter().map(|proto| {
+        Ok(ServiceDomain {
             id: parse("domain.id", &proto.id)?,
             service_id: parse("domain.service_id", &proto.service_id)?,
             hostname: parse("domain.hostname", &proto.hostname)?,
+            path: None,
             created_at: at(proto.created_at),
         })
-    }
+    });
+    let paths = paths.into_iter().map(|proto| {
+        Ok(ServiceDomain {
+            id: parse("path_domain.id", &proto.id)?,
+            service_id: parse("path_domain.service_id", &proto.service_id)?,
+            hostname: parse("path_domain.hostname", &proto.hostname)?,
+            path: Some(parse("path_domain.path", &proto.path)?),
+            created_at: at(proto.created_at),
+        })
+    });
+    hosts.chain(paths).collect()
 }
 
-impl IntoProto<pb::ServiceDomain> for ServiceDomain {
-    fn into_proto(self) -> pb::ServiceDomain {
-        pb::ServiceDomain {
-            id: self.id.to_string(),
-            service_id: self.service_id.to_string(),
-            hostname: self.hostname.to_string(),
-            created_at: self.created_at.as_millis(),
+/// Splits the domains of a definition. There is deliberately no conversion of a
+/// single [`ServiceDomain`] to `pb::ServiceDomain`: it would drop the path, and
+/// the node would route the whole host.
+fn encode_domains(
+    domains: Vec<ServiceDomain>,
+) -> (Vec<pb::ServiceDomain>, Vec<pb::ServicePathDomain>) {
+    let (mut hosts, mut paths) = (Vec::new(), Vec::new());
+    for domain in domains {
+        let id = domain.id.to_string();
+        let service_id = domain.service_id.to_string();
+        let hostname = domain.hostname.to_string();
+        let created_at = domain.created_at.as_millis();
+        match domain.path {
+            None => hosts.push(pb::ServiceDomain {
+                id,
+                service_id,
+                hostname,
+                created_at,
+            }),
+            Some(path) => paths.push(pb::ServicePathDomain {
+                id,
+                service_id,
+                hostname,
+                path: path.to_string(),
+                created_at,
+            }),
         }
     }
+    (hosts, paths)
 }
 
 impl FromProto<pb::Secret> for DesiredSecret {

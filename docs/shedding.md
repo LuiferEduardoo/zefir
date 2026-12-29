@@ -86,6 +86,9 @@ Unavailable`) first, then the container gets `SIGTERM` and, after its
 `stop_grace_secs`, `SIGKILL`. The container is kept (not removed), so restoring
 is a plain start.
 
+With a [domain that has a path](networking.md#sharing-a-hostname-by-path), only
+the service's own paths answer `503`; the other services of the hostname go on.
+
 **Restored**: the container starts and the route points at it again.
 
 The agent records each decision in `agent.db` (`shed_state`) **before** acting.

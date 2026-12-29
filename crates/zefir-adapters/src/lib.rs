@@ -7,12 +7,15 @@
 //! internal CA (rcgen), the read-only discovery of a Docker + nginx host for the
 //! migration, the host operations of that migration (Docker, nginx), and the
 //! self-update's release feed and verified downloads, and the GitHub App client and
-//! image builder of services built from GitHub (plan 0009).
+//! image builder of services built from GitHub (plan 0009), and the stores of database
+//! backups (the node's disk and S3-compatible buckets, plan 0011).
 //!
 //! Adapters are thin translators between domain types and external systems. They hold
 //! no business rules. Each adapter lives behind a cargo feature of the same name so
 //! that binaries only compile what they use.
 
+#[cfg(feature = "backup")]
+pub mod backup;
 #[cfg(feature = "caddy")]
 pub mod caddy;
 pub mod clock;

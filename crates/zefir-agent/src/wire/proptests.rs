@@ -175,14 +175,16 @@ fn service() -> impl Strategy<Value = Service> {
 }
 
 fn domain() -> impl Strategy<Value = ServiceDomain> {
-    (uuid(), uuid(), hostname(), timestamp()).prop_map(|(id, service_id, hostname, created_at)| {
-        ServiceDomain {
+    let path = option::of("(/[a-z0-9._~-]{0,5}[a-z0-9]){1,3}");
+    (uuid(), uuid(), hostname(), path, timestamp()).prop_map(
+        |(id, service_id, hostname, path, created_at)| ServiceDomain {
             id: DomainId::from_uuid(id),
             service_id: ServiceId::from_uuid(service_id),
             hostname,
+            path: path.map(|p| p.parse().unwrap()),
             created_at,
-        }
-    })
+        },
+    )
 }
 
 fn secret() -> impl Strategy<Value = DesiredSecret> {
@@ -204,11 +206,15 @@ fn definition() -> impl Strategy<Value = PlainDefinition> {
         vec(domain(), 0..3),
         vec(secret(), 0..3),
     )
-        .prop_map(|(project, service, domains, secrets)| PlainDefinition {
-            project,
-            service,
-            domains,
-            secrets,
+        .prop_map(|(project, service, mut domains, secrets)| {
+            // The order of the wire: whole hosts first.
+            domains.sort_by_key(|d| d.path.is_some());
+            PlainDefinition {
+                project,
+                service,
+                domains,
+                secrets,
+            }
         })
 }
 

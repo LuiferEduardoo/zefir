@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Alert } from './api/types.ts';
+import type { Alert, Backup } from './api/types.ts';
 import { i18n } from './i18n/i18n.svelte.ts';
 import { describeEvent } from './live-format.ts';
 
@@ -61,6 +61,16 @@ describe('describeEvent', () => {
 		expect(describeEvent({ type: 'alert', data: alert })?.tone).toBe('danger');
 		const resolved = describeEvent({ type: 'alert', data: { ...alert, status: 'resolved', resolved_at: 20 } });
 		expect(resolved).toEqual({ at: 20, tone: 'success', text: 'Resolved: Service shop/api is down' });
+	});
+
+	it('describes only the end of a backup or restore', () => {
+		const data = { kind: 'restore', project: 'shop', service: 'db', status: 'failed', error: 'no space left', finished_at: 7 } as Backup;
+		expect(describeEvent({ type: 'backup', data })).toEqual({
+			at: 7,
+			tone: 'danger',
+			text: 'Restore of shop/db failed: no space left'
+		});
+		expect(describeEvent({ type: 'backup', data: { ...data, status: 'running' } })).toBeNull();
 	});
 
 	it('describes lagging at the current time', () => {

@@ -388,7 +388,8 @@ impl Shedder {
             let running = deployed
                 && def.service.desired_state == DesiredState::Running
                 && !self.is_shed(id)
-                && !self.manager.is_deploying(id);
+                && !self.manager.is_deploying(id)
+                && !self.manager.has_job(id);
             let memory_bytes = snapshot
                 .services
                 .iter()

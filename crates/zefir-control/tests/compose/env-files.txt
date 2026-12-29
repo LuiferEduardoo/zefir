@@ -1,0 +1,11 @@
+blocker 10 api [variable-ambiguous] Compose would rewrite the value of `MODE` as a number, a date or a boolean; put it in quotes
+blocker 11 api [variable-ambiguous] Compose would rewrite the value of `VERSION` as a number, a date or a boolean; put it in quotes
+blocker 13 api [variable-name] `app.name` is not a valid variable name: only letters, digits and `_`
+warning 2 api [restart-changed] the service is always restarted, whatever `restart` says
+warning - - [no-domain] no service has a domain, so nothing will be reachable from outside
+note 7 api [env-file-skipped] `local.env` is optional and was not supplied
+order [["api"]]
+service api acme/api:1 port=None probe=None blue-green command=None
+  API_TOKEN=(secret)
+  DEBUG=1
+  POSTGRES_PASSWORD=(secret)

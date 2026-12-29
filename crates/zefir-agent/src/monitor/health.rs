@@ -111,6 +111,8 @@ impl Monitor {
                 }
                 if self.options.auto_restart
                     && entry.tracker.state() == HealthState::Unhealthy
+                    // A dump or a restore would break.
+                    && !self.manager.has_job(def.service.id)
                     && entry.backoff.ready(at)
                 {
                     entry.backoff.record_attempt(at);

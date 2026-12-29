@@ -18,7 +18,7 @@ use crate::time::parse_duration;
     version,
     about = "Command-line client of the Zefir Control Plane",
     long_about = "Command-line client of the Zefir Control Plane: list, deploy, roll back, \
-                  start/stop/restart services, stream logs, manage secrets, registry credentials and nodes, \
+                  start/stop/restart services, stream logs, manage secrets, registry credentials, backups and nodes, \
                   and watch health, metrics, alerts and Priority Shedding.\n\n\
                   Start with `zefir login --url https://zefir.example.com`.",
     propagate_version = true
@@ -161,10 +161,17 @@ pub enum Command {
     /// write-only).
     #[command(subcommand)]
     Registries(RegistriesCommand),
+    /// Back up databases, restore them, and manage backup policies and
+    /// destinations.
+    #[command(subcommand)]
+    Backups(BackupsCommand),
     /// Browse the one-click service catalog and deploy a template as a new
     /// project.
     #[command(subcommand)]
     Catalog(CatalogCommand),
+    /// Import a Docker Compose file as a new project (admin).
+    #[command(subcommand)]
+    Compose(ComposeCommand),
     /// Show the health of every monitored service, or of one.
     Health(HealthArgs),
     /// Show host or service metrics over a time range.
@@ -613,6 +620,86 @@ pub struct CatalogDeployArgs {
     pub follow: FollowArgs,
 }
 
+/// `zefir compose …`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum ComposeCommand {
+    /// Show what a Docker Compose file would become, creating nothing. Fails if
+    /// the file cannot be imported as it is.
+    Preview {
+        /// The file and the decisions about it.
+        #[command(flatten)]
+        file: ComposeFileArgs,
+        /// Name (slug) of the project [default: the file's directory].
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Create a new project from a Docker Compose file and deploy its services
+    /// in order. Shows the preview and asks first.
+    Import(ComposeImportArgs),
+}
+
+/// `zefir compose import`.
+#[derive(Debug, Clone, Args)]
+pub struct ComposeImportArgs {
+    /// The file and the decisions about it.
+    #[command(flatten)]
+    pub file: ComposeFileArgs,
+    /// Name (slug) of the project to create; it must not exist.
+    pub project: String,
+    /// Display name of the project.
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Do not ask before creating the project.
+    #[arg(long, short)]
+    pub yes: bool,
+    /// Following the deployments.
+    #[command(flatten)]
+    pub follow: FollowArgs,
+}
+
+/// A Compose file and the decisions about it.
+#[derive(Debug, Clone, Args)]
+pub struct ComposeFileArgs {
+    /// The Compose file. `.env` and the env files it names are read from its
+    /// directory.
+    pub file: PathBuf,
+    /// A domain of a service, as `service=host` or `service=host/path`
+    /// (repeatable).
+    #[arg(long = "domain", short, value_name = "SERVICE=DOMAIN")]
+    pub domains: Vec<String>,
+    /// The port a service listens on, as `service=port` (repeatable).
+    #[arg(long = "port", value_name = "SERVICE=PORT")]
+    pub ports: Vec<String>,
+    /// The port that tells whether a service is ready, as `service=port`; 0 for
+    /// none (repeatable).
+    #[arg(long = "probe-port", value_name = "SERVICE=PORT")]
+    pub probe_ports: Vec<String>,
+    /// Store a variable as a sealed secret (repeatable).
+    #[arg(long = "secret", value_name = "SERVICE/VARIABLE")]
+    pub secrets: Vec<String>,
+    /// Store a variable in plain text although it looks like a credential
+    /// (repeatable).
+    #[arg(long = "plain", value_name = "SERVICE/VARIABLE")]
+    pub plain: Vec<String>,
+    /// Replace a relative path of the file by a volume that starts empty
+    /// (repeatable).
+    #[arg(long = "empty-volume", value_name = "PATH")]
+    pub empty_volumes: Vec<String>,
+    /// Let the services use this path of the server (repeatable).
+    #[arg(long = "allow-host-path", value_name = "PATH")]
+    pub host_paths: Vec<String>,
+    /// Import the services of a profile of the file too (repeatable).
+    #[arg(long = "with-profile", value_name = "NAME")]
+    pub profiles: Vec<String>,
+    /// Read an env file the Compose file names (or `.env`) from another path
+    /// (repeatable).
+    #[arg(long = "env-file", value_name = "NAME=PATH")]
+    pub env_files: Vec<String>,
+    /// Place every service on this node [default: the default node].
+    #[arg(long, value_name = "NAME")]
+    pub node: Option<String>,
+}
+
 /// `zefir registries …`.
 #[derive(Debug, Clone, Subcommand)]
 pub enum RegistriesCommand {
@@ -640,6 +727,186 @@ pub enum RegistriesCommand {
         /// Registry host.
         host: String,
     },
+}
+
+/// `zefir backups …`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum BackupsCommand {
+    /// List backups and restores, newest first (deleted services included).
+    #[command(visible_alias = "ls")]
+    List {
+        /// Only those of `<project>` or `<project>/<service>`.
+        #[arg(value_name = "PROJECT[/SERVICE]")]
+        scope: Option<SecretScope>,
+        /// How many to show.
+        #[arg(long, short = 'n', default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..=500))]
+        limit: u32,
+    },
+    /// Back up now with a policy of the service (one backup per node).
+    Run {
+        /// The service, as `<project>/<service>`.
+        #[arg(value_name = "PROJECT/SERVICE")]
+        target: ServiceRef,
+        /// Id of the policy (needed when the service has several).
+        #[arg(long, value_name = "ID")]
+        policy: Option<String>,
+        /// Following options.
+        #[command(flatten)]
+        follow: BackupFollowArgs,
+    },
+    /// Replace a service's database with a backup. Asks for the name of the
+    /// service first; the current data is backed up before anything changes.
+    Restore(RestoreArgs),
+    /// Delete a backup and its file.
+    #[command(visible_alias = "rm")]
+    Delete {
+        /// Id of the backup.
+        id: String,
+        /// Remove only the record, for a file that can no longer be reached.
+        #[arg(long)]
+        forget: bool,
+    },
+    /// Manage what is backed up, where and when.
+    #[command(subcommand)]
+    Policies(PoliciesCommand),
+    /// Manage S3-compatible destinations (secret keys are write-only).
+    #[command(subcommand)]
+    Destinations(DestinationsCommand),
+}
+
+/// Options to wait for a backup or a restore.
+#[derive(Debug, Clone, Args)]
+pub struct BackupFollowArgs {
+    /// Wait until it ends; exits with status 1 if it fails.
+    #[arg(short, long)]
+    pub follow: bool,
+    /// Give up following after this long (e.g. 10m); it goes on.
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration, requires = "follow")]
+    pub timeout: Option<Duration>,
+    /// How often to ask while following.
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "1s")]
+    pub poll_interval: Duration,
+}
+
+/// `zefir backups restore`.
+#[derive(Debug, Clone, Args)]
+pub struct RestoreArgs {
+    /// Id of the backup (see `zefir backups list`).
+    pub id: String,
+    /// Restore into this service [default: the one the backup is of].
+    #[arg(long, value_name = "PROJECT/SERVICE")]
+    pub into: Option<ServiceRef>,
+    /// Name of the service whose database is replaced, instead of being asked
+    /// for it.
+    #[arg(long, value_name = "PROJECT/SERVICE")]
+    pub confirm: Option<String>,
+    /// Do not back up the current data first: it cannot be recovered.
+    #[arg(long)]
+    pub no_safety_backup: bool,
+    /// Following options.
+    #[command(flatten)]
+    pub follow: BackupFollowArgs,
+}
+
+/// `zefir backups policies …`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum PoliciesCommand {
+    /// List the policies of a service.
+    #[command(visible_alias = "ls")]
+    List {
+        /// The service, as `<project>/<service>`.
+        #[arg(value_name = "PROJECT/SERVICE")]
+        target: ServiceRef,
+    },
+    /// Add a policy. What is not given is taken from the service's image and
+    /// variables, and printed.
+    Add(AddPolicyArgs),
+    /// Remove a policy; its backups stay.
+    #[command(visible_alias = "rm")]
+    Remove {
+        /// Id of the policy.
+        id: String,
+    },
+}
+
+/// `zefir backups policies add`.
+#[derive(Debug, Clone, Args)]
+pub struct AddPolicyArgs {
+    /// The service, as `<project>/<service>`.
+    #[arg(value_name = "PROJECT/SERVICE")]
+    pub target: ServiceRef,
+    /// Database engine.
+    #[arg(long, value_parser = ["postgres", "mysql", "mariadb", "mongodb"])]
+    pub engine: Option<String>,
+    /// Database to save.
+    #[arg(long, short)]
+    pub database: Option<String>,
+    /// Save every database (MongoDB only).
+    #[arg(long, conflicts_with = "database")]
+    pub all_databases: bool,
+    /// Database user.
+    #[arg(long, short = 'u')]
+    pub username: Option<String>,
+    /// Name of the secret holding its password (never the password).
+    #[arg(long, value_name = "KEY")]
+    pub password_key: Option<String>,
+    /// `local` (the node's disk: lost with the server) or the name of a
+    /// destination.
+    #[arg(long, default_value = "local")]
+    pub destination: String,
+    /// `manual`, `daily HH:MM` or `weekly <day> HH:MM`, in UTC.
+    #[arg(long, default_value = "daily 03:00")]
+    pub schedule: String,
+    /// Scheduled backups kept on each node.
+    #[arg(long, default_value_t = 7)]
+    pub keep: u32,
+}
+
+/// `zefir backups destinations …`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum DestinationsCommand {
+    /// List the destinations (never their secret key).
+    #[command(visible_alias = "ls")]
+    List,
+    /// Add an S3-compatible bucket. The secret access key is read from
+    /// standard input when it is not a terminal (or with --secret-stdin),
+    /// otherwise prompted without echo.
+    Add(AddDestinationArgs),
+    /// Remove a destination that nothing uses.
+    #[command(visible_alias = "rm")]
+    Remove {
+        /// Name or id of the destination.
+        destination: String,
+    },
+}
+
+/// `zefir backups destinations add`.
+#[derive(Debug, Clone, Args)]
+pub struct AddDestinationArgs {
+    /// Name of the destination.
+    pub name: String,
+    /// `https://` URL of the S3 API, without the bucket.
+    #[arg(long, value_name = "URL")]
+    pub endpoint: String,
+    /// Region (`auto` when the provider has none).
+    #[arg(long, default_value = "auto")]
+    pub region: String,
+    /// Bucket name.
+    #[arg(long)]
+    pub bucket: String,
+    /// Folder inside the bucket.
+    #[arg(long)]
+    pub prefix: Option<String>,
+    /// Access key id.
+    #[arg(long)]
+    pub access_key_id: String,
+    /// Read the secret access key from standard input even when it is a
+    /// terminal.
+    #[arg(long)]
+    pub secret_stdin: bool,
+    /// Put the bucket in the host name instead of the path.
+    #[arg(long)]
+    pub virtual_host: bool,
 }
 
 /// `zefir secrets …`.

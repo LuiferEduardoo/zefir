@@ -24,7 +24,7 @@ use zefir_adapters::sqlite::{
 use zefir_control::app::{ControlOptions, ControlPlane, NewToken, Repositories};
 use zefir_control::http::router;
 use zefir_domain::ports::ManualClock;
-use zefir_domain::{SecretValue, Timestamp};
+use zefir_domain::{Scope, SecretValue, Timestamp};
 
 const NOW: i64 = 1_800_000_000_000;
 const COOKIE: &str = "__Host-zefir_session";
@@ -188,10 +188,17 @@ impl Harness {
     }
 
     async fn user(&self, username: &str) {
+        self.user_with(username, Scope::Admin).await;
+    }
+
+    /// Creates a user with `role` and returns its id.
+    async fn user_with(&self, username: &str, role: Scope) -> String {
         self.app
-            .create_user(username, SecretValue::new(PASSWORD))
+            .create_user(username, SecretValue::new(PASSWORD), role)
             .await
-            .unwrap();
+            .unwrap()
+            .id
+            .to_string()
     }
 }
 
@@ -245,6 +252,7 @@ async fn setup_creates_the_first_user_once() {
     }
     assert_eq!(reply.body["kind"], "user");
     assert_eq!(reply.body["user"]["username"], "admin");
+    assert_eq!(reply.body["user"]["role"], "admin");
     assert_eq!(reply.body["scopes"], json!(["admin"]));
     assert_eq!(reply.body["expires_at"], NOW + 7 * 86_400_000);
     let text = reply.body.to_string();
@@ -598,6 +606,7 @@ async fn users_are_managed_and_deleting_one_revokes_its_credentials() {
     let reply = h.call("POST", "/users", Some(body.clone()), as_admin).await;
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
     assert_eq!(reply.body["username"], "ops");
+    assert_eq!(reply.body["role"], "admin", "the default");
     let ops_id = reply.body["id"].as_str().unwrap().to_owned();
     let reply = h.call("POST", "/users", Some(body), as_admin).await;
     assert_eq!(reply.status, StatusCode::CONFLICT, "duplicate");
@@ -644,7 +653,7 @@ async fn users_are_managed_and_deleting_one_revokes_its_credentials() {
         .await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
 
-    // Nobody deletes themselves, and the last user stays.
+    // Nobody deletes themselves, and the last administrator stays.
     let me = h
         .call("GET", "/auth/session", None, Auth::Cookie(&admin))
         .await;
@@ -662,7 +671,7 @@ async fn users_are_managed_and_deleting_one_revokes_its_credentials() {
             Auth::Bearer(&token),
         )
         .await;
-    assert_eq!(reply.status, StatusCode::CONFLICT, "last user");
+    assert_eq!(reply.status, StatusCode::CONFLICT, "last administrator");
 }
 
 #[tokio::test]
@@ -913,4 +922,222 @@ async fn the_audit_log_records_changes_and_auth_events_without_secrets() {
         .map(|e| e["action"].as_str().unwrap())
         .collect();
     assert_eq!(next, ["secret.set", "project.create"]);
+}
+
+/// A session of a new user with `role`, and the user's id.
+async fn signed_in_as(h: &Harness, username: &str, role: Scope) -> (String, String, String) {
+    let id = h.user_with(username, role).await;
+    let (session, csrf) = signed_in(h, username).await;
+    (session, csrf, id)
+}
+
+/// Every path registered in the router's source, with `x` for each parameter,
+/// so that a new route cannot be forgotten by the test below.
+fn registered_paths() -> std::collections::BTreeSet<String> {
+    const SERVICE: &str = "/projects/{project}/services/{service}";
+    include_str!("../src/http/mod.rs")
+        .split(".route(")
+        .skip(1)
+        .map(|rest| {
+            let rest = rest.trim_start();
+            let path = if rest.starts_with("SVC") || rest.starts_with("svc") {
+                SERVICE.to_owned()
+            } else {
+                rest.split('"')
+                    .nth(1)
+                    .unwrap()
+                    .replace("{SVC}", SERVICE)
+                    .replace("{svc}", SERVICE)
+                    .replace("{{", "{")
+                    .replace("}}", "}")
+            };
+            path.split('/')
+                .map(|part| if part.starts_with('{') { "x" } else { part })
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn every_mutating_route_refuses_the_roles_below_its_scope() {
+    // Without authentication, or about the caller's own account.
+    const EVERYONE: [&str; 9] = [
+        "/hooks/deploy/x/x",
+        "/hooks/github",
+        "/auth/setup",
+        "/auth/login",
+        "/auth/logout",
+        "/auth/sessions/x",
+        "/users/me/password",
+        "/healthz",
+        "/install.sh",
+    ];
+    const OPERATOR: [&str; 7] = [
+        "/projects/x/services/x/deployments",
+        "/projects/x/services/x/rollback",
+        "/projects/x/services/x/start",
+        "/projects/x/services/x/stop",
+        "/projects/x/services/x/restart",
+        "/projects/x/services/x/builds",
+        "/backup-policies/x/run",
+    ];
+    let h = harness().await;
+    h.user("admin").await;
+    let (viewer, viewer_csrf, _) = signed_in_as(&h, "viewer", Scope::Read).await;
+    let (operator, operator_csrf, _) = signed_in_as(&h, "operator", Scope::Deploy).await;
+    let viewer = Auth::CookieCsrf(&viewer, &viewer_csrf);
+    let operator = Auth::CookieCsrf(&operator, &operator_csrf);
+    let (_, root) = h.app.create_token(NewToken::admin("root")).await.unwrap();
+    let root = Auth::Bearer(&root);
+
+    let mut admin_only = 0;
+    let mut operator_too = 0;
+    for path in registered_paths() {
+        if EVERYONE.contains(&path.as_str()) {
+            continue;
+        }
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            let route = format!("{method} {path}");
+            // Not a method of this path (only a principal with every scope sees
+            // it: the scope is checked first).
+            let reply = h.call(method, &path, Some(json!({})), root).await;
+            if reply.status == StatusCode::METHOD_NOT_ALLOWED {
+                continue;
+            }
+            let reply = h.call(method, &path, Some(json!({})), viewer).await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "viewer: {route}");
+            let reply = h.call(method, &path, Some(json!({})), operator).await;
+            if method == "POST" && OPERATOR.contains(&path.as_str()) {
+                assert_ne!(reply.status, StatusCode::FORBIDDEN, "operator: {route}");
+                operator_too += 1;
+            } else {
+                assert_eq!(
+                    reply.body["error"], "insufficient scope: admin required",
+                    "operator: {route}"
+                );
+                admin_only += 1;
+            }
+        }
+    }
+    assert_eq!(operator_too, OPERATOR.len());
+    assert!(
+        admin_only >= 43,
+        "only {admin_only} admin routes were found"
+    );
+}
+
+#[tokio::test]
+async fn a_role_change_applies_to_open_sessions_and_owned_tokens() {
+    let h = harness().await;
+    h.user("admin").await;
+    let (admin, csrf) = signed_in(&h, "admin").await;
+    let as_admin = Auth::CookieCsrf(&admin, &csrf);
+    let (ops, ops_csrf, ops_id) = signed_in_as(&h, "ops", Scope::Admin).await;
+    let as_ops = Auth::CookieCsrf(&ops, &ops_csrf);
+    let body = json!({ "name": "ops-token", "scopes": ["read", "admin"] });
+    let reply = h.call("POST", "/tokens", Some(body), as_ops).await;
+    let token = reply.body["token"].as_str().unwrap().to_owned();
+    let as_token = Auth::Bearer(&token);
+    let user = format!("/users/{ops_id}");
+
+    let scopes = async |auth: Auth<'_>| {
+        let reply = h.call("GET", "/auth/session", None, auth).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        reply.body["scopes"].clone()
+    };
+    for (role, session, owned) in [
+        ("deploy", json!(["deploy"]), json!(["read", "deploy"])),
+        ("read", json!(["read"]), json!(["read"])),
+        // The stored scopes were kept.
+        ("admin", json!(["admin"]), json!(["read", "admin"])),
+    ] {
+        let reply = h
+            .call("PATCH", &user, Some(json!({ "role": role })), as_admin)
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        assert_eq!(reply.body["role"], role);
+        assert_eq!(scopes(as_ops).await, session);
+        assert_eq!(scopes(as_token).await, owned);
+        let expected = if role == "admin" {
+            StatusCode::OK
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        for auth in [as_ops, as_token] {
+            let reply = h.call("GET", "/users", None, auth).await;
+            assert_eq!(reply.status, expected, "{role}");
+        }
+    }
+
+    let audit = h.call("GET", "/audit?limit=1", None, as_admin).await;
+    assert_eq!(audit.body[0]["action"], "user.update");
+    for (uri, body, expected) in [
+        (&user, json!({ "role": "root" }), StatusCode::BAD_REQUEST),
+        (
+            &format!("/users/{}", zefir_domain::UserId::generate()),
+            json!({ "role": "read" }),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let reply = h.call("PATCH", uri, Some(body), as_admin).await;
+        assert_eq!(reply.status, expected);
+    }
+}
+
+#[tokio::test]
+async fn an_administrator_always_remains() {
+    let h = harness().await;
+    let first = h
+        .app
+        .create_user("viewer", SecretValue::new(PASSWORD), Scope::Read)
+        .await;
+    assert!(
+        matches!(first, Err(zefir_control::app::AppError::Conflict(_))),
+        "nobody could promote a first viewer"
+    );
+    let ana = h.user_with("ana", Scope::Admin).await;
+    let bob = h.user_with("bob", Scope::Admin).await;
+    h.user_with("viewer", Scope::Read).await;
+    let (session, csrf) = signed_in(&h, "ana").await;
+    let as_ana = Auth::CookieCsrf(&session, &csrf);
+    let demote = || Some(json!({ "role": "read" }));
+
+    // Nobody changes their own role, not even through a token they own.
+    let body = json!({ "name": "mine", "scopes": ["admin"] });
+    let reply = h.call("POST", "/tokens", Some(body), as_ana).await;
+    let own = reply.body["token"].as_str().unwrap().to_owned();
+    let me = format!("/users/{ana}");
+    for auth in [as_ana, Auth::Bearer(&own)] {
+        let reply = h.call("PATCH", &me, demote(), auth).await;
+        assert_eq!(reply.status, StatusCode::CONFLICT);
+        let reply = h.call("DELETE", &me, None, auth).await;
+        assert_eq!(reply.status, StatusCode::CONFLICT);
+    }
+
+    // Two concurrent demotions cannot remove both administrators.
+    let (_, root) = h.app.create_token(NewToken::admin("root")).await.unwrap();
+    let as_root = Auth::Bearer(&root);
+    let other = format!("/users/{bob}");
+    let (a, b) = tokio::join!(
+        h.call("PATCH", &me, demote(), as_root),
+        h.call("PATCH", &other, demote(), as_root),
+    );
+    let mut statuses = [a.status, b.status];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+
+    // The one left cannot be deleted, although other users exist.
+    let users = h.call("GET", "/users", None, as_root).await;
+    let admins: Vec<&Value> = users
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|u| u["role"] == "admin")
+        .collect();
+    assert_eq!(admins.len(), 1);
+    let last = format!("/users/{}", admins[0]["id"].as_str().unwrap());
+    let reply = h.call("DELETE", &last, None, as_root).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
 }

@@ -28,6 +28,7 @@ hmac.workspace = true
 mime_guess.workspace = true
 rpassword.workspace = true
 rust-embed.workspace = true
+saphyr-parser.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

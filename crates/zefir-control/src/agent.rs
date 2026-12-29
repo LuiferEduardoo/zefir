@@ -7,10 +7,11 @@
 
 use async_trait::async_trait;
 use zefir_agent::monitor::ServiceHealth;
-use zefir_agent::node::{NodeOps, monitoring_disabled, shedding_disabled};
+use zefir_agent::node::{NodeOps, backups_disabled, monitoring_disabled, shedding_disabled};
 use zefir_agent::shedding::ShedStatus;
 use zefir_agent::{AgentError, DeployRequest, ServiceDefinition};
 use zefir_domain::Deployment;
+use zefir_domain::backup::{DeleteBackup, RestoreBackup, RunBackup};
 use zefir_domain::monitor::{MetricSeries, MetricsQuery};
 use zefir_domain::ports::LogOptions;
 use zefir_domain::shedding::ShedPolicy;
@@ -83,6 +84,38 @@ pub trait NodeAgent: Send + Sync {
     /// Pauses or resumes automatic shedding.
     async fn pause_shedding(&self, _paused: bool) -> Result<ShedStatus, AgentError> {
         Err(shedding_disabled())
+    }
+    /// Whether the node can back up databases. A remote agent older than that
+    /// cannot; for one that is offline the answer is `false` too, so ask
+    /// [`Self::is_connected`] first.
+    fn supports_backups(&self) -> bool {
+        false
+    }
+    /// Whether the node routes domains with a path. A remote agent older than
+    /// that ignores them; ask [`Self::is_connected`] too, as for
+    /// [`Self::supports_backups`].
+    fn supports_path_routing(&self) -> bool {
+        false
+    }
+    /// Starts a backup; its progress is reported apart.
+    async fn run_backup(
+        &self,
+        _definition: ServiceDefinition,
+        _run: RunBackup,
+    ) -> Result<(), AgentError> {
+        Err(backups_disabled())
+    }
+    /// Starts a restore; its progress is reported apart.
+    async fn restore_backup(
+        &self,
+        _definition: ServiceDefinition,
+        _restore: RestoreBackup,
+    ) -> Result<(), AgentError> {
+        Err(backups_disabled())
+    }
+    /// Deletes one stored backup; a missing one is a success.
+    async fn delete_backup(&self, _delete: DeleteBackup) -> Result<(), AgentError> {
+        Err(backups_disabled())
     }
 }
 
@@ -174,5 +207,33 @@ impl NodeAgent for InProcessAgent {
 
     async fn pause_shedding(&self, paused: bool) -> Result<ShedStatus, AgentError> {
         self.0.pause_shedding(paused).await
+    }
+
+    fn supports_backups(&self) -> bool {
+        true
+    }
+
+    fn supports_path_routing(&self) -> bool {
+        true
+    }
+
+    async fn run_backup(
+        &self,
+        definition: ServiceDefinition,
+        run: RunBackup,
+    ) -> Result<(), AgentError> {
+        self.0.run_backup(definition, run).await
+    }
+
+    async fn restore_backup(
+        &self,
+        definition: ServiceDefinition,
+        restore: RestoreBackup,
+    ) -> Result<(), AgentError> {
+        self.0.restore_backup(definition, restore).await
+    }
+
+    async fn delete_backup(&self, delete: DeleteBackup) -> Result<(), AgentError> {
+        self.0.delete_backup(delete).await
     }
 }

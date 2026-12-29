@@ -10,6 +10,8 @@
 	interface Props {
 		channels: readonly AlertChannel[];
 		busyId: string | null;
+		/** Shows the channels without the controls that change or test them. */
+		readonly?: boolean;
 		onToggle: (channel: AlertChannel) => void;
 		onSeverity: (channel: AlertChannel, severity: Severity) => void;
 		onReplaceConfig: (channel: AlertChannel, config: ChannelConfig) => Promise<boolean>;
@@ -17,7 +19,7 @@
 		onDelete: (channel: AlertChannel) => void;
 	}
 
-	let { channels, busyId, onToggle, onSeverity, onReplaceConfig, onTest, onDelete }: Props = $props();
+	let { channels, busyId, readonly = false, onToggle, onSeverity, onReplaceConfig, onTest, onDelete }: Props = $props();
 
 	let replacing = $state<string | null>(null);
 	let fields = $state(emptyChannelFields());
@@ -47,39 +49,43 @@
 						<Badge tone={channel.enabled ? 'success' : 'neutral'}>{channel.enabled ? t('ops.channel.enabled') : t('ops.channel.disabled')}</Badge>
 						<span class="small muted break">{channel.target}</span>
 					</div>
-					<div class="row">
-						<label class="small row">
-							{t('ops.channel.minSeverityShort')}
-							<select
-								value={channel.min_severity}
-								disabled={busyId === channel.id}
-								onchange={(e) => onSeverity(channel, e.currentTarget.value as Severity)}
+					{#if readonly}
+						<span class="small">{t('ops.channel.minSeverityShort')} {tv('severity', channel.min_severity)}</span>
+					{:else}
+						<div class="row">
+							<label class="small row">
+								{t('ops.channel.minSeverityShort')}
+								<select
+									value={channel.min_severity}
+									disabled={busyId === channel.id}
+									onchange={(e) => onSeverity(channel, e.currentTarget.value as Severity)}
+								>
+									{#each SEVERITIES as severity (severity)}<option value={severity}>{tv('severity', severity)}</option>{/each}
+								</select>
+							</label>
+							<Button size="sm" busy={busyId === channel.id} onclick={() => onTest(channel)}>{t('ops.channel.sendTest')}</Button>
+							<Button size="sm" onclick={() => onToggle(channel)} disabled={busyId === channel.id}>
+								{channel.enabled ? t('ops.channel.disable') : t('ops.channel.enable')}
+							</Button>
+							<Button
+								size="sm"
+								variant="ghost"
+								onclick={() => {
+									replacing = replacing === channel.id ? null : channel.id;
+									fields = emptyChannelFields();
+									errors = {};
+								}}>{t('ops.channel.replaceCredentials')}</Button
 							>
-								{#each SEVERITIES as severity (severity)}<option value={severity}>{tv('severity', severity)}</option>{/each}
-							</select>
-						</label>
-						<Button size="sm" busy={busyId === channel.id} onclick={() => onTest(channel)}>{t('ops.channel.sendTest')}</Button>
-						<Button size="sm" onclick={() => onToggle(channel)} disabled={busyId === channel.id}>
-							{channel.enabled ? t('ops.channel.disable') : t('ops.channel.enable')}
-						</Button>
-						<Button
-							size="sm"
-							variant="ghost"
-							onclick={() => {
-								replacing = replacing === channel.id ? null : channel.id;
-								fields = emptyChannelFields();
-								errors = {};
-							}}>{t('ops.channel.replaceCredentials')}</Button
-						>
-						<ConfirmButton
-							size="sm"
-							question={t('ops.channel.deleteQuestion', { name: channel.name })}
-							confirmLabel={t('common.delete')}
-							onConfirm={() => onDelete(channel)}
-						>
-							{t('common.delete')}
-						</ConfirmButton>
-					</div>
+							<ConfirmButton
+								size="sm"
+								question={t('ops.channel.deleteQuestion', { name: channel.name })}
+								confirmLabel={t('common.delete')}
+								onConfirm={() => onDelete(channel)}
+							>
+								{t('common.delete')}
+							</ConfirmButton>
+						</div>
+					{/if}
 				</div>
 				{#if replacing === channel.id}
 					<form

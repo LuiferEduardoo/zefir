@@ -190,7 +190,7 @@ pub fn validate_password(password: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
-/// A dashboard user. Every user is an administrator.
+/// A dashboard user.
 #[derive(Clone, PartialEq, Eq)]
 pub struct User {
     /// Identifier.
@@ -199,9 +199,12 @@ pub struct User {
     pub username: Username,
     /// Argon2id PHC string.
     pub password_hash: String,
+    /// What the user may do: their sessions hold exactly this scope, and the
+    /// API tokens they own never exceed it.
+    pub role: Scope,
     /// Creation time.
     pub created_at: Timestamp,
-    /// Last change (password).
+    /// Last change (password or role).
     pub updated_at: Timestamp,
 }
 
@@ -210,6 +213,7 @@ impl fmt::Debug for User {
         f.debug_struct("User")
             .field("id", &self.id)
             .field("username", &self.username)
+            .field("role", &self.role)
             .field("created_at", &self.created_at)
             .finish_non_exhaustive()
     }

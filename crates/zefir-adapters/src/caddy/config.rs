@@ -1,8 +1,12 @@
 //! Pure builders for the Caddy JSON configuration managed by Zefir.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
-use zefir_domain::Hostname;
 use zefir_domain::ports::{ProxyRoute, RouteId, RouteTarget, Upstream};
+use zefir_domain::{Hostname, RouteMatch, RoutePath};
+
+use super::order::PART_SEPARATOR;
 
 /// Which certificate issuer Caddy uses for routed hostnames.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,11 +115,15 @@ pub fn upstreams(upstreams: &[Upstream]) -> Value {
     )
 }
 
-/// The Caddy route object for a domain route.
+/// The Caddy routes of a service: one for each path and kind of host (exact or
+/// wildcard), because they stand in different places of the list (see
+/// [`super::order`]). The first has the service's own `@id` (the one for whole
+/// exact hosts, when there is one); the others add `:1`, `:2`...
 ///
-/// The first handler is always the one that changes: `reverse_proxy` (whose
-/// `upstreams` are switched atomically) or the maintenance `static_response`.
-pub fn route(route: &ProxyRoute) -> Value {
+/// The first handler of each is always the one that changes: `reverse_proxy`
+/// (whose `upstreams` are switched atomically) or the maintenance
+/// `static_response`.
+pub fn routes(route: &ProxyRoute) -> Vec<Value> {
     let handler = match &route.target {
         RouteTarget::Upstreams(list) => json!({
             "handler": "reverse_proxy",
@@ -132,43 +140,88 @@ pub fn route(route: &ProxyRoute) -> Value {
             "body": "Service temporarily unavailable.\n",
         }),
     };
-    json!({
-        "@id": route.id.as_str(),
-        "match": [{ "host": route.hosts.iter().map(Hostname::as_str).collect::<Vec<_>>() }],
-        "handle": [handler],
-        "terminal": true,
-    })
+    let mut groups: BTreeMap<(Option<&RoutePath>, bool), Vec<&str>> = BTreeMap::new();
+    for RouteMatch { host, path } in &route.matches {
+        groups
+            .entry((path.as_ref(), host.is_wildcard()))
+            .or_default()
+            .push(host.as_str());
+    }
+    groups
+        .into_iter()
+        .enumerate()
+        .map(|(part, ((path, _), hosts))| {
+            let mut matcher = json!({ "host": hosts });
+            if let Some(path) = path {
+                matcher["path"] = path_patterns(path);
+            }
+            json!({
+                "@id": part_id(&route.id, part),
+                "match": [matcher],
+                "handle": [handler],
+                "terminal": true,
+            })
+        })
+        .collect()
 }
 
-/// Reads back a route written by [`route`]: `None` when `value` is anything
-/// else (a missing or invalid `@id`, other handlers or fields, a hand edit), so
-/// that `route(&parse_route(v)?) == v` always holds.
-pub fn parse_route(value: &Value) -> Option<ProxyRoute> {
-    let id = RouteId::new(value.get("@id")?.as_str()?).ok()?;
-    let hosts = value
-        .pointer("/match/0/host")?
-        .as_array()?
-        .iter()
-        .map(|h| h.as_str().and_then(|h| Hostname::new(h).ok()))
-        .collect::<Option<Vec<_>>>()?;
-    let handler = value.pointer("/handle/0")?;
-    let target = match handler.get("handler")?.as_str()? {
-        "reverse_proxy" => RouteTarget::Upstreams(
-            handler
-                .get("upstreams")?
-                .as_array()?
-                .iter()
-                .map(|u| {
-                    let (host, port) = u.get("dial")?.as_str()?.rsplit_once(':')?;
-                    Some(Upstream::new(host, port.parse().ok()?))
-                })
-                .collect::<Option<Vec<_>>>()?,
-        ),
-        "static_response" => RouteTarget::Maintenance,
-        _ => return None,
-    };
-    let parsed = ProxyRoute { id, hosts, target };
-    (route(&parsed) == *value).then_some(parsed)
+/// The patterns that match `path` and everything below it. Never `/api*`, which
+/// would match `/apix` too. Caddy compares them with the decoded and cleaned
+/// path of the request, ignoring case; the upstream gets the original one.
+fn path_patterns(path: &RoutePath) -> Value {
+    json!([path.as_str(), format!("{path}/*")])
+}
+
+/// The `@id` of the Caddy route number `part` of a service.
+fn part_id(id: &RouteId, part: usize) -> String {
+    if part == 0 {
+        id.to_string()
+    } else {
+        format!("{id}{PART_SEPARATOR}{part}")
+    }
+}
+
+/// Reads back the Caddy routes of the service `id`, in any order: `None` when
+/// they are not exactly what [`routes`] writes (other handlers or fields, a
+/// missing or an extra part, a hand edit).
+pub fn parse_routes(id: &RouteId, parts: &[&Value]) -> Option<ProxyRoute> {
+    let mut domains = Vec::new();
+    for part in parts {
+        let matcher = part.pointer("/match/0")?;
+        let path = match matcher.get("path") {
+            Some(patterns) => Some(RoutePath::new(patterns.get(0)?.as_str()?).ok()?),
+            None => None,
+        };
+        for host in matcher.get("host")?.as_array()? {
+            domains.push(RouteMatch {
+                host: Hostname::new(host.as_str()?).ok()?,
+                path: path.clone(),
+            });
+        }
+    }
+    let target = parse_target(parts.first()?.pointer("/handle/0")?)?;
+    let parsed = ProxyRoute::new(id.clone(), domains, target);
+    let written = routes(&parsed);
+    let same = written.len() == parts.len() && written.iter().all(|w| parts.contains(&w));
+    same.then_some(parsed)
+}
+
+/// The target of a service route's first handler.
+fn parse_target(handler: &Value) -> Option<RouteTarget> {
+    match handler.get("handler")?.as_str()? {
+        "reverse_proxy" => handler
+            .get("upstreams")?
+            .as_array()?
+            .iter()
+            .map(|u| {
+                let (host, port) = u.get("dial")?.as_str()?.rsplit_once(':')?;
+                Some(Upstream::new(host, port.parse().ok()?))
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(RouteTarget::Upstreams),
+        "static_response" => Some(RouteTarget::Maintenance),
+        _ => None,
+    }
 }
 
 /// A route of Zefir's own that forwards `hosts` to one upstream, outside the
@@ -220,7 +273,8 @@ pub fn host_route(route: &HostRoute) -> Value {
 }
 
 /// Returns `true` when one of `routes` (a server's `routes` array) whose `@id`
-/// starts with `prefix` matches `host` and proxies it.
+/// starts with `prefix` matches the whole of `host` and proxies it. A route for
+/// a path of it does not count.
 pub fn proxies_host(routes: &Value, prefix: &str, host: &Hostname) -> bool {
     routes.as_array().into_iter().flatten().any(|route| {
         let owned = route
@@ -232,6 +286,7 @@ pub fn proxies_host(routes: &Value, prefix: &str, host: &Hostname) -> bool {
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
+            .filter(|m| m.get("path").is_none())
             .filter_map(|m| m.get("host").and_then(Value::as_array))
             .flatten()
             .any(|h| h.as_str() == Some(host.as_str()));
@@ -257,15 +312,26 @@ mod tests {
         })
     }
 
+    /// The only Caddy route of a service.
+    fn route(route: &ProxyRoute) -> Value {
+        let mut parts = routes(route);
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        parts.remove(0)
+    }
+
+    fn parse_route(value: &Value) -> Option<ProxyRoute> {
+        parse_routes(&RouteId::new("zefir-svc-shop--api").unwrap(), &[value])
+    }
+
     fn proxy_route(target: RouteTarget) -> ProxyRoute {
-        ProxyRoute {
-            id: RouteId::new("zefir-svc-shop--api").unwrap(),
-            hosts: vec![
+        ProxyRoute::new(
+            RouteId::new("zefir-svc-shop--api").unwrap(),
+            [
                 Hostname::new("shop.example").unwrap(),
                 Hostname::new("www.shop.example").unwrap(),
             ],
             target,
-        }
+        )
     }
 
     #[test]
@@ -341,18 +407,25 @@ mod tests {
         let up = Upstream::new("zefir-shop--api", NonZeroU16::new(8080).unwrap());
         let shop = Hostname::new("shop.example").unwrap();
         let blog = Hostname::new("blog.example.com").unwrap();
-        let routes = json!([
+        let list = json!([
             route(&proxy_route(RouteTarget::Upstreams(vec![up]))),
             fallback_route("zefir-nginx-fallback", std::slice::from_ref(&blog), "x:1"),
         ]);
-        assert!(proxies_host(&routes, "zefir-svc-", &shop));
+        assert!(proxies_host(&list, "zefir-svc-", &shop));
         assert!(
-            !proxies_host(&routes, "zefir-svc-", &blog),
+            !proxies_host(&list, "zefir-svc-", &blog),
             "not a Zefir route"
         );
         let maintenance = json!([route(&proxy_route(RouteTarget::Maintenance))]);
         assert!(!proxies_host(&maintenance, "zefir-svc-", &shop));
         assert!(!proxies_host(&Value::Null, "zefir-svc-", &shop));
+        // Only a path of the host: the rest of it is not proxied.
+        let api = ProxyRoute::new(
+            RouteId::new("zefir-svc-shop--api").unwrap(),
+            ["shop.example/api".parse::<RouteMatch>().unwrap()],
+            RouteTarget::Upstreams(vec![Upstream::new("a", NonZeroU16::MIN)]),
+        );
+        assert!(!proxies_host(&json!(routes(&api)), "zefir-svc-", &shop));
     }
 
     #[test]
@@ -419,6 +492,82 @@ mod tests {
         for target in [RouteTarget::Upstreams(vec![up]), RouteTarget::Maintenance] {
             let written = proxy_route(target);
             assert_eq!(parse_route(&route(&written)), Some(written));
+        }
+    }
+
+    #[test]
+    fn exact_and_wildcard_hosts_are_apart_and_read_back() {
+        let hosts = ["*.shop.example", "shop.example", "*.api.example"];
+        let written = ProxyRoute::new(
+            RouteId::new("zefir-svc-shop--api").unwrap(),
+            hosts.map(|h| Hostname::new(h).unwrap()),
+            RouteTarget::Maintenance,
+        );
+        let parts = routes(&written);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["@id"], "zefir-svc-shop--api");
+        assert_eq!(parts[0]["match"], json!([{ "host": ["shop.example"] }]));
+        assert_eq!(parts[1]["@id"], "zefir-svc-shop--api:1");
+        assert_eq!(
+            parts[1]["match"],
+            json!([{ "host": ["*.api.example", "*.shop.example"] }])
+        );
+        let both: Vec<&Value> = parts.iter().rev().collect();
+        assert_eq!(parse_routes(&written.id, &both), Some(written.clone()));
+        // Half of it, or a part twice, is not the service's route.
+        assert_eq!(parse_routes(&written.id, &both[..1]), None);
+        assert_eq!(
+            parse_routes(&written.id, &[&parts[0], &parts[1], &parts[1]]),
+            None
+        );
+    }
+
+    #[test]
+    fn paths_get_routes_of_their_own_and_read_back() {
+        let matches = [
+            "*.shop.example/api",
+            "shop.example/api",
+            "shop.example/api/v2",
+            "www.shop.example/api",
+            "shop.example",
+        ];
+        let written = ProxyRoute::new(
+            RouteId::new("zefir-svc-shop--api").unwrap(),
+            matches.map(|m| m.parse::<RouteMatch>().unwrap()),
+            RouteTarget::Maintenance,
+        );
+        let parts = routes(&written);
+        let seen: Vec<Value> = parts
+            .iter()
+            .map(|p| json!([p["@id"], p["match"]]))
+            .collect();
+        assert_eq!(
+            json!(seen),
+            json!([
+                ["zefir-svc-shop--api", [{ "host": ["shop.example"] }]],
+                ["zefir-svc-shop--api:1", [{
+                    "host": ["shop.example", "www.shop.example"],
+                    "path": ["/api", "/api/*"],
+                }]],
+                ["zefir-svc-shop--api:2", [{
+                    "host": ["*.shop.example"],
+                    "path": ["/api", "/api/*"],
+                }]],
+                ["zefir-svc-shop--api:3", [{
+                    "host": ["shop.example"],
+                    "path": ["/api/v2", "/api/v2/*"],
+                }]],
+            ])
+        );
+        let all: Vec<&Value> = parts.iter().collect();
+        assert_eq!(parse_routes(&written.id, &all), Some(written.clone()));
+        // The first part alone is another route: it must not pass for this one.
+        assert_ne!(parse_routes(&written.id, &all[..1]), Some(written));
+        for patterns in [json!(["/api*"]), json!(["/api"]), json!([]), json!("/api")] {
+            let mut edited = parts[1].clone();
+            edited["@id"] = json!("zefir-svc-shop--api");
+            edited["match"][0]["path"] = patterns;
+            assert_eq!(parse_route(&edited), None, "{edited}");
         }
     }
 

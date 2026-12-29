@@ -667,7 +667,7 @@ fn names(
 
 /// Lowercase letters, digits and single hyphens, starting with a letter, at
 /// most [`MAX_SLUG_LEN`] characters.
-pub(super) fn slugify(raw: &str) -> Option<String> {
+pub(crate) fn slugify(raw: &str) -> Option<String> {
     let mut out = String::new();
     for ch in raw.chars() {
         let ch = ch.to_ascii_lowercase();
@@ -1252,7 +1252,9 @@ fn site_findings(
         } else if !location.is_root() {
             findings.push(
                 Finding::review(
-                    "only `location /` maps to a service; this route is not replicated",
+                    "only `location /` maps to a service; this route is not replicated (once nginx \
+                     no longer serves the domain, a service can have a domain with a path, \
+                     `host/path`)",
                 )
                 .at(location),
             );

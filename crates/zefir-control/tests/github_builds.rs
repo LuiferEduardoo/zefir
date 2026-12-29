@@ -47,7 +47,8 @@ use zefir_domain::ports::{
     ImageBuilder, LogOptions, ManualClock, ReleaseRepository,
 };
 use zefir_domain::{
-    Build, BuildStatus, Deployment, DeploymentStatus, ImageRef, NodeName, SecretValue, Timestamp,
+    Build, BuildStatus, Deployment, DeploymentStatus, ImageRef, NodeName, Scope, SecretValue,
+    Timestamp,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -449,7 +450,7 @@ impl Harness {
 
     async fn login(&self) -> Session {
         self.app
-            .create_user("admin", SecretValue::new(PASSWORD))
+            .create_user("admin", SecretValue::new(PASSWORD), Scope::Admin)
             .await
             .unwrap();
         let grant = self
@@ -726,6 +727,34 @@ async fn the_manifest_flow_creates_an_app_with_sealed_secrets() {
         .collect();
     assert!(actions.contains(&"github.app_connected"), "{actions:?}");
     assert!(actions.contains(&"github.manifest"), "{actions:?}");
+}
+
+#[tokio::test]
+async fn a_callback_is_refused_once_its_user_is_demoted() {
+    let h = harness().await;
+    let session = h.login().await;
+    let (status, start) = h
+        .as_session(&session, "POST", "/github/apps/manifest", Some(json!({})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{start}");
+    let state = start["state"].as_str().unwrap();
+
+    let (_, users) = h.api("GET", "/users", None).await;
+    let id = users[0]["id"].as_str().unwrap();
+    h.app
+        .create_user("other", SecretValue::new(PASSWORD), Scope::Admin)
+        .await
+        .unwrap();
+    let demotion = Some(json!({ "role": "deploy" }));
+    let (status, _) = h.api("PATCH", &format!("/users/{id}"), demotion).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, location) = h
+        .browser(&format!("/github/callback?code=good-code&state={state}"))
+        .await;
+    assert!(location.contains("invalid-state"), "{location}");
+    let (_, github) = h.api("GET", "/github", None).await;
+    assert_eq!(github["apps"], json!([]));
 }
 
 #[tokio::test]

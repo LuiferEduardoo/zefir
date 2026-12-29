@@ -19,7 +19,7 @@ bearer tokens travel in headers.
   | `401` | Missing/invalid/expired credentials, bad login, or a rejected webhook (no detail is given) |
   | `403` | Authenticated, but the token lacks the [scope](#scopes), or a cookie-authenticated request failed the [CSRF check](#csrf) |
   | `404` | Unknown project, service, secret, deployment or release |
-  | `409` | Duplicate name or hostname, a deployment already running on one of the service's nodes, nothing to roll back to, service not deployed yet, a revoked node, a service not placed on the requested node |
+  | `409` | Duplicate name or domain, a deployment already running on one of the service's nodes, nothing to roll back to, service not deployed yet, a revoked node, a service not placed on the requested node |
   | `429` | Too many failed logins: retry after the `Retry-After` header (seconds) |
   | `502` | A notification channel rejected a test notification (the message never contains credentials) |
   | `503` | No agent attached (`serve` without `--with-agent`), a node offline or not reachable, or monitoring disabled |
@@ -33,7 +33,7 @@ webhook requires a principal, either:
 
 - a **session** (the dashboard): the `__Host-zefir_session` cookie (or
   `zefir_session` when `auth.cookie_secure = false`) set by `login`/`setup`;
-  sessions act with every scope. Mutating requests also need the
+  sessions act with the scope of their user's [role](#users). Mutating requests also need the
   [CSRF token](#csrf).
 - an **API token** (CLI, scripts):
 
@@ -47,15 +47,16 @@ webhook requires a principal, either:
 
 ### Scopes
 
-Tokens carry one or more scopes. Each scope includes the ones before it:
+Tokens carry one or more scopes, and a user's role is one of them. Each scope
+includes the ones before it:
 
 | Scope | Allows |
 |---|---|
 | `read` | Every `GET` except the admin listings below, including `/events`, logs and `/nodes` |
-| `deploy` | `read` + `POST …/deployments`, `…/rollback`, `…/start`, `…/stop`, `…/restart` |
-| `admin` | Everything: catalog, secrets, registry credentials, webhook secrets, alert channels, shedding (of every node), nodes (tags, revocation, enrollment tokens), tokens, users, `GET /tokens`, `GET /users`, `GET /audit` |
+| `deploy` | `read` + `POST …/deployments`, `…/builds`, `…/rollback`, `…/start`, `…/stop`, `…/restart`, `/backup-policies/{id}/run` |
+| `admin` | Everything: catalog, Compose import, secrets, registry credentials, webhook secrets, alert channels, backup policies and destinations, restoring and deleting backups, shedding (of every node), nodes (tags, revocation, enrollment tokens), tokens, users, `GET /tokens`, `GET /users`, `GET /audit` |
 
-A request whose token lacks the scope gets `403 {"error": "insufficient scope: <scope> required"}`.
+A request whose token or user lacks the scope gets `403 {"error": "insufficient scope: <scope> required"}`.
 Tokens created before scopes existed were migrated to `admin`.
 
 ### CSRF
@@ -88,7 +89,7 @@ A session response / principal:
 ```json
 {
   "kind": "user",                       // or "token"
-  "user": { "id": "…", "username": "admin", "created_at": 1767225600000 },
+  "user": { "id": "…", "username": "admin", "role": "admin", "created_at": 1767225600000 },
   "token": null,                        // {"id", "name"} for tokens
   "scopes": ["admin"],
   "csrf_token": "…",                    // sessions only
@@ -122,14 +123,21 @@ username's counter.
 
 ### Users
 
-Every user is an administrator (sessions have every scope).
+Each user has one **role**, the [scope](#scopes) their sessions hold: `read`
+(Viewer in the dashboard), `deploy` (Operator) or `admin` (Administrator). Roles
+are global: there are no per-project permissions.
 
 | Method | Path | Scope | Body | Response |
 |---|---|---|---|---|
-| `GET` | `/users` | `admin` | | `200` `[{"id", "username", "created_at", "updated_at"}]` |
-| `POST` | `/users` | `admin` | `{"username", "password"}` | `201` user |
-| `DELETE` | `/users/{id}` | `admin` | | `204`; `409` for yourself or the last user; revokes their sessions and tokens |
+| `GET` | `/users` | `admin` | | `200` `[{"id", "username", "role", "created_at", "updated_at"}]` |
+| `POST` | `/users` | `admin` | `{"username", "password", "role"?}` | `201` user; `role` defaults to `admin` |
+| `PATCH` | `/users/{id}` | `admin` | `{"role"}` | `200` user; `409` for yourself or the last administrator |
+| `DELETE` | `/users/{id}` | `admin` | | `204`; `409` for yourself or the last administrator; revokes their sessions and tokens |
 | `PUT` | `/users/me/password` | session | `{"current_password", "new_password"}` | `204`; revokes the user's other sessions |
+
+A role change applies from the user's next request, to the sessions already open
+and to the [API tokens](#api-tokens) they own. The first user is always an
+administrator.
 
 Usernames are 1-64 characters of `[A-Za-z0-9._-]`; passwords 12-1024 characters.
 Passwords are hashed with Argon2id. A wrong `current_password` is `400` and counts
@@ -148,6 +156,9 @@ A token: `{"id", "name", "scopes", "created_at", "expires_at", "last_used_at",
 `scopes` must not be empty and `ttl_days` is `1`-`3650` (no expiry when omitted). A
 token created with another token belongs to that token's user, so deleting the user
 revokes both.
+A token never exceeds its user's current role: with a user lowered to `read`, their
+`deploy` token can only read (its `scopes` still list what it was created with, and
+work again if the role is restored). Tokens without a user are not limited.
 Only the SHA-256 of a token is stored. On the server:
 
 ```bash
@@ -289,7 +300,7 @@ Service body:
 | `probe` | TCP on `port` | Readiness check for deployments: `kind` is `http` (2xx/3xx on `path`) or `tcp`. `healthy_threshold` consecutive successes are required. |
 | `migrate_cmd` | none | Argument vector run in an ephemeral container of the new image before each deployment; a non-zero exit aborts it. One argument per element: `["npm", "run", "migrate"]`, never `["npm run migrate"]` (a program containing whitespace is refused with `400`, for this field and `command`). |
 | `command` | none | Argument vector of the service's containers, replacing the image's `CMD` (the image's entrypoint still runs). It is plain configuration returned by the API: never put a secret in it; read one from an environment variable instead, e.g. `["sh", "-c", "exec redis-server --requirepass \"$REDIS_PASSWORD\""]` with the secret `REDIS_PASSWORD`. **Absent (or `null`) in a `PUT` keeps the current command**; `[]` removes it. Takes effect at the next deployment. |
-| `domains` | `[]` | Hostnames, unique across the Control Plane, served with automatic HTTPS. |
+| `domains` | `[]` | Hostnames, or paths of them (`shop.example/api`), served with automatic HTTPS. Each is unique across the Control Plane; returned normalized (lowercase, no trailing slash) and without repetitions. The path is not removed from the request. `409` when it belongs to another service, when it is on the dashboard's host, when a service on the same hostname has another placement, or, with a path, when the agent of a node of the service is too old. See [sharing a hostname by path](networking.md#sharing-a-hostname-by-path). |
 | `volumes` | `[]` | Storage mounted into the service's containers, in order: `source` is a Docker **volume name** (`[A-Za-z0-9][A-Za-z0-9_.-]+`, 2-128 characters) or, when it starts with `/`, an existing **host path** (bind mount); `target` is an absolute container path other than `/`, unique per service; `read_only` defaults to `false`. Paths must be normalized (no `//`, `.`, `..` or trailing `/`). Bind mounts are refused for the Docker socket, Zefir's own state and the kernel interfaces, and allowed read-only only inside system directories (see [security](security.md#volumes-and-bind-mounts)). Missing named volumes are created at deploy time; existing ones are reused in place; Zefir never deletes a volume. **Absent (or `null`) in a `PUT` keeps the current volumes**; `[]` removes them. A change takes effect at the next deployment. See [deployments](deployments.md#volumes). |
 | `deploy_strategy` | `blue-green` | `blue-green` (start the new container first, no downtime) or `stop-first` (stop the live container before starting the new one: for exclusive state such as a database's data directory; the service is down until the new container is ready). **Absent (or `null`) in a `PUT` keeps the current strategy.** See [deployments](deployments.md#deploy-strategies). |
 | `placement` | none | The nodes the service runs on: `node:<name>` or `tags:<tag>,<tag>` (every node carrying **all** the tags; returned sorted). `null` (or none on creation) means the default node: the local node with `serve --with-agent`, otherwise the only node. **Absent in a `PUT` keeps the current placement**; `null` removes it. See [multi-server](multi-server.md#placement). |
@@ -390,6 +401,119 @@ A credential: `{"host": "ghcr.io", "username": "acme-bot", "created_at",
 `400` for an invalid host, an empty username or one containing `:`, or an empty
 password. Changes apply at the next deployment (or rollback) of an image of
 that registry. Audited as `registry.set` and `registry.delete`.
+
+## Backups
+
+See [backups](backups.md) for what is saved and how a restore works.
+
+| Method | Path | Scope | Body | Response |
+|---|---|---|---|---|
+| `GET` | `/backup-destinations` | `read` | | `200` list by name, without secrets |
+| `POST` | `/backup-destinations` | `admin` | a destination | `201`; `409` when the name exists |
+| `PUT` | `/backup-destinations/{id}` | `admin` | a destination | `200`; without `secret_access_key` the stored one is kept, and `400` if the endpoint, bucket or access key id changed; `409` when backups are recorded there and the endpoint or bucket changed |
+| `DELETE` | `/backup-destinations/{id}` | `admin` | | `204`; `409` while a policy or a recorded backup uses it |
+| `GET` | `/projects/{p}/services/{s}/backup-policies` | `read` | | `200` list |
+| `GET` | `/projects/{p}/services/{s}/backup-suggestion` | `read` | | `200` `{"engine", "database", "username", "password_key"}` guessed from the image and variables, each possibly `null` |
+| `POST` | `/projects/{p}/services/{s}/backup-policies` | `admin` | a policy | `201` |
+| `PUT` | `/backup-policies/{id}` | `admin` | a policy | `200` |
+| `DELETE` | `/backup-policies/{id}` | `admin` | | `204`; its backups stay |
+| `POST` | `/backup-policies/{id}/run` | `deploy` | | `202` list of the backups started, one per node; `409` when one is running or the agent is too old; `503` when a node is offline |
+| `GET` | `/backups?project=&service=&limit=` | `read` | | `200` backups and restores, newest first (`limit` 1-500, default 100); names of deleted services work |
+| `GET` | `/backups/{id}` | `read` | | `200` |
+| `DELETE` | `/backups/{id}?forget=` | `admin` | | `204` once deleted; `202` with the backup when its file could not be deleted yet (it is tried again); `409` while it runs or is being restored. `forget=true` removes only the record |
+| `POST` | `/backups/{id}/restore` | `admin` | `{"target": "project/service", "confirm": "project/service", "safety_backup": true}` | `202` the restore; `400` unless `confirm` equals `target`; `409` for another engine, a node without the file or a running job; `503` when the node is offline |
+
+```json
+// a destination
+{
+  "name": "offsite",
+  "endpoint": "https://s3.eu-central-1.amazonaws.com", // https, no path
+  "region": "eu-central-1",                            // "auto" when the provider has none
+  "bucket": "my-backups",
+  "prefix": "zefir",                                   // optional
+  "access_key_id": "…",
+  "secret_access_key": "…",                            // never returned
+  "addressing": "path"                                 // or "virtual_host"
+}
+
+// a policy
+{
+  "engine": "postgres",               // postgres | mysql | mariadb | mongodb
+  "database": "app",                  // null: every database (mongodb only)
+  "username": "app",
+  "password_key": "POSTGRES_PASSWORD",
+  "destination": "local",             // or a destination's id
+  "schedule": "daily 03:00",          // UTC; manual | daily HH:MM | weekly sunday HH:MM
+  "keep": 7                           // scheduled backups kept per node, 1-365
+}
+
+// a backup (responses)
+{
+  "id": "…", "kind": "scheduled",     // scheduled | manual | pre_restore | restore
+  "policy_id": "…", "project": "shop", "service": "db", "service_id": "…", "node": "edge-1",
+  "engine": "postgres", "database": "app",
+  "destination": "local", "destination_name": null, "key": "shop/db/app/…pgdump.gz",
+  "status": "succeeded",              // queued | running | succeeded | failed
+  "phase": null, "size": 1048576, "sha256": "…", "error": null,
+  "source_id": null,                  // the backup a restore reads, or the restore a pre_restore belongs to
+  "requested_by": "admin", "restorable": true,
+  "created_at": 1767225600000, "started_at": 1767225601000, "finished_at": 1767225630000,
+  "deleting": false, "delete_error": null
+}
+```
+
+Audited as `backup.run`, `backup.restore`, `backup.delete`, `backup_policy.*` and
+`backup_destination.*`, without bodies.
+
+## Docker Compose import
+
+See [Docker Compose import](compose.md). Both routes need `admin` and answer with
+`Cache-Control: no-store`.
+
+| Method | Path | Body | Success |
+|---|---|---|---|
+| `POST` | `/compose/preview` | below | `200` preview, also if the file has problems |
+| `POST` | `/compose/import` | the same with the preview's `digest` | `201` `{ project, services, deploy_order }` |
+
+```json
+{
+  "project": "shop",
+  "file": "services:\n  web:\n    image: …",
+  "env": "DB_PASSWORD=…",
+  "env_files": { "./web.env": "LOG_LEVEL=info" },
+  "profiles": [],
+  "services": {
+    "web": { "domains": ["shop.example"], "port": 3000, "secrets": { "BANNER_KEY": false } },
+    "db": { "probe_port": 5432 }
+  },
+  "empty_volumes": ["./media"],
+  "host_paths": ["/srv/media"]
+}
+```
+
+Only `project` and `file` are required; `display_name` and `node` are optional.
+`secrets` says for a variable whether it is stored sealed, `probe_port: 0` is no
+probe, and `host_paths` confirms paths of the server one by one. A decision about
+something that is not in the file is a blocker.
+
+The preview:
+
+- `digest`: names the plan. `null` if there is a blocker or a conflict.
+- `findings`: `{ level, code, service, line, params, message }`, blockers first.
+  `level` is `blocker`, `warning` or `note`; `code` is stable, `message` is English.
+  At most 200; `hidden_findings` counts the rest.
+- `conflicts`: what is in the way outside of the file: the project exists, the node
+  does not, a domain is taken.
+- `services`: what would be created. The `value` of a variable is `null` if it is
+  `secret` or looks like a credential (`detected`); `command_hidden` says the same of a
+  command.
+- `env_files`, `profiles`, `empty_volumes`, `host_paths`: what the file asks for and
+  whether it was given or chosen.
+
+Errors of the import: `400` with the `findings` if the file has blockers; `409` if this
+is not what was previewed (preview it again) or something is in the way; `503` if a
+service could not be created and the project could not be removed again, with its name.
+`400` answers never repeat the request, and `413` means more than 1 MiB.
 
 ## Service catalog
 
@@ -997,6 +1121,7 @@ consumes it with `EventSource` and its session cookie; token clients send the
 | `auto_restarted` | `{"node", "at", "service": {…}, "attempt", "error"}` |
 | `shedding` | `{"node", "at", "active", "services": [{…}]}`: `active: true` when services were stopped (lists every shed service), `false` when shedding ended (lists the restored ones) |
 | `alert` | an alert (above); `status` is `firing` or `resolved` for this transition |
+| `backup` | a [backup](#backups) or restore that started or changed (`destination_name` is always `null` here) |
 | `node_liveness` | `{"node", "status": "lost"\|"online", "at"}` |
 | `lagged` | `{"skipped": n}`: the client fell behind and missed `n` events |
 

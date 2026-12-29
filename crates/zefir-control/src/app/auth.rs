@@ -56,9 +56,10 @@ impl NewToken {
 /// Who an authenticated request acts as.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {
-    /// An API token, limited to its scopes.
+    /// An API token, limited to its scopes (and to its owner's role: see
+    /// [`ControlPlane::authenticate`]).
     Token(ApiToken),
-    /// A dashboard user's session. Every user is an administrator.
+    /// A dashboard user's session, limited to the user's role.
     Session {
         /// The signed-in user.
         user: User,
@@ -73,7 +74,7 @@ impl Principal {
     pub fn scopes(&self) -> BTreeSet<Scope> {
         match self {
             Self::Token(token) => token.scopes.clone(),
-            Self::Session { .. } => BTreeSet::from([Scope::Admin]),
+            Self::Session { user, .. } => BTreeSet::from([user.role]),
         }
     }
 
@@ -82,7 +83,17 @@ impl Principal {
     pub fn allows(&self, required: Scope) -> bool {
         match self {
             Self::Token(token) => token.allows(required),
-            Self::Session { .. } => true,
+            Self::Session { user, .. } => user.role.includes(required),
+        }
+    }
+
+    /// The user behind the principal: the signed-in one, or the token's owner
+    /// (`None` for a token created on the server's command line).
+    #[must_use]
+    pub fn user_id(&self) -> Option<UserId> {
+        match self {
+            Self::Token(token) => token.user_id,
+            Self::Session { user, .. } => Some(user.id),
         }
     }
 
@@ -201,6 +212,9 @@ impl ControlPlane {
     /// header, its session cookie otherwise. Records the use (`last_used_at`,
     /// `last_seen_at`).
     ///
+    /// A token never exceeds its owner's current role: the returned principal
+    /// holds the lower of each stored scope and that role.
+    ///
     /// # Errors
     ///
     /// `Unauthorized` for missing, unknown or expired credentials.
@@ -226,8 +240,18 @@ impl ControlPlane {
             .await?
             .filter(|t| t.is_valid_at(now))
             .ok_or_else(|| AppError::Unauthorized("unknown or expired token".to_owned()))?;
+        let scopes = match found.user_id {
+            None => found.scopes.clone(),
+            Some(owner) => {
+                let owner =
+                    self.repos.users.get(owner).await?.ok_or_else(|| {
+                        AppError::Unauthorized("token of a deleted user".to_owned())
+                    })?;
+                found.scopes.iter().map(|s| (*s).min(owner.role)).collect()
+            }
+        };
         self.repos.tokens.touch(found.id, now).await?;
-        Ok(Principal::Token(found))
+        Ok(Principal::Token(ApiToken { scopes, ..found }))
     }
 
     async fn authenticate_session(&self, cookie: &str) -> Result<Principal, AppError> {

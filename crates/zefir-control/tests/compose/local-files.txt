@@ -1,0 +1,12 @@
+blocker 3 media_server [service-name] `media_server` is not a valid service name in Zefir; rename it (for example to `media-server`) here and wherever another service uses it as a host (lines 3)
+blocker 6 media_server [refused-key] `user` is not supported: the program would run differently, perhaps as another user
+blocker 9 media_server [relative-path] `./config` is next to the Compose file and does not exist on the server; start with an empty volume instead, or use an absolute path
+blocker 10 media_server [relative-file] `./media.conf` is a file or configuration next to the Compose file, which Zefir cannot copy; put it on the server and use its absolute path
+blocker 11 media_server [host-path-unconfirmed] the service would use `/srv/movies` of the server; confirm it
+blocker 5 media_server [name-lost-in-use] `media` (`container_name`) is not a host name in Zefir, but gallery uses it; write `media_server` there
+warning 17 gallery [ignored-key] `mem_limit` is left out: limits and tuning are not applied
+warning - - [no-domain] no service has a domain, so nothing will be reachable from outside
+order [["media_server", "gallery"]]
+service media_server acme/media:2 port=None probe=None blue-green command=None
+service gallery acme/gallery:2 port=None probe=None blue-green command=None
+  MEDIA_URL=http://media:8096

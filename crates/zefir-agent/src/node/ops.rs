@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use zefir_domain::Deployment;
+use zefir_domain::backup::{DeleteBackup, RestoreBackup, RunBackup};
 use zefir_domain::monitor::{MetricSeries, MetricsQuery};
 use zefir_domain::ports::{BoxStream, LogLine, LogOptions};
 use zefir_domain::shedding::ShedPolicy;
 
+use crate::backup::BackupRunner;
 use crate::monitor::{Monitor, ServiceHealth};
 use crate::shedding::ShedStatus;
 use crate::{AgentError, DeployRequest, Deployer, ServiceDefinition, ServiceManager, Shedder};
@@ -30,6 +32,12 @@ pub fn shedding_disabled() -> AgentError {
     AgentError::Unavailable("priority shedding is not running on this node".to_owned())
 }
 
+/// The error of a backup request on a node without a backup runner.
+#[must_use]
+pub fn backups_disabled() -> AgentError {
+    AgentError::Unavailable("backups are not running on this node".to_owned())
+}
+
 /// Every command and query a node serves, over its use cases.
 ///
 /// With a shedder (see [`crate::shedding`]), definitions get the agent's `shed`
@@ -42,6 +50,7 @@ pub struct NodeOps {
     manager: ServiceManager,
     monitor: Option<Arc<Monitor>>,
     shedder: Option<Arc<Shedder>>,
+    backups: Option<Arc<BackupRunner>>,
 }
 
 impl NodeOps {
@@ -53,6 +62,7 @@ impl NodeOps {
             manager,
             monitor: None,
             shedder: None,
+            backups: None,
         }
     }
 
@@ -67,6 +77,13 @@ impl NodeOps {
     #[must_use]
     pub fn with_shedder(mut self, shedder: Arc<Shedder>) -> Self {
         self.shedder = Some(shedder);
+        self
+    }
+
+    /// Runs database backups and restores on the node.
+    #[must_use]
+    pub fn with_backups(mut self, backups: Arc<BackupRunner>) -> Self {
+        self.backups = Some(backups);
         self
     }
 
@@ -94,6 +111,10 @@ impl NodeOps {
 
     fn shedder(&self) -> Result<&Arc<Shedder>, AgentError> {
         self.shedder.as_ref().ok_or_else(shedding_disabled)
+    }
+
+    fn backups(&self) -> Result<&Arc<BackupRunner>, AgentError> {
+        self.backups.as_ref().ok_or_else(backups_disabled)
     }
 
     fn monitor(&self) -> Result<&Arc<Monitor>, AgentError> {
@@ -195,6 +216,43 @@ impl NodeOps {
             .await?
             .map_err(AgentError::from)
             .boxed())
+    }
+
+    /// Starts a backup of a service's database and returns at once; a job
+    /// already known is not started again.
+    ///
+    /// # Errors
+    ///
+    /// [`backups_disabled`] without a runner, or the runner's error.
+    pub async fn run_backup(
+        &self,
+        definition: ServiceDefinition,
+        run: RunBackup,
+    ) -> Result<(), AgentError> {
+        self.backups()?.back_up(definition, run).await
+    }
+
+    /// Starts a restore into a service's database and returns at once; a job
+    /// already known is not started again.
+    ///
+    /// # Errors
+    ///
+    /// [`backups_disabled`] without a runner, or the runner's error.
+    pub async fn restore_backup(
+        &self,
+        definition: ServiceDefinition,
+        restore: RestoreBackup,
+    ) -> Result<(), AgentError> {
+        self.backups()?.restore(definition, restore).await
+    }
+
+    /// Deletes one stored backup; a missing one is a success.
+    ///
+    /// # Errors
+    ///
+    /// [`backups_disabled`] without a runner, or the destination's error.
+    pub async fn delete_backup(&self, delete: DeleteBackup) -> Result<(), AgentError> {
+        self.backups()?.delete(delete).await
     }
 
     /// Metrics of the node or one of its services.

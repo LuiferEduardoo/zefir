@@ -7,12 +7,13 @@
 //! the outbox.
 //!
 //! The outbox is bounded ([`OutboxBound`]): when it is full, the oldest monitor
-//! events are dropped first, because a deployment snapshot is the only record of a
-//! remote deployment the Control Plane will ever get.
+//! events are dropped first, because a deployment snapshot or a backup report is the
+//! only record of a remote job the Control Plane will ever get.
 
 use std::fmt;
 use std::str::FromStr;
 
+use crate::backup::BackupJob;
 use crate::monitor::MonitorEvent;
 use crate::{Deployment, DeploymentEvent, Release, Timestamp, ValidationError};
 
@@ -63,6 +64,8 @@ pub enum OutboxPayload {
     Monitor(MonitorEvent),
     /// A deployment changed.
     Deployment(DeploymentSnapshot),
+    /// A backup or restore changed.
+    BackupJob(BackupJob),
 }
 
 impl OutboxPayload {
@@ -72,6 +75,7 @@ impl OutboxPayload {
         match self {
             Self::Monitor(_) => OutboxKind::Monitor,
             Self::Deployment(_) => OutboxKind::Deployment,
+            Self::BackupJob(_) => OutboxKind::BackupJob,
         }
     }
 }
@@ -82,13 +86,15 @@ impl OutboxPayload {
 pub enum OutboxKind {
     /// A [`MonitorEvent`]; dropped first when the outbox is full.
     Monitor,
-    /// A [`DeploymentSnapshot`]; dropped only when nothing else is left.
+    /// A [`DeploymentSnapshot`]; dropped only when no monitor event is left.
     Deployment,
+    /// A [`BackupJob`]; dropped like a deployment.
+    BackupJob,
 }
 
 impl OutboxKind {
     /// Every kind.
-    pub const ALL: [Self; 2] = [Self::Monitor, Self::Deployment];
+    pub const ALL: [Self; 3] = [Self::Monitor, Self::Deployment, Self::BackupJob];
 
     /// Stable string form, used for persistence (`outbox_events.kind`).
     #[must_use]
@@ -96,6 +102,7 @@ impl OutboxKind {
         match self {
             Self::Monitor => "monitor",
             Self::Deployment => "deployment",
+            Self::BackupJob => "backup_job",
         }
     }
 }
@@ -113,7 +120,13 @@ impl FromStr for OutboxKind {
         Self::ALL
             .into_iter()
             .find(|kind| kind.as_str() == s)
-            .ok_or_else(|| ValidationError::new("outbox kind", s, "expected monitor or deployment"))
+            .ok_or_else(|| {
+                ValidationError::new(
+                    "outbox kind",
+                    s,
+                    "expected monitor, deployment or backup_job",
+                )
+            })
     }
 }
 
@@ -179,7 +192,7 @@ impl OutboxBound {
 
     /// Chooses the stored entries to drop before writing `incoming` new ones: the
     /// oldest monitor events first, then, only if no monitor event is left, the
-    /// oldest deployment snapshots. Returns their sequence numbers in ascending
+    /// oldest deployment snapshots and backup reports. Returns their sequence numbers in ascending
     /// order (empty when everything fits).
     #[must_use]
     pub fn evictions(
@@ -192,7 +205,7 @@ impl OutboxBound {
         if count == 0 {
             return Vec::new();
         }
-        stored.sort_unstable_by_key(|&(seq, kind)| (kind == OutboxKind::Deployment, seq));
+        stored.sort_unstable_by_key(|&(seq, kind)| (kind != OutboxKind::Monitor, seq));
         let mut evicted: Vec<_> = stored.into_iter().take(count).map(|(seq, _)| seq).collect();
         evicted.sort_unstable();
         evicted
@@ -278,7 +291,11 @@ mod tests {
     }
 
     fn kind() -> impl Strategy<Value = OutboxKind> {
-        prop_oneof![Just(OutboxKind::Monitor), Just(OutboxKind::Deployment)]
+        prop_oneof![
+            Just(OutboxKind::Monitor),
+            Just(OutboxKind::Deployment),
+            Just(OutboxKind::BackupJob)
+        ]
     }
 
     proptest! {
@@ -304,14 +321,15 @@ mod tests {
                 stored.iter().find(|(s, _)| *s == seq).map(|&(_, k)| k).unwrap()
             };
             let kept: Vec<_> = stored.iter().filter(|(s, _)| !evicted.contains(s)).collect();
-            // A deployment is evicted only if every monitor event is.
-            if evicted.iter().any(|&s| kind_of(s) == OutboxKind::Deployment) {
-                prop_assert!(kept.iter().all(|(_, k)| *k == OutboxKind::Deployment));
+            // A deployment or a backup is evicted only if every monitor event is.
+            let monitor = |k: OutboxKind| k == OutboxKind::Monitor;
+            if evicted.iter().any(|&s| !monitor(kind_of(s))) {
+                prop_assert!(kept.iter().all(|&&(_, k)| !monitor(k)));
             }
-            // Within a kind, only the oldest entries are evicted.
+            // Among equals, only the oldest entries are evicted.
             for &seq in &evicted {
                 let k = kind_of(seq);
-                prop_assert!(kept.iter().all(|(s, kk)| *kk != k || *s > seq));
+                prop_assert!(kept.iter().all(|&&(s, kk)| monitor(kk) != monitor(k) || s > seq));
             }
         }
     }

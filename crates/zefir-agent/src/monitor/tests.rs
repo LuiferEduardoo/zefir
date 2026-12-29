@@ -346,6 +346,24 @@ async fn auto_restart_backs_off() {
     assert_eq!(h.monitor.health()[0].restarts, 2);
 }
 
+#[tokio::test]
+async fn a_service_with_a_backup_running_is_not_restarted() {
+    let h = harness(|o| o.auto_restart = true).await;
+    let def = h.deployed("api", "acme/api:1").await;
+    let job = h.manager.try_begin_job(def.service.id).unwrap();
+    h.set_unhealthy("acme/api:1");
+    let restarted = |events: &[MonitorEvent]| {
+        events
+            .iter()
+            .any(|e| matches!(e, MonitorEvent::AutoRestarted { .. }))
+    };
+    h.probe_rounds(5).await;
+    assert!(!restarted(&h.link.take_events()));
+    drop(job);
+    h.probe_rounds(3).await;
+    assert!(restarted(&h.link.take_events()));
+}
+
 fn event(
     container: &str,
     kind: ContainerEventKind,

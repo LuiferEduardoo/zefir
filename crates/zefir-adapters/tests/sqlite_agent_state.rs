@@ -14,18 +14,19 @@ use zefir_adapters::sqlite::{
     SqliteDesiredStateRepository, SqliteIdentityStore, SqliteOutboxRepository,
     SqliteReleaseRepository,
 };
+use zefir_domain::backup::{BackupJob, BackupKey, JobKind, JobPhase, SafetyBackup, StoredObject};
 use zefir_domain::monitor::{HealthState, HealthTransition, MonitorEvent, ServiceRef};
 use zefir_domain::ports::{
     AppliedCommandRepository, DeploymentRepository, DesiredStateRepository, ManualClock,
     OutboxRepository, ReleaseRepository, RepositoryError, SecretCipher,
 };
 use zefir_domain::{
-    AppliedCommand, CommandId, DeployStrategy, DeployTrigger, Deployment, DeploymentEvent,
-    DeploymentId, DeploymentSnapshot, DeploymentStatus, DesiredSecret, DesiredService,
-    DesiredSnapshot, DesiredSpec, DomainId, EnvKey, Exposure, Hostname, ImageRef, NodeId,
-    OutboxBound, OutboxKind, OutboxPayload, OutboxSeq, ProbeSpec, Project, ProjectId, ProjectName,
-    Release, ReleaseId, SecretRef, SecretScope, SecretValue, Service, ServiceDomain, ServiceId,
-    ServiceName, Timestamp,
+    AppliedCommand, BackupId, CommandId, DeployStrategy, DeployTrigger, Deployment,
+    DeploymentEvent, DeploymentId, DeploymentSnapshot, DeploymentStatus, DesiredSecret,
+    DesiredService, DesiredSnapshot, DesiredSpec, DomainId, EnvKey, Exposure, Hostname, ImageRef,
+    NodeId, OutboxBound, OutboxKind, OutboxPayload, OutboxSeq, ProbeSpec, Project, ProjectId,
+    ProjectName, Release, ReleaseId, SecretRef, SecretScope, SecretValue, Service, ServiceDomain,
+    ServiceId, ServiceName, Timestamp,
 };
 
 async fn agent_db() -> sqlx::SqlitePool {
@@ -97,6 +98,7 @@ fn desired(project: &Project, name: &str, secret: &str) -> DesiredService {
         id: DomainId::generate(),
         service_id: service.id,
         hostname: Hostname::new(format!("{name}.example.com")).unwrap(),
+        path: None,
         created_at: Timestamp::from_millis(9),
     }];
     let secrets = vec![
@@ -443,6 +445,28 @@ fn deployment_snapshot() -> OutboxPayload {
     })
 }
 
+fn backup_job() -> OutboxPayload {
+    let object = |key: &str| StoredObject {
+        key: BackupKey::new(key).unwrap(),
+        size: 42,
+        sha256: "ab".repeat(32),
+    };
+    let mut job = BackupJob::queued(
+        BackupId::generate(),
+        ServiceId::generate(),
+        JobKind::Restore,
+        Timestamp::from_millis(1),
+    );
+    job.enter(JobPhase::Restoring, Timestamp::from_millis(2));
+    job.object = Some(object("a/b.gz"));
+    job.safety = Some(SafetyBackup {
+        id: BackupId::generate(),
+        object: object("a/safety.gz"),
+    });
+    job.fail("no space", Timestamp::from_millis(3));
+    OutboxPayload::BackupJob(job)
+}
+
 fn every_monitor_event() -> Vec<OutboxPayload> {
     let at = Timestamp::from_millis(3);
     vec![
@@ -479,7 +503,7 @@ fn every_monitor_event() -> Vec<OutboxPayload> {
     ]
     .into_iter()
     .map(OutboxPayload::Monitor)
-    .chain([monitor(4), deployment_snapshot()])
+    .chain([monitor(4), deployment_snapshot(), backup_job()])
     .collect()
 }
 
@@ -822,4 +846,43 @@ async fn deployment_and_release_repositories_work_against_agent_db() {
     assert_eq!(releases.list_deployed(service, 5).await.unwrap().len(), 1);
     assert_eq!(releases.retained_images(5).await.unwrap().len(), 2);
     assert_eq!(releases.images_of_service(service).await.unwrap().len(), 2);
+}
+
+/// An agent downgraded to a version without paths reads the same file: it must
+/// not find a domain with a path among the whole hosts.
+#[tokio::test]
+async fn domains_with_a_path_are_stored_apart() {
+    let pool = agent_db().await;
+    let repo = desired_repo(pool.clone(), Arc::new(XChaChaCipher::new(node_key())));
+    let mut api = desired(&project("shop"), "api", "x");
+    let host = api.spec.domains[0].clone();
+    api.spec.domains.push(ServiceDomain {
+        id: DomainId::generate(),
+        hostname: Hostname::new("shop.example").unwrap(),
+        path: Some("/api".parse().unwrap()),
+        ..host.clone()
+    });
+    repo.apply(&snapshot(vec![api.clone()], true))
+        .await
+        .unwrap();
+    assert_eq!(repo.list().await.unwrap()[0].spec, api.spec);
+
+    let stored: String = sqlx::query_scalar("SELECT spec FROM desired_services")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    let hosts = stored["domains"].as_array().unwrap();
+    assert_eq!(hosts.len(), 1, "{hosts:?}");
+    assert_eq!(hosts[0]["hostname"], host.hostname.as_str());
+    assert_eq!(stored["path_domains"][0]["path"], "/api");
+
+    // A spec stored before paths existed.
+    stored.as_object_mut().unwrap().remove("path_domains");
+    sqlx::query("UPDATE desired_services SET spec = ?")
+        .bind(stored.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(repo.list().await.unwrap()[0].spec.domains, [host]);
 }

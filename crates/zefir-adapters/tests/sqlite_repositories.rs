@@ -101,6 +101,7 @@ fn domain(service: &Service, hostname: &str) -> ServiceDomain {
         id: DomainId::generate(),
         service_id: service.id,
         hostname: Hostname::new(hostname).unwrap(),
+        path: None,
         created_at: Timestamp::from_millis(3_000),
     }
 }
@@ -394,8 +395,8 @@ async fn domains_round_trip_and_are_globally_unique() {
         vec![apex.clone(), www.clone()]
     );
     assert_eq!(
-        r.domains.find_by_hostname(&www.hostname).await.unwrap(),
-        Some(www.clone())
+        r.domains.list_by_hostname(&www.hostname).await.unwrap(),
+        vec![www.clone()]
     );
 
     let err = r
@@ -410,6 +411,40 @@ async fn domains_round_trip_and_are_globally_unique() {
 }
 
 #[tokio::test]
+async fn a_hostname_is_shared_by_path() {
+    let r = repos().await;
+    let shop = project("shop");
+    r.projects.insert(&shop).await.unwrap();
+    let api = full_service(&shop);
+    let web = service(&shop, "web");
+    r.services.insert(&api).await.unwrap();
+    r.services.insert(&web).await.unwrap();
+    let at = |service: &Service, path: &str| ServiceDomain {
+        path: Some(path.parse().unwrap()),
+        ..domain(service, "shop.example")
+    };
+
+    let root = domain(&web, "shop.example");
+    let v1 = at(&api, "/api");
+    let v2 = at(&web, "/api/v2");
+    for d in [&v2, &root, &v1] {
+        r.domains.insert(d).await.unwrap();
+    }
+    assert_eq!(
+        r.domains.list_by_hostname(&root.hostname).await.unwrap(),
+        vec![root.clone(), v1.clone(), v2.clone()]
+    );
+    assert_eq!(
+        r.domains.list_by_service(web.id).await.unwrap(),
+        vec![root, v2]
+    );
+    for taken in [at(&web, "/api"), domain(&api, "shop.example")] {
+        let err = r.domains.insert(&taken).await.unwrap_err();
+        assert!(matches!(err, RepositoryError::Conflict(_)), "{err:?}");
+    }
+}
+
+#[tokio::test]
 async fn deleting_a_project_cascades_to_services_and_domains() {
     let r = repos().await;
     let shop = project("shop");
@@ -421,5 +456,8 @@ async fn deleting_a_project_cascades_to_services_and_domains() {
 
     r.projects.delete(shop.id).await.unwrap();
     assert_eq!(r.services.get(api.id).await.unwrap(), None);
-    assert_eq!(r.domains.find_by_hostname(&d.hostname).await.unwrap(), None);
+    assert_eq!(
+        r.domains.list_by_hostname(&d.hostname).await.unwrap(),
+        vec![]
+    );
 }

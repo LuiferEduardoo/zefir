@@ -1,0 +1,17 @@
+# Paths next to the file and of the server, and names Zefir does not have.
+services:
+  media_server:
+    image: acme/media:2
+    container_name: media
+    user: "1000:1000"
+    restart: unless-stopped
+    volumes:
+      - ./config:/config
+      - ./media.conf:/etc/media/media.conf:ro
+      - /srv/movies:/movies
+  gallery:
+    image: acme/gallery:2
+    restart: unless-stopped
+    environment:
+      MEDIA_URL: http://media:8096
+    mem_limit: 512m

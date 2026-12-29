@@ -3,8 +3,10 @@
 mod accounts;
 mod audit;
 mod auth;
+mod backups;
 mod builds;
 mod catalog;
+mod compose;
 mod deploys;
 mod enroll;
 mod fleet;
@@ -16,6 +18,7 @@ mod placement;
 mod registries;
 mod secrets;
 mod shedding;
+mod stack;
 mod templates;
 mod updates;
 
@@ -48,11 +51,15 @@ use crate::webhook::WebhookError;
 pub use accounts::{ClientInfo, SessionGrant, SetupTokenSink};
 pub use audit::{AuditEvent, anonymous};
 pub use auth::{Credentials, NewToken, Principal};
+pub use backups::{
+    BACKUP_TICK, BackupView, DestinationInput, MAX_BACKUPS_LISTED, PolicyInput, RestoreInput,
+};
 pub use builds::BuildLog;
 pub use catalog::{
     DisplayNameInput, GitSourceInput, PlacementInput, ProbeInput, ProjectInput, ProjectUpdate,
     ServiceInput, SourceInput, VolumeInput,
 };
+pub use compose::{ComposeImport, ComposeInput, ComposePreview, ComposeServiceInput, Sensitive};
 pub use deploys::{DeployTargets, NODE_OFFLINE, NodeDeployment, Rollout};
 pub use enroll::{CreatedEnrollToken, EnrollmentPorts, NewEnrollToken};
 pub use fleet::LocalAgent;
@@ -259,6 +266,9 @@ pub struct ControlPlane {
     setup_sink: Option<Arc<dyn SetupTokenSink>>,
     /// Serializes first-run setups.
     setup_lock: tokio::sync::Mutex<()>,
+    /// Serializes role changes and user deletions, so that concurrent ones
+    /// cannot together remove every administrator.
+    roles_lock: tokio::sync::Mutex<()>,
     /// Serializes desired-state pushes, so each node gets them in order.
     desired_push: tokio::sync::Mutex<()>,
     /// A hash verified when a login names an unknown user, so the response time
@@ -274,6 +284,8 @@ pub struct ControlPlane {
     updates: Option<updates::Updates>,
     /// GitHub sources and builds, if enabled ([`Self::with_builds`]).
     builds: Option<builds::Builds>,
+    /// Database backups, if enabled ([`Self::with_backups`]).
+    backups: Option<backups::Backups>,
 }
 
 impl std::fmt::Debug for ControlPlane {
@@ -313,6 +325,7 @@ impl ControlPlane {
             setup_token: Mutex::new(None),
             setup_sink: None,
             setup_lock: tokio::sync::Mutex::new(()),
+            roles_lock: tokio::sync::Mutex::new(()),
             desired_push: tokio::sync::Mutex::new(()),
             dummy_hash: OnceCell::new(),
             password_slots: Semaphore::new(PASSWORD_SLOTS),
@@ -320,6 +333,7 @@ impl ControlPlane {
             shutdown: CancellationToken::new(),
             updates: None,
             builds: None,
+            backups: None,
         }
     }
 

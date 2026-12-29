@@ -4,6 +4,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use uuid::Uuid;
+use zefir_domain::backup::{DeleteBackup, RestoreBackup, RunBackup};
 use zefir_domain::monitor::{MetricSeries, MetricsQuery};
 use zefir_domain::ports::{LogLine, LogOptions, LogStream};
 use zefir_domain::shedding::ShedPolicy;
@@ -15,6 +16,7 @@ use zefir_domain::{
 };
 use zefir_proto::v1 as pb;
 
+use super::backup::{decode_restore, decode_run, encode_restore, encode_run};
 use super::{
     FromProto, IntoProto, NodeMetrics, PlainDefinition, WireError, at, decode_all, encode_all,
     enum_mapping, parse, required,
@@ -377,6 +379,23 @@ pub enum CommandKind {
     /// Asks the node's privileged updater for this release (a strict
     /// `MAJOR.MINOR.PATCH`); replies [`ReplyResult::Ok`] once requested.
     UpdateAgent(Version),
+    /// Starts a database backup; replies [`ReplyResult::Ok`] once accepted.
+    RunBackup {
+        /// What to back up and where to (the destination's credential is
+        /// plaintext; never stored by the agent).
+        run: RunBackup,
+        /// The service.
+        definition: PlainDefinition,
+    },
+    /// Starts restoring a backup; replies [`ReplyResult::Ok`] once accepted.
+    RestoreBackup {
+        /// What to restore, like [`Self::RunBackup`].
+        restore: RestoreBackup,
+        /// The service.
+        definition: PlainDefinition,
+    },
+    /// Deletes one stored backup; replies [`ReplyResult::Ok`].
+    DeleteBackup(DeleteBackup),
 }
 
 impl CommandKind {
@@ -397,6 +416,9 @@ impl CommandKind {
             Self::ReleaseAllShed => "release_all_shed",
             Self::PauseShedding(_) => "pause_shedding",
             Self::UpdateAgent(_) => "update_agent",
+            Self::RunBackup { .. } => "run_backup",
+            Self::RestoreBackup { .. } => "restore_backup",
+            Self::DeleteBackup(_) => "delete_backup",
         }
     }
 }
@@ -488,6 +510,23 @@ impl FromProto<pb::Command> for Command {
                     source,
                 })?,
             ),
+            Kind::RunBackup(mut run) => CommandKind::RunBackup {
+                definition: FromProto::from_proto(required(
+                    "run_backup.definition",
+                    run.definition.take(),
+                )?)?,
+                run: decode_run(run)?,
+            },
+            Kind::RestoreBackup(mut restore) => CommandKind::RestoreBackup {
+                definition: FromProto::from_proto(required(
+                    "restore_backup.definition",
+                    restore.definition.take(),
+                )?)?,
+                restore: decode_restore(restore)?,
+            },
+            Kind::DeleteBackup(delete) => {
+                CommandKind::DeleteBackup(DeleteBackup::from_proto(delete)?)
+            }
         };
         Ok(Self {
             id: parse("command.command_id", &proto.command_id)?,
@@ -531,6 +570,14 @@ impl IntoProto<pb::Command> for Command {
             CommandKind::UpdateAgent(version) => Kind::UpdateAgent(pb::UpdateAgent {
                 version: version.to_string(),
             }),
+            CommandKind::RunBackup { run, definition } => {
+                Kind::RunBackup(encode_run(run, definition.into_proto()))
+            }
+            CommandKind::RestoreBackup {
+                restore,
+                definition,
+            } => Kind::RestoreBackup(encode_restore(restore, definition.into_proto())),
+            CommandKind::DeleteBackup(delete) => Kind::DeleteBackup(delete.into_proto()),
         };
         pb::Command {
             command_id: self.id.to_string(),
@@ -721,6 +768,7 @@ impl FromProto<pb::Outbox> for OutboxEntry {
             Entry::Deployment(snapshot) => {
                 OutboxPayload::Deployment(FromProto::from_proto(snapshot)?)
             }
+            Entry::BackupJob(job) => OutboxPayload::BackupJob(FromProto::from_proto(job)?),
         };
         Ok(Self {
             seq: OutboxSeq::new(proto.seq),
@@ -736,6 +784,7 @@ impl IntoProto<pb::Outbox> for OutboxEntry {
         let entry = match self.payload {
             OutboxPayload::Monitor(event) => Entry::Event(event.into_proto()),
             OutboxPayload::Deployment(snapshot) => Entry::Deployment(snapshot.into_proto()),
+            OutboxPayload::BackupJob(job) => Entry::BackupJob(job.into_proto()),
         };
         pb::Outbox {
             seq: self.seq.get(),

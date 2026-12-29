@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import type { Deployment, Instantiation, Template } from '#lib/api/types.ts';
+	import type { Instantiation, Template } from '#lib/api/types.ts';
 	import AsyncState from '#lib/components/molecules/AsyncState.svelte';
 	import PageHeader from '#lib/components/molecules/PageHeader.svelte';
 	import Section from '#lib/components/molecules/Section.svelte';
@@ -8,13 +8,13 @@
 	import InstantiationResult from '#lib/components/organisms/InstantiationResult.svelte';
 	import TemplateDetails from '#lib/components/organisms/TemplateDetails.svelte';
 	import { emptyCatalogFields, instantiateBody, type CatalogErrors, type CatalogFields } from '#lib/catalog-form.ts';
-	import { instantiationProgress, progressFinished } from '#lib/catalog.ts';
+	import { instantiationProgress } from '#lib/catalog.ts';
 	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import { activeNodes } from '#lib/nodes.ts';
-	import { poll } from '#lib/poll.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { projectNames } from '#lib/stores/projects.svelte.ts';
 	import { api } from '#lib/stores/session.svelte.ts';
+	import { followStack, type LatestDeployments } from '#lib/stores/stack-progress.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 
 	const id = $derived(page.params.id ?? '');
@@ -31,8 +31,7 @@
 	/** The answer of the instantiation: its secrets live only here, never in storage. */
 	let result = $state<Instantiation | null>(null);
 	let showSecrets = $state(true);
-	/** The latest deployment of each new service (`null`: none yet). */
-	let latest = $state<Record<string, Deployment | null>>({});
+	let latest = $state<LatestDeployments>({});
 	const progress = $derived(result ? instantiationProgress(result.deploy_order, latest) : []);
 
 	async function load(templateId: string) {
@@ -80,23 +79,7 @@
 	// Follow the deployments of the new services until every one succeeded or the chain stopped.
 	$effect(() => {
 		if (!result) return;
-		const project = result.project.name;
-		const order = result.deploy_order;
-		const services = order.flat();
-		const refresh = async (): Promise<boolean> => {
-			const lists = await Promise.all(
-				services.map((s) => api.deployments.listForService(project, s, 1).catch(() => undefined))
-			);
-			const next = { ...latest };
-			services.forEach((s, i) => {
-				const list = lists[i];
-				if (list) next[s] = list[0] ?? null;
-			});
-			latest = next;
-			return !progressFinished(instantiationProgress(order, next));
-		};
-		void refresh().catch(() => {});
-		return poll(refresh, 2000);
+		return followStack(result.project.name, result.deploy_order, (next) => (latest = next));
 	});
 </script>
 

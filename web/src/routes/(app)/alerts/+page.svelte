@@ -11,7 +11,7 @@
 	import { t } from '#lib/i18n/i18n.svelte.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
-	import { api } from '#lib/stores/session.svelte.ts';
+	import { api, session } from '#lib/stores/session.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import { errorMessage } from '#lib/api/client.ts';
 	import { onMount } from 'svelte';
@@ -31,6 +31,7 @@
 	let busyId = $state<string | null>(null);
 	let channelError = $state<string | null>(null);
 	const create = new Action();
+	const admin = $derived(session.can('admin'));
 
 	async function loadAlerts() {
 		loading = true;
@@ -163,6 +164,7 @@
 		<ChannelList
 			{channels}
 			{busyId}
+			readonly={!admin}
 			onToggle={toggle}
 			onSeverity={severity}
 			onReplaceConfig={replaceConfig}
@@ -172,6 +174,8 @@
 	</AsyncState>
 </Section>
 
-<Section title={t('ops.alerts.newChannel')}>
-	<ChannelCreateForm busy={create.busy} error={create.error} onCreate={createChannel} />
-</Section>
+{#if admin}
+	<Section title={t('ops.alerts.newChannel')}>
+		<ChannelCreateForm busy={create.busy} error={create.error} onCreate={createChannel} />
+	</Section>
+{/if}

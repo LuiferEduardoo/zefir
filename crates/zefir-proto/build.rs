@@ -19,6 +19,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             ".zefir.agent.v1.Secret",
             ".zefir.agent.v1.EnrollRequest",
             ".zefir.agent.v1.RegistryAuth",
+            ".zefir.agent.v1.S3Access",
         ])
         .compile_with_config(config, &[proto], &["proto"])?;
     Ok(())

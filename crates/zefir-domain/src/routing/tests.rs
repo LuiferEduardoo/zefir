@@ -14,14 +14,14 @@ pub(super) fn id(name: &str) -> RouteId {
 }
 
 pub(super) fn proxying(name: &str, container: &str) -> ProxyRoute {
-    ProxyRoute {
-        id: id(name),
-        hosts: vec![Hostname::new(format!("{name}.example.com")).unwrap()],
-        target: RouteTarget::Upstreams(vec![Upstream::new(
+    ProxyRoute::new(
+        id(name),
+        [Hostname::new(format!("{name}.example.com")).unwrap()],
+        RouteTarget::Upstreams(vec![Upstream::new(
             container,
             NonZeroU16::new(8080).unwrap(),
         )]),
-    }
+    )
 }
 
 pub(super) fn maintenance(name: &str) -> ProxyRoute {
@@ -105,8 +105,8 @@ fn changed_hosts_are_replaced() {
     let wanted = proxying("api", "zefir-shop--api-blue");
     let mut current = wanted.clone();
     current
-        .hosts
-        .push(Hostname::new("old.example.com").unwrap());
+        .matches
+        .push(Hostname::new("old.example.com").unwrap().into());
     assert_eq!(
         plan_route_repairs(&[ExpectedRoute::Present(wanted.clone())], &[seen(&current)]),
         [RouteRepair::Replace(wanted)]

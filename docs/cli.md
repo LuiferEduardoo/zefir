@@ -63,9 +63,17 @@ Services are always addressed as `<project>/<service>`. Every command has `--hel
 | `registries list` | Registry credentials (host, username; never the password) | `admin` |
 | `registries add HOST --username USER [--password-stdin]` | Add or replace a registry credential (password from stdin or a prompt) | `admin` |
 | `registries remove HOST` | Delete a registry credential | `admin` |
+| `backups list [P\|P/S] [-n N]` | Backups and restores, newest first | `read` |
+| `backups run P/S [--policy ID] [-f]` | Back up now; `-f` waits and exits with status 1 if it fails | `deploy` |
+| `backups restore ID [--into P/S] [--confirm P/S] [--no-safety-backup] [-f]` | Replace a database with a backup, after typing the service's name | `admin` |
+| `backups delete ID [--forget]` | Delete a backup and its file (`--forget`: only the record) | `admin` |
+| `backups policies list P/S`, `backups policies add P/S [flags]`, `backups policies remove ID` | What is backed up, where and when | `read` / `admin` |
+| `backups destinations list`, `backups destinations add NAME [flags]`, `backups destinations remove NAME` | S3-compatible buckets (the secret key from stdin or a prompt) | `read` / `admin` |
 | `catalog list [--category C] [--search TEXT]` | One-click templates of the [service catalog](catalog.md) | `admin` |
 | `catalog show ID` | A template's services, images, inputs and notes | `admin` |
 | `catalog deploy ID PROJECT [--domain D] [--name N] [--node NODE] [-i KEY=VALUE]… [--follow]` | Create a new project from a template and deploy it in dependency order; prints the generated secrets **once** | `admin` |
+| `compose preview FILE [--project P] [flags]` | What a [Docker Compose file](compose.md) would become; exits with status 1 if it cannot be imported | `admin` |
+| `compose import FILE PROJECT [--yes] [--follow] [flags]` | Show the preview, ask, create the new project and deploy it in order | `admin` |
 | `health [P/S] [--node N]` | Health of every service a node monitors, or one service | `read` |
 | `metrics [P/S] [--since 1h] [--resolution raw\|1m] [--node N]` | Last / min / avg / max of each host (or service) metric over a range | `read` |
 | `alerts list [--open] [--limit N]` | Alert history, newest first | `read` |
@@ -210,6 +218,27 @@ zefir registries remove ghcr.io
 The host is normalized (`https://index.docker.io/v1/` → `docker.io`); one
 credential per host, used by every project from the next deployment.
 
+## Backups
+
+See [backups](backups.md) for what a backup holds and what a restore does.
+
+```bash
+# A bucket, so that copies survive the server (prompts for the secret key).
+zefir backups destinations add offsite --endpoint https://s3.eu-central-1.amazonaws.com \
+  --region eu-central-1 --bucket my-backups --access-key-id AKIA…
+
+# Engine, database, user and secret are taken from the service when not given.
+zefir backups policies add shop/db --destination offsite --schedule "daily 03:00" --keep 14
+zefir backups run shop/db --follow
+
+zefir backups list shop/db
+zefir backups restore <backup id> --into shop/db-copy --follow
+```
+
+`restore` says what it is about to replace and asks for the name of the target
+service. In scripts, repeat it with `--confirm shop/db-copy`; without a terminal and
+without `--confirm` nothing is restored. Schedules are in UTC.
+
 ## Catalog
 
 The [service catalog](catalog.md) deploys databases and popular apps as new
@@ -230,6 +259,36 @@ the full URL (for example `DB_URL`). With `--follow` it waits until every
 service is deployed, printing each status change, and fails when a deployment
 fails (the services depending on it are not deployed). `--json` prints the raw
 instantiation response, secrets included.
+
+## Compose
+
+[Import a Docker Compose file](compose.md) as a new project:
+
+```bash
+zefir compose preview compose.yml                # what it would become; creates nothing
+zefir compose import compose.yml shop --domain web=shop.example --follow
+```
+
+`import` shows the preview and asks before it creates anything; `--yes` skips the
+question, never a problem of the file. If there is one, both commands print it with
+its line and exit with status 1. Decisions about the file, all repeatable except
+`--node`:
+
+| Flag | What it decides |
+|---|---|
+| `--domain web=shop.example` | A domain of a service |
+| `--port web=3000` | The port it listens on, if the file names several or none |
+| `--probe-port db=5432` | The port that tells whether it is ready; `0` for none |
+| `--secret web/LICENSE`, `--plain web/PUBLIC_KEY` | Store a variable sealed, or in plain text although it looks like a credential |
+| `--empty-volume ./uploads` | Start this relative path as an empty volume |
+| `--allow-host-path /srv/media` | Let the services use this path of the server |
+| `--with-profile workers` | Import the services of a profile of the file too (`--profile` chooses the server) |
+| `--node edge-1` | Place every service on this node |
+
+`.env` and the env files the Compose file names are read from **its directory** and
+listed. One outside of it, also through a symlink, is not read, because a downloaded
+file could name `~/.aws/credentials`: give it with `--env-file NAME=PATH`, where `NAME`
+is the path as the Compose file writes it. `--json` prints the server's answers.
 
 ## Builds from GitHub
 

@@ -6,6 +6,8 @@ export type Scope = 'read' | 'deploy' | 'admin';
 export interface User {
 	id: string;
 	username: string;
+	/** The highest scope of the user's sessions. */
+	role: Scope;
 	created_at: number;
 	updated_at?: number;
 }
@@ -302,6 +304,102 @@ export interface Instantiation {
 	/** Services grouped in levels, deployed one level after another. */
 	deploy_order: string[][];
 }
+
+/** Decisions about a service of a Compose file. */
+export interface ComposeServiceChoices {
+	domains?: string[];
+	port?: number;
+	/** `0` for no probe. */
+	probe_port?: number;
+	/** By variable, whether it is stored as a secret. */
+	secrets?: Record<string, boolean>;
+}
+
+/** Body of `POST /compose/preview` and, with its `digest`, of `POST /compose/import`. */
+export interface ComposeBody {
+	project: string;
+	display_name?: string;
+	node?: string;
+	file: string;
+	env?: string;
+	env_files?: Record<string, string>;
+	profiles?: string[];
+	services?: Record<string, ComposeServiceChoices>;
+	empty_volumes?: string[];
+	host_paths?: string[];
+	digest?: string;
+}
+
+export type ComposeLevel = 'blocker' | 'warning' | 'note';
+
+/** Something the import says about the file; `code` is stable, `message` English. */
+export interface ComposeFinding {
+	level: ComposeLevel;
+	code: string;
+	service: string | null;
+	line: number | null;
+	params: Record<string, string>;
+	message: string;
+}
+
+export interface ComposeVariable {
+	name: string;
+	secret: boolean;
+	/** Why it looks like a credential: by itself, or because one was put into it. */
+	detected: 'looks' | 'built' | null;
+	empty: boolean;
+	/** `null` for a secret or what looks like one. */
+	value: string | null;
+}
+
+/** A service an import would create. */
+export interface ComposeService {
+	name: string;
+	line: number;
+	image: string | null;
+	command: string[] | null;
+	command_hidden: boolean;
+	variables: ComposeVariable[];
+	volumes: Volume[];
+	/** The TCP ports the file mentions. */
+	ports: number[];
+	port: number | null;
+	domains: string[];
+	/** From its Traefik labels. */
+	suggested_domains: string[];
+	probe_port: number | null;
+	stop_grace_secs: number | null;
+	deploy_strategy: string;
+	depends_on: string[];
+	/** Those of `depends_on` the file does not state. */
+	inferred: string[];
+}
+
+/** Answer of `POST /compose/preview`. */
+export interface ComposePreview {
+	project: string;
+	suggested_name: string | null;
+	blocked: boolean;
+	/** Names this plan for the import; `null` with blockers or conflicts. */
+	digest: string | null;
+	/** What is in the way outside of the file (English). */
+	conflicts: string[];
+	findings: ComposeFinding[];
+	hidden_findings: number;
+	services: ComposeService[];
+	skipped: string[];
+	profiles: string[];
+	deploy_order: string[][];
+	internal_network: boolean;
+	env_files: { path: string; required: boolean; supplied: boolean }[];
+	/** Paths that can start as an empty volume, and whether they do. */
+	empty_volumes: Record<string, boolean>;
+	/** Paths of the server, and whether they are confirmed. */
+	host_paths: Record<string, boolean>;
+}
+
+/** `201` answer of `POST /compose/import`. */
+export type ComposeImported = Omit<Instantiation, 'secrets'>;
 
 export type DeploymentStatus =
 	| 'queued'
@@ -659,7 +757,101 @@ export interface LaggedEvent {
 	skipped: number;
 }
 
+// --- Backups ---------------------------------------------------------------------
+
+export type BackupEngine = 'postgres' | 'mysql' | 'mariadb' | 'mongodb';
+
+/** A backup, or a restore (`kind: 'restore'`). */
+export interface Backup {
+	id: string;
+	kind: 'scheduled' | 'manual' | 'pre_restore' | 'restore';
+	policy_id: string | null;
+	project: string;
+	service: string;
+	service_id: string;
+	/** `null` once the node is gone. */
+	node: string | null;
+	engine: BackupEngine;
+	/** `null`: every database. */
+	database: string | null;
+	/** `local` (the node's disk) or a destination's id. */
+	destination: string;
+	/** Always `null` in live events. */
+	destination_name: string | null;
+	key: string;
+	status: 'queued' | 'running' | 'succeeded' | 'failed';
+	phase: string | null;
+	size: number | null;
+	sha256: string | null;
+	error: string | null;
+	source_id: string | null;
+	requested_by: string | null;
+	restorable: boolean;
+	created_at: number;
+	started_at: number | null;
+	finished_at: number | null;
+	deleting: boolean;
+	delete_error: string | null;
+}
+
+export interface BackupPolicyBody {
+	engine: BackupEngine;
+	database: string | null;
+	username: string;
+	/** Name of the secret with the password. */
+	password_key: string;
+	destination: string;
+	/** `manual`, `daily HH:MM` or `weekly <day> HH:MM`, UTC. */
+	schedule: string;
+	keep: number;
+}
+
+export interface BackupPolicy extends BackupPolicyBody {
+	id: string;
+	service_id: string;
+	next_run_at: number | null;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface BackupSuggestion {
+	engine: BackupEngine | null;
+	database: string | null;
+	username: string | null;
+	password_key: string | null;
+}
+
+export interface BackupDestinationFields {
+	name: string;
+	endpoint: string;
+	region: string;
+	bucket: string;
+	prefix: string | null;
+	access_key_id: string;
+	addressing: 'path' | 'virtual_host';
+}
+
+export interface BackupDestination extends BackupDestinationFields {
+	id: string;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface BackupDestinationBody extends BackupDestinationFields {
+	/** Write-only; the stored one stays without it. */
+	secret_access_key?: string;
+}
+
+export interface RestoreBody {
+	/** `project/service`. */
+	target: string;
+	/** The same as `target`, as typed by the user. */
+	confirm: string;
+	safety_backup: boolean;
+}
+
 export type LiveEvent =
+	| { type: 'backup'; data: Backup }
 	| { type: 'metrics'; data: MetricsEvent }
 	| { type: 'health_changed'; data: HealthChangedEvent }
 	| { type: 'crash_loop'; data: CrashLoopEvent }
@@ -680,6 +872,7 @@ export const LIVE_EVENT_TYPES: readonly LiveEventType[] = [
 	'crash_loop_recovered',
 	'disk_usage',
 	'auto_restarted',
+	'backup',
 	'shedding',
 	'alert',
 	'node_liveness',

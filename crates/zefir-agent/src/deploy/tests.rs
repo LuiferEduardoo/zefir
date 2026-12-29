@@ -38,6 +38,7 @@ struct Harness {
     releases: Arc<SqliteReleaseRepository>,
     instances: Arc<SqliteInstanceRepository>,
     deployer: Deployer,
+    manager: ServiceManager,
     clock: Arc<ManualClock>,
     def: ServiceDefinition,
 }
@@ -90,6 +91,7 @@ fn definition(cipher: &dyn SecretCipher) -> ServiceDefinition {
         id: DomainId::generate(),
         service_id: service.id,
         hostname: Hostname::new("shop.example").unwrap(),
+        path: None,
         created_at: Timestamp::EPOCH,
     };
     let mut def = ServiceDefinition::new(project, service).with_secrets([secret]);
@@ -128,7 +130,7 @@ async fn harness_with(customize: impl FnOnce(&mut ServiceDefinition)) -> Harness
         ResourceNaming::default(),
     );
     let deployer = Deployer::new(
-        manager,
+        manager.clone(),
         DeployPorts {
             prober: prober.clone(),
             cipher,
@@ -147,6 +149,7 @@ async fn harness_with(customize: impl FnOnce(&mut ServiceDefinition)) -> Harness
         releases,
         instances,
         deployer,
+        manager,
         clock,
         def,
     }
@@ -1000,6 +1003,23 @@ async fn invalid_requests_touch_nothing() {
     let err = h.deployer.run(request).await.unwrap_err();
     assert!(matches!(err, AgentError::Invalid(_)), "{err:?}");
     assert_eq!(h.take_ops(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_deployment_fails_while_the_service_has_a_backup_running() {
+    let h = harness().await;
+    h.deploy("acme/api:1").await;
+    let live = h.live().await;
+    h.take_ops();
+    let request = h.queue("acme/api:2").await;
+    let job = h.manager.try_begin_job(h.def.service.id).unwrap();
+    let failed = h.deployer.run(request).await.unwrap();
+    assert_eq!(failed.status, DeploymentStatus::Failed);
+    assert!(failed.error.unwrap().contains("backup or restore"));
+    assert_eq!(h.live().await.container, live.container);
+    assert!(!h.manager.is_deploying(h.def.service.id));
+    drop(job);
+    h.deploy("acme/api:2").await;
 }
 
 #[tokio::test]

@@ -42,6 +42,24 @@ Templates refuse plain variables that look like secrets, URLs with
 credentials outside sealed variables, the Docker socket, privileged
 containers and host paths (see [catalog rules](catalog.md#rules)).
 
+### Imported Compose files
+
+A [Compose file](compose.md) is untrusted input. Importing one opens no file, follows no
+URL and runs nothing on the Control Plane, and it needs the `admin` role.
+
+- Credentials are followed through `${…}`: what they are put into is sealed, and using one
+  outside of a variable stops the import. No answer, error, log line or audit entry
+  contains the value of a secret, and errors about the file never quote it.
+- `Cache-Control: no-store`, nothing is stored before the import, and the texts are wiped
+  from memory after use.
+- The bind-mount policy applies as always (the Docker socket is refused for everyone), and
+  each allowed path also needs its own confirmation: the policy protects the server, not
+  the personal data in `/home` or `/root`.
+- The import accepts only what was previewed. The digest is an HMAC with a random key that
+  exists only in memory, so that it cannot be used to test guesses of a password.
+- YAML aliases are counted before they are copied, and size, depth and the text produced by
+  variables are limited.
+
 ## Registry credentials
 
 Credentials of private container registries (`zefir registries add`, see
@@ -59,6 +77,19 @@ these differences:
 
 A credential should be a read-only token (for `ghcr.io`, a token with
 `read:packages` only), so a leak cannot push images.
+
+## Database backups
+
+[Backups](backups.md) follow the same design: the dump tools get the database
+password from the service's sealed secret through the environment of the
+`docker exec`, never on a command line, and errors are redacted. The secret key of
+an S3 destination travels inside the backup command (over mTLS to a remote agent)
+and is held in memory for that job only: `agent.db` records jobs without it. In
+`cp.db` it is sealed with associated data naming the destination's id, endpoint,
+bucket and access key id, so it can only ever be sent to the server it was entered
+for: changing any of them asks for it again. No response returns it. The
+dumps themselves are **not encrypted by Zefir**: they are readable by root on the
+node and by whoever can read the bucket.
 
 ## Deploy webhook
 
@@ -262,9 +293,23 @@ the dashboard would otherwise be unable to sign in. Set `auth.public_url` to the
 
 ## Users and sessions
 
-The dashboard signs users in with a password and a server-side session. Every user
-is an administrator.
+The dashboard signs users in with a password and a server-side session.
 
+- **Roles**: each user is a viewer (`read`), an operator (`deploy`: also backs up, deploys,
+  builds, rolls back, starts, stops and restarts) or an administrator (`admin`).
+  The role is the [scope](api.md#scopes) of their sessions, checked by the server
+  on every request; the dashboard only hides what would be refused. It is global:
+  every viewer sees **every** project, including service logs, build logs, the
+  names of environment variables and secrets (never their values), node metrics
+  and alerts. Do not give an account to someone who may only know about some of
+  the projects.
+- **Changing a role** applies from the user's next request, without signing them
+  out, and also limits the API tokens they own: a CI token stops deploying when
+  its owner becomes a viewer. Tokens created with `zefir-control token create`
+  have no owner and are only limited by their scopes. A live event or log stream
+  that is already open is not interrupted (every role may read it).
+- **An administrator always remains**: nobody changes their own role or deletes
+  themselves, and the last administrator can be neither demoted nor deleted.
 - **Passwords**: 12-1024 characters, hashed with **Argon2id** (19 MiB, 2
   iterations, 1 lane; PHC strings with a random salt), never logged or returned.
   Hashing runs off the async executor, at most 4 at once, so a burst of logins
@@ -318,11 +363,11 @@ wrong field, so keep access to the audit log to administrators.
 
 | Recorded | Actor | Action |
 |---|---|---|
-| Every `POST`/`PUT`/`PATCH`/`DELETE` of an authenticated session or token, including ones refused for a missing scope (`403`) | `user` or `token` | `<resource>.<verb>`, for example `project.create`, `service.update`, `service.deploy`, `service.rollback`, `secret.set`, `webhook_secret.rotate`, `alert_channel.create`, `shedding.pause`, `user.delete`, `user.password_change`, `token.create`, `enroll_token.create`, `enroll_token.delete`, `node.revoke`, `session.revoke`, `auth.logout` |
+| Every `POST`/`PUT`/`PATCH`/`DELETE` of an authenticated session or token, including ones refused for a missing scope (`403`) | `user` or `token` | `<resource>.<verb>`, for example `project.create`, `service.update`, `service.deploy`, `service.rollback`, `secret.set`, `webhook_secret.rotate`, `alert_channel.create`, `shedding.pause`, `user.update` (a role change), `user.delete`, `user.password_change`, `token.create`, `enroll_token.create`, `enroll_token.delete`, `node.revoke`, `session.revoke`, `auth.logout` |
 | Successful and failed logins | `user`, or `anonymous` named after the claimed username | `auth.login`, `auth.login_failed` (`429` when throttled) |
 | First-run setup attempts | `user` or `anonymous` | `auth.setup` |
 | Accepted deploy webhooks | `webhook` (service id, `project/service`) | `service.deploy`, with the deployment id |
-| `zefir-control user create` / `token create` | `system` | `user.create` / `token.create`, with the name and scopes |
+| `zefir-control user create` / `token create` | `system` | `user.create` / `token.create`, with the name and the role or scopes |
 | `zefir-control node token create` / `node revoke` / `node add` | `system` | `enroll_token.create` (token id, name, tags, expiry) / `node.revoke` / `node.add` |
 | Enrollments (`Enroll`) | `anonymous` named after the node, with its id | `node.enroll` (node id, name, tags, token id, certificate fingerprint, agent version), `node.enroll_refused` (`reason`: `unknown_token`, `expired_token`, `used_token`, `name_required`, `name_mismatch`, `tags_mismatch`, `name_taken`; the token id when known) |
 | Certificate renewals (`RenewCertificate`) | `anonymous` named after the node, with its id | `node.renew_certificate` (new and previous fingerprints) |
@@ -376,6 +421,23 @@ API on `https://<domain>/` ([dashboard](dashboard.md#access-on-a-domain)):
   interfaces (mutual TLS, enrollment throttled): restrict it to the nodes with
   a firewall. Ports Docker publishes, 80/443 included, bypass `ufw`'s default
   rules; the installer configures no firewall.
+
+## Services that share a hostname
+
+A [domain with a path](networking.md#sharing-a-hostname-by-path) chooses which
+service answers. It protects nothing:
+
+- **It is not access control.** Applications do not all read a path the way Caddy
+  does (`/api/..%5cadmin`, `/api;v=1`), so do not put a service on a path, or
+  another one on the bare hostname, to hide part of it. Each service must check
+  who calls it.
+- **They share an origin.** For a browser, everything on `shop.example` is one
+  site: a script served under `/blog` can read the cookies (except `HttpOnly`)
+  and the `localStorage` of the shop, and send requests as its user. Share a
+  hostname only between services that trust each other; use another hostname
+  otherwise.
+
+No service can take a path of the dashboard's host.
 
 ## Node installer
 

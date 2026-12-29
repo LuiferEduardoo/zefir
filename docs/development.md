@@ -99,7 +99,22 @@ The catalog tests (`crates/zefir-control/tests/catalog_e2e.rs`) pull the
 templates' real images (hundreds of MB each, kept in the local cache): run them
 by name, and check a new or changed template with
 `ZEFIR_CATALOG_TEMPLATE=<id> cargo test -p zefir-control --test catalog_e2e -- --ignored catalog_template_from_env`.
+The same file imports a Compose file through the API, with PostgreSQL and nginx
+(`-- --ignored compose_file`).
 On a machine short of disk space, remove the images they pulled afterwards.
+
+`crates/zefir-control/tests/compose/` has Compose files in the forms projects publish,
+with what the importer says about each. `ZEFIR_UPDATE_EXPECTED=1 cargo test -p
+zefir-control --test compose_files` records a deliberate change.
+
+The backup tests (`crates/zefir-agent/tests/backup_e2e.rs`, run them with
+`cargo test -p zefir-agent --test backup_e2e -- --ignored --test-threads=1`)
+back up, change and restore a real database of each engine at its catalog
+version, break dumps and safety backups on purpose, and store one in an S3
+server (Versity S3 Gateway) over plain HTTP. They take about five minutes and
+pull about 3 GB.
+`crates/zefir-control/tests/backup_e2e.rs` does it once more through the HTTP API
+of an all-in-one server, with PostgreSQL.
 
 The build test (`crates/zefir-agent/tests/build_e2e.rs`, run it with
 `cargo test -p zefir-agent --test build_e2e -- --ignored`) builds a tiny

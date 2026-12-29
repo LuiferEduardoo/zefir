@@ -1,28 +1,34 @@
 //! [`ProxyGateway`] implemented against the [Caddy Admin API](https://caddyserver.com/docs/api).
 //!
 //! Zefir owns one HTTP server in Caddy's JSON config (`apps.http.servers.zefir` by
-//! default). Every service route carries an `@id` (`zefir-svc-<project>--<service>`),
-//! which gives it a stable Admin API path: `/id/<route-id>`. Its first handler is
-//! either a `reverse_proxy` or the 503 maintenance `static_response`.
+//! default). Every service route carries an `@id` (`zefir-svc-<project>--<service>`,
+//! plus `:1`, `:2`... when the service needs several Caddy routes). Its first
+//! handler is either a `reverse_proxy` or the 503 maintenance `static_response`.
 //!
 //! | Operation | Admin API calls |
 //! |---|---|
 //! | bootstrap | `GET /config/` then `POST /load` (routes preserved) |
-//! | upsert | `GET /id/<id>`; then `PATCH /id/<id>` (replace) or insert into `…/routes` |
-//! | remove | `DELETE /id/<id>` |
-//! | switch upstreams | `GET /id/<id>/handle/0`, then `PATCH /id/<id>/handle/0/upstreams` |
+//! | upsert, remove, switch upstreams | `GET …/routes`, then `PATCH …/routes` |
 //! | list (ids or routes) | `GET /config/apps/http/servers/<server>/routes` |
 //!
-//! A `PATCH` on the `upstreams` array is a single atomic config change: Caddy builds
-//! the new config, swaps it in, and lets in-flight requests finish on the old
-//! upstreams.
+//! The order of the routes decides which one answers, so a change never edits a
+//! single route: it reads the whole list with its `Etag`, computes the new one
+//! (the `order` module) and replaces it with `If-Match`, starting again when
+//! someone else changed it meanwhile. That `PATCH` is a single atomic config
+//! change: Caddy builds the new config, swaps it in, and lets in-flight requests
+//! finish on the old upstreams. Nothing is sent when the list already is as
+//! wanted.
 
 mod config;
+mod order;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use reqwest::header::{ETAG, HeaderValue, IF_MATCH};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::Value;
 use zefir_domain::ports::{ObservedRoute, ProxyError, ProxyGateway, ProxyRoute, RouteId, Upstream};
@@ -39,6 +45,10 @@ pub enum RouteChange {
     /// The route was missing and was added.
     Created,
 }
+
+/// How often a change of the route list is computed again after another writer
+/// changed the list first.
+const EDIT_ATTEMPTS: usize = 5;
 
 /// Where the Caddy Admin API listens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,9 +136,24 @@ impl CaddyGateway {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(StatusCode, Value), ProxyError> {
+        let (status, value, _) = self.exchange(method, path, body, None).await?;
+        Ok((status, value))
+    }
+
+    /// [`Self::request`] with an optional `If-Match`, returning the `Etag` too.
+    async fn exchange(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        if_match: Option<&HeaderValue>,
+    ) -> Result<(StatusCode, Value, Option<HeaderValue>), ProxyError> {
         let mut request = self
             .client
             .request(method, format!("{}{path}", self.base_url));
+        if let Some(etag) = if_match {
+            request = request.header(IF_MATCH, etag);
+        }
         if let Some(body) = body {
             request = request.json(body);
         }
@@ -137,6 +162,7 @@ impl CaddyGateway {
             .await
             .map_err(|e| ProxyError::Unavailable(e.to_string()))?;
         let status = response.status();
+        let etag = response.headers().get(ETAG).cloned();
         let text = response
             .text()
             .await
@@ -155,7 +181,7 @@ impl CaddyGateway {
                 message: format!("invalid JSON from Caddy: {e}"),
             })?
         };
-        Ok((status, value))
+        Ok((status, value, etag))
     }
 
     /// Like [`Self::request`], but maps "unknown object/path" errors to `None`.
@@ -170,8 +196,57 @@ impl CaddyGateway {
 }
 
 impl CaddyGateway {
-    /// Makes the route `id` forward `hosts` to `dial`, appended after every
-    /// other route (or replaced in place); without hosts, removes it. Used by
+    /// Replaces the routes of the managed server with what `edit` returns for
+    /// the current ones, atomically: when the list changed since it was read,
+    /// `edit` runs again on the new one. Returns whether anything was sent.
+    ///
+    /// Fails with the Admin API's error (see [`is_missing`]) when there is no
+    /// managed server, and with `412` when other writers win every attempt.
+    async fn edit_routes(
+        &self,
+        edit: impl Fn(&[Value]) -> Result<Vec<Value>, ProxyError>,
+    ) -> Result<bool, ProxyError> {
+        let path = format!("{}/routes", self.server_path());
+        let mut attempt = 1;
+        loop {
+            let (_, current, etag) = self.exchange(Method::GET, &path, None, None).await?;
+            let current = current.as_array().map_or(&[][..], Vec::as_slice);
+            let wanted = edit(current)?;
+            if wanted == current {
+                return Ok(false);
+            }
+            match self
+                .exchange(
+                    Method::PATCH,
+                    &path,
+                    Some(&Value::Array(wanted)),
+                    etag.as_ref(),
+                )
+                .await
+            {
+                Ok(_) => return Ok(true),
+                Err(ProxyError::Rejected { status: 412, .. }) if attempt < EDIT_ATTEMPTS => {
+                    attempt += 1;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    /// The routes of the managed server; none when there is no such server.
+    async fn routes(&self) -> Result<Vec<Value>, ProxyError> {
+        let routes = self
+            .get_optional(&format!("{}/routes", self.server_path()))
+            .await?;
+        Ok(match routes {
+            Some(Value::Array(routes)) => routes,
+            _ => Vec::new(),
+        })
+    }
+
+    /// Makes the route `id` forward `hosts` to `dial`, after the
+    /// services' routes for exact hosts and before their wildcards; without
+    /// hosts, removes it. Used by
     /// the migration from Docker + nginx: `id` must not start with the route
     /// prefix, so the agent never reconciles it away.
     ///
@@ -197,34 +272,39 @@ impl CaddyGateway {
         .map(|_| ())
     }
 
-    /// Makes the Caddy route `route.id` match `route`: nothing is sent
-    /// when it already does, it is replaced in place when it differs, and
-    /// appended after every other route when missing. The managed server must
-    /// exist (see [`Self::ensure_host_route`]).
+    /// Makes the Caddy route `route.id` match `route`: nothing is sent when it
+    /// already does and the list is in order, it is replaced in place when it
+    /// differs, and added when missing, always before the services' wildcard
+    /// hosts so that none of them takes its hosts. The managed server must exist
+    /// (see [`Self::ensure_host_route`]).
     ///
     /// # Errors
     ///
     /// Returns the Admin API's [`ProxyError`].
     pub async fn upsert_host_route(&self, route: &HostRoute) -> Result<RouteChange, ProxyError> {
         let body = config::host_route(route);
-        let id_path = format!("/id/{}", route.id);
-        match self.get_optional(&id_path).await? {
-            Some(current) if current == body => Ok(RouteChange::Unchanged),
-            Some(_) => {
-                self.request(Method::PATCH, &id_path, Some(&body)).await?;
-                Ok(RouteChange::Updated)
-            }
-            None => {
-                let routes = format!("{}/routes", self.server_path());
-                self.request(Method::POST, &routes, Some(&body)).await?;
-                Ok(RouteChange::Created)
-            }
-        }
+        let existed = AtomicBool::new(false);
+        let changed = self
+            .edit_routes(|routes| {
+                let found = routes.iter().any(|r| r.get("@id") == body.get("@id"));
+                existed.store(found, Ordering::Relaxed);
+                Ok(order::with_host_route(
+                    routes,
+                    &self.config.route_prefix,
+                    &body,
+                ))
+            })
+            .await?;
+        Ok(match (changed, existed.into_inner()) {
+            (false, _) => RouteChange::Unchanged,
+            (true, true) => RouteChange::Updated,
+            (true, false) => RouteChange::Created,
+        })
     }
 
     /// Like [`Self::upsert_host_route`], first bootstrapping the managed server
     /// when the route is missing (a restarted Caddy starts from an empty
-    /// configuration). Cheap when nothing changed: one `GET`.
+    /// configuration). Cheap when nothing changed: two `GET`s.
     ///
     /// # Errors
     ///
@@ -262,12 +342,8 @@ impl CaddyGateway {
     ///
     /// Returns the Admin API's [`ProxyError`].
     pub async fn proxies_host(&self, host: &zefir_domain::Hostname) -> Result<bool, ProxyError> {
-        let routes = self
-            .get_optional(&format!("{}/routes", self.server_path()))
-            .await?
-            .unwrap_or(Value::Null);
         Ok(config::proxies_host(
-            &routes,
+            &Value::Array(self.routes().await?),
             &self.config.route_prefix,
             host,
         ))
@@ -320,29 +396,30 @@ impl ProxyGateway for CaddyGateway {
                 format!("must start with `{}`", self.config.route_prefix),
             )));
         }
-        let body = config::route(route);
-        let id_path = format!("/id/{}", route.id);
-        if self.get_optional(&id_path).await?.is_some() {
-            self.request(Method::PATCH, &id_path, Some(&body)).await?;
-            return Ok(());
-        }
-        // Specific hostnames go first so they win over wildcard routes, which are
-        // appended at the end.
-        let routes = format!("{}/routes", self.server_path());
-        if route.hosts.iter().any(zefir_domain::Hostname::is_wildcard) {
-            self.request(Method::POST, &routes, Some(&body)).await?;
-        } else {
-            self.request(Method::PUT, &format!("{routes}/0"), Some(&body))
-                .await?;
-        }
-        Ok(())
+        self.edit_routes(|routes| {
+            Ok(order::with_service(
+                routes,
+                &self.config.route_prefix,
+                &route.id,
+                config::routes(route),
+            ))
+        })
+        .await
+        .map(|_| ())
     }
 
     async fn remove_route(&self, id: &RouteId) -> Result<(), ProxyError> {
-        match self
-            .request(Method::DELETE, &format!("/id/{id}"), None)
-            .await
-        {
+        let removed = self
+            .edit_routes(|routes| {
+                Ok(order::with_service(
+                    routes,
+                    &self.config.route_prefix,
+                    id,
+                    Vec::new(),
+                ))
+            })
+            .await;
+        match removed {
             Err(e) if !is_missing(&e) => Err(e),
             _ => Ok(()),
         }
@@ -360,65 +437,55 @@ impl ProxyGateway for CaddyGateway {
                 "at least one upstream is required",
             )));
         }
-        let handler_path = format!("/id/{id}/handle/0");
-        let handler = self
-            .get_optional(&handler_path)
-            .await?
-            .ok_or_else(|| ProxyError::RouteNotFound(id.clone()))?;
-        if handler.get("handler").and_then(Value::as_str) != Some("reverse_proxy") {
-            return Err(ProxyError::Rejected {
-                status: 409,
-                message: format!("route `{id}` is not proxying (maintenance mode)"),
-            });
+        let prefix = &self.config.route_prefix;
+        let switched = self
+            .edit_routes(|routes| {
+                let mut parts: Vec<Value> = routes
+                    .iter()
+                    .filter(|r| order::owner(r, prefix).as_ref() == Some(id))
+                    .cloned()
+                    .collect();
+                if parts.is_empty() {
+                    return Err(ProxyError::RouteNotFound(id.clone()));
+                }
+                for part in &mut parts {
+                    match part.pointer_mut("/handle/0") {
+                        Some(handler) if handler["handler"] == "reverse_proxy" => {
+                            handler["upstreams"] = config::upstreams(upstreams);
+                        }
+                        _ => {
+                            return Err(ProxyError::Rejected {
+                                status: 409,
+                                message: format!("route `{id}` is not proxying (maintenance mode)"),
+                            });
+                        }
+                    }
+                }
+                Ok(order::with_service(routes, prefix, id, parts))
+            })
+            .await;
+        match switched {
+            // No managed server, so no route either.
+            Err(e) if is_missing(&e) => Err(ProxyError::RouteNotFound(id.clone())),
+            other => other.map(|_| ()),
         }
-        self.request(
-            Method::PATCH,
-            &format!("{handler_path}/upstreams"),
-            Some(&config::upstreams(upstreams)),
-        )
-        .await?;
-        Ok(())
     }
 
     async fn list_route_ids(&self) -> Result<Vec<RouteId>, ProxyError> {
-        let routes = self
-            .get_optional(&format!("{}/routes", self.server_path()))
+        let ids: BTreeSet<RouteId> = self
+            .routes()
             .await?
-            .unwrap_or(Value::Null);
-        let mut ids: Vec<RouteId> = routes
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|r| r.get("@id").and_then(Value::as_str))
-            .filter(|id| id.starts_with(&self.config.route_prefix))
-            .filter_map(|id| RouteId::new(id).ok())
+            .iter()
+            .filter_map(|r| order::owner(r, &self.config.route_prefix))
             .collect();
-        ids.sort();
-        Ok(ids)
+        Ok(ids.into_iter().collect())
     }
 
     async fn list_routes(&self) -> Result<Vec<ObservedRoute>, ProxyError> {
-        let routes = self
-            .get_optional(&format!("{}/routes", self.server_path()))
-            .await?
-            .unwrap_or(Value::Null);
-        let mut observed: Vec<ObservedRoute> = routes
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|value| {
-                let id = value.get("@id").and_then(Value::as_str)?;
-                if !id.starts_with(&self.config.route_prefix) {
-                    return None;
-                }
-                Some(ObservedRoute {
-                    id: RouteId::new(id).ok()?,
-                    route: config::parse_route(value),
-                })
-            })
-            .collect();
-        observed.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(observed)
+        Ok(order::observe(
+            &self.routes().await?,
+            &self.config.route_prefix,
+        ))
     }
 }
 

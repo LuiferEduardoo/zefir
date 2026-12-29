@@ -25,6 +25,7 @@ use super::{
     Authenticate, DesiredSource, Enrollment, EnrollmentRequest, FleetConfig, ProgressSink,
     RemoteAgent, major,
 };
+use crate::backups::BackupSink;
 use zefir_domain::update::Version;
 
 /// What a [`FleetServer`] needs.
@@ -39,6 +40,8 @@ pub struct FleetPorts {
     pub monitoring: Arc<dyn ControlLink>,
     /// Records deployment snapshots.
     pub progress: ProgressSink,
+    /// Records backup jobs; `None` drops their reports.
+    pub backups: Option<BackupSink>,
     /// The desired state sent after each `Welcome`; `None` sends none.
     pub desired: Option<Arc<dyn DesiredSource>>,
     /// Opens sealed secrets for the [`RemoteAgent`]s.
@@ -310,6 +313,14 @@ impl Session<'_> {
                             .await
                             .map_err(SessionEnd::Storage)?;
                     }
+                    OutboxPayload::BackupJob(job) => {
+                        if let Some(backups) = &self.ports.backups {
+                            backups
+                                .apply(Some(self.link.node()), self.link.name(), &job)
+                                .await
+                                .map_err(SessionEnd::Storage)?;
+                        }
+                    }
                 }
                 self.link.send(ControlMessage::Ack { up_to: seq });
             }
@@ -450,6 +461,15 @@ impl AgentService for FleetServer {
         if let Some(desired) = &self.ports.desired {
             match desired.snapshot(node.id).await {
                 Ok(Some(snapshot)) => {
+                    let paths = snapshot
+                        .services
+                        .iter()
+                        .flat_map(|service| &service.spec.domains)
+                        .filter(|domain| domain.path.is_some())
+                        .count();
+                    if paths > 0 && !link.agent().can_route_paths() {
+                        warn!(node = %node.name, paths, "the agent is too old to serve domains with a path: they are not served there until it is updated");
+                    }
                     link.send(ControlMessage::DesiredSnapshot(snapshot));
                 }
                 Ok(None) => {}

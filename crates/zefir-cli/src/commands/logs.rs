@@ -229,6 +229,24 @@ pub fn summarize(event: &str, data: &Value) -> String {
             text(&data["status"]),
             text(&data["title"])
         ),
+        "backup" => {
+            let mut line = format!(
+                "{} {}/{}: {}",
+                if data["kind"] == "restore" {
+                    "restore of"
+                } else {
+                    "backup of"
+                },
+                text(&data["project"]),
+                text(&data["service"]),
+                text(&data["status"])
+            );
+            if let Some(error) = data["error"].as_str() {
+                line.push_str(": ");
+                line.push_str(error);
+            }
+            line
+        }
         "node_liveness" => format!("node {} {}", text(&data["node"]), text(&data["status"])),
         "lagged" => format!("missed {} events (client too slow)", text(&data["skipped"])),
         "metrics" => {
@@ -306,6 +324,14 @@ mod tests {
                 &json!({ "mount": "/", "used_percent": 91.26, "threshold": 90, "raised": true })
             ),
             "/ at 91.3% (threshold 90%)"
+        );
+        assert_eq!(
+            summarize(
+                "backup",
+                &json!({ "kind": "restore", "project": "shop", "service": "db",
+                         "status": "failed", "error": "no space left" })
+            ),
+            "restore of shop/db: failed: no space left"
         );
         assert_eq!(summarize("unknown", &json!({ "a": 1 })), "{\"a\":1}");
     }

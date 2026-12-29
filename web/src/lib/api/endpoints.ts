@@ -9,6 +9,12 @@ import type {
 	ApiToken,
 	AuditEntry,
 	AuthStatus,
+	Backup,
+	BackupDestination,
+	BackupDestinationBody,
+	BackupPolicy,
+	BackupPolicyBody,
+	BackupSuggestion,
 	Build,
 	CreatedApiToken,
 	CreatedEnrollToken,
@@ -16,6 +22,9 @@ import type {
 	DeploymentAccepted,
 	DeploymentEvent,
 	DeploymentTargets,
+	ComposeBody,
+	ComposeImported,
+	ComposePreview,
 	Instantiation,
 	InstantiateBody,
 	EnrollToken,
@@ -33,6 +42,7 @@ import type {
 	RegistryCredential,
 	RegistryCredentialBody,
 	Release,
+	RestoreBody,
 	Rollout,
 	Scope,
 	Service,
@@ -80,7 +90,8 @@ export function makeApi(client: ApiClient) {
 		},
 		users: {
 			list: () => get<User[]>('/users'),
-			create: (body: { username: string; password: string }) => post<User>('/users', body),
+			create: (body: { username: string; password: string; role: Scope }) => post<User>('/users', body),
+			setRole: (id: string, role: Scope) => patch<User>(`/users/${seg(id)}`, { role }),
 			remove: (id: string) => del(`/users/${seg(id)}`),
 			changePassword: (body: { current_password: string; new_password: string }) =>
 				put<void>('/users/me/password', body)
@@ -193,6 +204,12 @@ export function makeApi(client: ApiClient) {
 			instantiate: (id: string, body: InstantiateBody) =>
 				post<Instantiation>(`/templates/${seg(id)}/instantiate`, body)
 		},
+		compose: {
+			/** What a Compose file would become. Nothing is stored. */
+			preview: (body: ComposeBody) => post<ComposePreview>('/compose/preview', body),
+			/** Creates the new project of a previewed file; needs the preview's digest. */
+			import: (body: ComposeBody) => post<ComposeImported>('/compose/import', body)
+		},
 		update: {
 			status: () => get<UpdateStatus>('/update'),
 			check: () => post<UpdateStatus>('/update/check'),
@@ -223,6 +240,29 @@ export function makeApi(client: ApiClient) {
 				get<Build[]>(`${servicePath(project, service)}/builds`, { limit }),
 			list: (limit = 20) => get<Build[]>('/builds', { limit }),
 			get: (id: string) => get<Build>(`/builds/${seg(id)}`)
+		},
+		backups: {
+			list: (query: { project?: string; service?: string; limit?: number } = {}) => get<Backup[]>('/backups', query),
+			restore: (id: string, body: RestoreBody) => post<Backup>(`/backups/${seg(id)}/restore`, body),
+			/** Nothing once deleted; the backup when its file could not be deleted yet. */
+			remove: (id: string) => del<Backup | undefined>(`/backups/${seg(id)}`),
+			/** Removes the record only. */
+			forget: (id: string) => del(`/backups/${seg(id)}?forget=true`),
+			suggestion: (project: string, service: string) =>
+				get<BackupSuggestion>(`${servicePath(project, service)}/backup-suggestion`),
+			policies: (project: string, service: string) =>
+				get<BackupPolicy[]>(`${servicePath(project, service)}/backup-policies`),
+			createPolicy: (project: string, service: string, body: BackupPolicyBody) =>
+				post<BackupPolicy>(`${servicePath(project, service)}/backup-policies`, body),
+			updatePolicy: (id: string, body: BackupPolicyBody) => put<BackupPolicy>(`/backup-policies/${seg(id)}`, body),
+			removePolicy: (id: string) => del(`/backup-policies/${seg(id)}`),
+			/** Backs up now, on every node of the service. */
+			run: (id: string) => post<Backup[]>(`/backup-policies/${seg(id)}/run`),
+			destinations: () => get<BackupDestination[]>('/backup-destinations'),
+			createDestination: (body: BackupDestinationBody) => post<BackupDestination>('/backup-destinations', body),
+			updateDestination: (id: string, body: BackupDestinationBody) =>
+				put<BackupDestination>(`/backup-destinations/${seg(id)}`, body),
+			removeDestination: (id: string) => del(`/backup-destinations/${seg(id)}`)
 		},
 		shedding: {
 			status: () => get<SheddingStatus>('/shedding/status'),

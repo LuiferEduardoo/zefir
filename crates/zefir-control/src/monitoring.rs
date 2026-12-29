@@ -21,6 +21,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use zefir_agent::monitor::{ControlLink, Heartbeat, MetricsSnapshot};
+use zefir_domain::backup::BackupRecord;
 use zefir_domain::monitor::{
     HeartbeatMonitor, LivenessTransition, MonitorEvent, NodeLiveness, ServiceRef,
 };
@@ -57,6 +58,13 @@ pub enum LiveEvent {
         record: Arc<AlertRecord>,
         /// Whether this is the firing or the resolution.
         status: AlertStatus,
+    },
+    /// A backup or restore job changed.
+    Backup {
+        /// Its node.
+        node: NodeName,
+        /// Its new state.
+        record: Arc<BackupRecord>,
     },
     /// A node's liveness changed.
     Liveness {
@@ -292,6 +300,14 @@ impl MonitoringHub {
     fn publish(&self, event: LiveEvent) {
         // No subscriber is not an error.
         let _ = self.bus.send(event);
+    }
+
+    /// Tells live clients that a backup job of `node` changed.
+    pub fn backup_changed(&self, node: &NodeName, record: &BackupRecord) {
+        self.publish(LiveEvent::Backup {
+            node: node.clone(),
+            record: Arc::new(record.clone()),
+        });
     }
 
     /// Detects nodes that stopped sending heartbeats.

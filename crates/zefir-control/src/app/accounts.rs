@@ -6,7 +6,7 @@ use std::time::Duration;
 use subtle::ConstantTimeEq as _;
 use tracing::{info, warn};
 use zefir_domain::{
-    SecretValue, Session, SessionId, Timestamp, User, UserId, Username, validate_password,
+    Scope, SecretValue, Session, SessionId, Timestamp, User, UserId, Username, validate_password,
 };
 use zeroize::Zeroizing;
 
@@ -154,37 +154,46 @@ impl ControlPlane {
         if !valid {
             return Err(AppError::Unauthorized("bad setup token".to_owned()));
         }
-        let user = self.create_user(username, password).await?;
+        let user = self.create_user(username, password, Scope::Admin).await?;
         info!(user = %user.username, "first user created by setup");
         self.start_session(user, client).await
     }
 
-    /// Creates a user.
+    /// Creates a user with `role`. The first user must be an administrator:
+    /// setup is over once a user exists, so nobody could promote them.
     ///
     /// # Errors
     ///
-    /// `Invalid` username or password, `Conflict` if the name is taken.
+    /// `Invalid` username or password, `Conflict` if the name is taken or the
+    /// first user would not be an administrator.
     pub async fn create_user(
         &self,
         username: &str,
         password: SecretValue,
+        role: Scope,
     ) -> Result<User, AppError> {
         let username = Username::new(username)?;
         let text = std::str::from_utf8(password.expose()).map_err(|_| {
             zefir_domain::ValidationError::new("password", "", "must be valid UTF-8")
         })?;
         validate_password(text)?;
+        if role != Scope::Admin && self.setup_required().await? {
+            return Err(AppError::Conflict(
+                "the first user must be an administrator".to_owned(),
+            ));
+        }
         let password_hash = self.hash_password(password).await?;
         let now = self.clock.now();
         let user = User {
             id: UserId::generate(),
             username,
             password_hash,
+            role,
             created_at: now,
             updated_at: now,
         };
         self.repos.users.insert(&user).await?;
-        info!(user = %user.username, "user created");
+        info!(user = %user.username, %role, "user created");
         // A user exists: the setup token is useless from now on.
         self.clear_setup_token();
         Ok(user)
@@ -263,27 +272,81 @@ impl ControlPlane {
         Ok(self.repos.users.list().await?)
     }
 
-    /// Deletes a user with their sessions and API tokens. `by` cannot delete
-    /// itself, and the last user cannot be deleted.
+    /// `Conflict` if `user` is the only administrator. The caller holds
+    /// `roles_lock` until it has made the change this guards.
+    async fn keep_an_admin(&self, user: &User) -> Result<(), AppError> {
+        let another = self
+            .repos
+            .users
+            .list()
+            .await?
+            .iter()
+            .any(|u| u.id != user.id && u.role == Scope::Admin);
+        if user.role == Scope::Admin && !another {
+            return Err(AppError::Conflict(
+                "at least one administrator must remain".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Changes a user's role; it applies from their next request, to their
+    /// sessions and to the API tokens they own. `by` cannot change their own
+    /// role, and one administrator always remains.
     ///
     /// # Errors
     ///
-    /// `NotFound` user, `Conflict` for oneself or the last user.
-    pub async fn delete_user(&self, by: &Principal, id: UserId) -> Result<(), AppError> {
+    /// `NotFound` user, `Conflict` for oneself or the last administrator.
+    pub async fn set_user_role(
+        &self,
+        by: &Principal,
+        id: UserId,
+        role: Scope,
+    ) -> Result<User, AppError> {
+        let _serialized = self.roles_lock.lock().await;
         let user = self
             .repos
             .users
             .get(id)
             .await?
             .ok_or_else(|| AppError::NotFound(format!("user `{id}`")))?;
-        if matches!(by, Principal::Session { user, .. } if user.id == id) {
-            return Err(AppError::Conflict("you cannot delete yourself".to_owned()));
-        }
-        if self.repos.users.count().await? <= 1 {
+        if by.user_id() == Some(id) {
             return Err(AppError::Conflict(
-                "the last user cannot be deleted".to_owned(),
+                "you cannot change your own role".to_owned(),
             ));
         }
+        if role == user.role {
+            return Ok(user);
+        }
+        self.keep_an_admin(&user).await?;
+        let now = self.clock.now();
+        self.repos.users.set_role(id, role, now).await?;
+        info!(user = %user.username, from = %user.role, to = %role, "user role changed");
+        Ok(User {
+            role,
+            updated_at: now,
+            ..user
+        })
+    }
+
+    /// Deletes a user with their sessions and API tokens. `by` cannot delete
+    /// itself, and one administrator always remains.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` user, `Conflict` for oneself or the last administrator.
+    pub async fn delete_user(&self, by: &Principal, id: UserId) -> Result<(), AppError> {
+        let _serialized = self.roles_lock.lock().await;
+        let user = self
+            .repos
+            .users
+            .get(id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("user `{id}`")))?;
+        if by.user_id() == Some(id) {
+            return Err(AppError::Conflict("you cannot delete yourself".to_owned()));
+        }
+        self.keep_an_admin(&user).await?;
         let sessions = self.repos.sessions.delete_by_user(id, None).await?;
         let tokens = self.repos.tokens.delete_by_user(id).await?;
         self.repos.users.delete(id).await?;

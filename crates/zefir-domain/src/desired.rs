@@ -251,6 +251,7 @@ mod tests {
             id: DomainId::generate(),
             service_id: service.id(),
             hostname: Hostname::new("api.example.com").unwrap(),
+            path: None,
             created_at: Timestamp::EPOCH,
         });
         assert!(

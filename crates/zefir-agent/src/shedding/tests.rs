@@ -181,6 +181,7 @@ impl Harness {
             id: DomainId::generate(),
             service_id: def.service.id,
             hostname: Hostname::new(format!("{name}.example.com")).unwrap(),
+            path: None,
             created_at: Timestamp::EPOCH,
         });
         let container = format!("zefir-shop--{name}-1");
@@ -526,13 +527,15 @@ async fn the_loop_consumes_the_monitor_samples() {
 }
 
 #[tokio::test]
-async fn deploying_and_stopped_services_are_not_shed() {
+async fn busy_and_stopped_services_are_not_shed() {
     let h = harness().await;
     let deploying = h.deployed("deploying", Tier::Expendable, 1e9).await;
     let stopped = h.deployed("stopped", Tier::Expendable, 1e9).await;
     h.workloads.0.lock().unwrap()[1].service.desired_state = DesiredState::Stopped;
     h.deployed("batch", Tier::Expendable, 1e6).await;
     let _guard = h.manager.begin_deploy(&deploying);
+    let backing_up = h.deployed("backing-up", Tier::Expendable, 1e9).await;
+    let _job = h.manager.try_begin_job(backing_up.service.id).unwrap();
     h.hold(90.0, 11).await;
     assert_eq!(h.lifecycle(), ["stop batch"]);
     assert!(!h.shedder.is_shed(stopped.service.id));

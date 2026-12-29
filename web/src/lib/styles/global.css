@@ -235,6 +235,8 @@ tbody tr:last-child td {
 }
 
 .table-wrap {
+	/* Contains the hidden header of the action column, or it widens the page. */
+	position: relative;
 	overflow-x: auto;
 	background: var(--surface);
 	border: 1px solid var(--border);

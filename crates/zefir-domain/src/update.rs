@@ -282,7 +282,7 @@ impl Default for MaintenanceWindow {
 }
 
 /// Parses `HH:MM` (24-hour clock) into minutes after midnight.
-fn parse_time(value: &str) -> Result<u16, ValidationError> {
+pub(crate) fn parse_time(value: &str) -> Result<u16, ValidationError> {
     let invalid = || ValidationError::new("time", value, "must be HH:MM between 00:00 and 23:59");
     let (hours, minutes) = value.split_once(':').ok_or_else(invalid)?;
     if hours.len() != 2 || minutes.len() != 2 {
@@ -297,7 +297,7 @@ fn parse_time(value: &str) -> Result<u16, ValidationError> {
 }
 
 /// Minutes after midnight as `HH:MM`.
-fn format_time(minutes: u16) -> String {
+pub(crate) fn format_time(minutes: u16) -> String {
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 

@@ -13,7 +13,7 @@
 	import { draftToPolicy, policyToDraft, type PolicyDraft } from '#lib/shedding-form.ts';
 	import { Action } from '#lib/stores/action.svelte.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
-	import { api } from '#lib/stores/session.svelte.ts';
+	import { api, session } from '#lib/stores/session.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import { onMount } from 'svelte';
 
@@ -26,6 +26,7 @@
 
 	const control = new Action();
 	const save = new Action();
+	const admin = $derived(session.can('admin'));
 
 	async function load() {
 		try {
@@ -103,19 +104,21 @@
 	{#if status}
 		<Section title={t('ops.status')}>
 			{#snippet actions()}
-				{#if status?.paused}
-					<Button busy={control.busy} onclick={() => act('resume')}>{t('ops.shedding.resume')}</Button>
-				{:else}
-					<Button busy={control.busy} onclick={() => act('pause')}>{t('ops.shedding.pause')}</Button>
+				{#if admin}
+					{#if status?.paused}
+						<Button busy={control.busy} onclick={() => act('resume')}>{t('ops.shedding.resume')}</Button>
+					{:else}
+						<Button busy={control.busy} onclick={() => act('pause')}>{t('ops.shedding.pause')}</Button>
+					{/if}
+					<ConfirmButton
+						variant="secondary"
+						busy={control.busy}
+						disabled={!status?.shed.length}
+						question={t('ops.shedding.releaseQuestion')}
+						confirmLabel={t('ops.shedding.releaseAll')}
+						onConfirm={() => act('releaseAll')}>{t('ops.shedding.releaseAll')}</ConfirmButton
+					>
 				{/if}
-				<ConfirmButton
-					variant="secondary"
-					busy={control.busy}
-					disabled={!status?.shed.length}
-					question={t('ops.shedding.releaseQuestion')}
-					confirmLabel={t('ops.shedding.releaseAll')}
-					onConfirm={() => act('releaseAll')}>{t('ops.shedding.releaseAll')}</ConfirmButton
-				>
 			{/snippet}
 			{#if control.error}<Notice tone="danger">{control.error}</Notice>{/if}
 			{#if status.paused}
@@ -136,6 +139,7 @@
 				bind:draft
 				{errors}
 				source={policy.source}
+				readonly={!admin}
 				busy={save.busy}
 				error={save.error}
 				onSave={savePolicy}

@@ -188,6 +188,10 @@ pub fn live_json(event: &LiveEvent) -> (&'static str, Value) {
             body["status"] = json!(status.as_str());
             ("alert", body)
         }
+        LiveEvent::Backup { node, record } => (
+            "backup",
+            super::backups::backup_json(record, Some(node.as_str()), None),
+        ),
         LiveEvent::Liveness { node, lost, at } => (
             "node_liveness",
             json!({
